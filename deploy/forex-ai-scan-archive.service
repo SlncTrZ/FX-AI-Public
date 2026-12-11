@@ -1,0 +1,11 @@
+[Unit]
+Description=Forex-AI lossless no-setup scan archive
+
+[Service]
+Type=oneshot
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+Environment=FOREX_AI_EXECUTION_ENABLED=0
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/archive_scan_records.py
+NoNewPrivileges=yes
+UMask=0077

@@ -1,0 +1,1 @@
+{"schema_version":1,"periodic_seconds":300,"lease_seconds":60,"max_attempts":3,"retry_seconds":10,"batch_size":100,"idle_seconds":1}

@@ -1,0 +1,14 @@
+decision_timeframe: M15
+files:
+  config.yaml: 35b6f60ee327a29e923208f4529726fe0e86f7482133794ee00e30c09e8641d6
+  evidence/README.md: bbe9d110e65af08d6d4d2baa1e59633c30e1d7728c252f7fc53d8cdfabfb136c
+  evidence/shared_dependencies.json: 4c4ebc8ce636b53239c1bd41199ab8a5007b11c34bc95e4948377822a717287b
+  evidence/source_lineage.json: 8fbd9bb6efa40ad24ccffa09c0c7b1da3b7c9f74270c3d88ecaaa2b937834c12
+  parameters.py: 3fa2abb1cf4d6204b5c484d0b745e03f152571614f2bb8caac828948347928fb
+  strategy.py: 7edbfb67851fbe2e719f584a91ff9e56ccb21f814ce30dee75ff221a1c78caa9
+  tests/test_xauusd_m15_super_nova_package.py: 298817da59894591eead818194e58a495f78bb80e89abd1c2a6b631ff15e37d4
+instrument: XAUUSD
+schema_version: 1
+signal_clock: closed_bar
+strategy_id: xauusd_m15_super_nova
+version: 2.0.0

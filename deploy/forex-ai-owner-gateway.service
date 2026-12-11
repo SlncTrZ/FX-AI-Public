@@ -1,0 +1,27 @@
+[Unit]
+Description=Forex-AI authenticated Owner tunnel gateway
+After=network-online.target forex-ai-dashboard.service
+Wants=forex-ai-dashboard.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/forex-ai-owner/current
+EnvironmentFile=-%h/.config/forex-ai/lan-gateway.env
+EnvironmentFile=-%h/.config/forex-ai/owner-gateway.env
+EnvironmentFile=-%h/.config/forex-ai/news.env
+Environment=FOREX_AI_OWNER_PORT=8765
+Environment=FOREX_AI_OWNER_MARKET_DB=%h/.local/share/forex-ai/forex.db
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai-owner/current/scripts/owner_gateway.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

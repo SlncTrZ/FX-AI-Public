@@ -1,0 +1,10 @@
+# Render @RUNTIME_PYTHON@ and @WORKER@ from the reviewed release manifest.
+# Install as the final service.d override for the existing scanner/executor.
+[Service]
+Type=simple
+ExecStart=
+ExecStart=@RUNTIME_PYTHON@ %h/apps/forex-ai/current/scripts/run_strategy_worker.py @WORKER@
+Restart=on-failure
+RestartSec=2s
+KillMode=process
+TimeoutStopSec=infinity

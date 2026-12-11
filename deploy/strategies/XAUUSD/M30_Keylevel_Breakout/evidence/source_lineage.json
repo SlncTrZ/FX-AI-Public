@@ -1,0 +1,9 @@
+{
+  "approval": "UNAPPROVED",
+  "package_role": "scoped_builtin_package",
+  "qualification": "NOT_ESTABLISHED",
+  "schema_version": 1,
+  "source": "src/forex_ai/strategy/v3/plugins/keylevel_breakout.py",
+  "source_sha256": "2645783cca6a81d4c423e38ac11531e3b5d4eb4c8a7121a3ef79d241c9475209",
+  "trade_grant": false
+}

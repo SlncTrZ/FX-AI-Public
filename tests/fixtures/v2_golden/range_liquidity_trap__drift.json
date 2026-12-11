@@ -1,0 +1,31 @@
+{
+  "inputs": {
+    "fixture": "parity snapshots + parameter-model config",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "range_liquidity_trap",
+  "result": {
+    "candidate": null,
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "SESSION_OR_ROLLOVER_BLACKOUT"
+        ]
+      },
+      "values": {
+        "hour": 12.0,
+        "reason": "WEEKEND_ENTRY_CUTOFF",
+        "session_mode": "session"
+      }
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "SESSION_OR_ROLLOVER_BLACKOUT"
+      ]
+    }
+  },
+  "result_sha256": "88f68da4d8ff3b3aebaf80e9c3faac1b3b968f1484f6e73adee1ed0c63d4a1da",
+  "scenario": "drift",
+  "source": "forex_ai.strategy.v2.range_liquidity_trap.evaluate @ HEAD e74dfeb"
+}

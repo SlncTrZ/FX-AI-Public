@@ -1,0 +1,9 @@
+[Unit]
+Description=Forex-AI Daily Agent Audit Timer (Runs at 00:05 UTC / 07:05 VN every day)
+
+[Timer]
+OnCalendar=*-*-* 00:05:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

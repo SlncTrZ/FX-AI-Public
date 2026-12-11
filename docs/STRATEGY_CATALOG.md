@@ -1,0 +1,21 @@
+# Strategy inventory — derived source navigation
+
+Classification: DERIVED GUIDE. No manually maintained runtime inventory or qualification list.
+
+| Fact | Authoritative source |
+|---|---|
+| Reviewed package allowlist (`INSTRUMENT/TF_Name` → manifest SHA-256) | [release pin index](../deploy/strategy-package-pins.json) |
+| Registered packages, versions and verified bytes | [package registry](../src/forex_ai/strategy/v3/registry.py) and each exact `manifest.yaml` |
+| Package evaluator, typed parameters and original preset | `deploy/strategies/<INSTRUMENT>/<TF_Name>/` (`strategy.py`, `parameters.py`, `config.yaml`) |
+| Schema-4 instance ids, modes, scope and parameters | [strategy.yaml](../config/strategy.yaml) (template, not applied config) |
+| Effective instance state | Applied worker revision, Owner API, Journal and account/broker readback |
+| Package rules | [Strategy Protocol](STRATEGY_PROTOCOL.md#02-strategy-package-lifecycle-policy--owner-approved-direction-2026-11-25) |
+| Package ENTRY authority | [Reviewed pin and exact scope](STRATEGY_CERTIFICATE_POLICY.md) |
+
+The template config carries scoped instances, including selected LAB ports. Other reviewed packages can be present in the pin index without an instance. Derive counts from these files, not this guide. Instance ids equal reviewed package ids, so `config/strategy.yaml` and the pin index are joinable by identity without any alias layer.
+
+Do not infer symbol/TF from a display label or broad market universe. No automatic qualification from research history. A package folder that is not in the pin index is inert: the registry never scans the source tree or a dropped directory. Bundled and last-good source templates currently default to `run_mode: shadow`. An existing applied Owner selection is a separate runtime fact; neither template nor pin proves deployment, broker acceptance or profitability. Historical inventory/research comparison is evidence, not a competing current catalog; consult the dated audit through the authorized local workspace.
+
+Source topology: `src/forex_ai/strategy/` holds only shared libraries (contracts, base, scope, session, history planner, indicators access, LAB semantics/presets, package manifest/release/loader). Every strategy is scoped and registered by its own package. A package may reuse pure evaluator helpers from the shared library when those files are included in its reviewed dependency pins.
+
+Read [configuration guide](../config/STRATEGY_CONFIG.md) and [Owner controls](STRATEGY_CONTROLS.md) for use. Dynamic catalog and lifecycle decisions follow the protocol; no manual duplicate parameter tables.

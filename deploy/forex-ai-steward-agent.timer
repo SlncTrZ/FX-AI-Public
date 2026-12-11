@@ -1,0 +1,10 @@
+[Unit]
+Description=Forex-AI Steward evaluation timer
+After=network-online.target
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

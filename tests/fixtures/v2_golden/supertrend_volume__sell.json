@@ -1,0 +1,68 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "supertrend_volume",
+  "result": {
+    "candidate": {
+      "candidate_id": "2082e2553ff2421b3c9a5caee0f03a0d",
+      "correlation_id": "candidate-2082e2553ff2421b3c9a5caee0f03a0d",
+      "decision_timeframe": "M15",
+      "evidence_hash": "868cc53a4bb16430c22c24b85acb19453371f7d7cb50cdb5079eeb8447385112",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T11:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "0d9c3c1bcadb4a9352bb082a7d28e22bab657360380c21c4ee6a3300309de53a",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "ec4cdaf37fed7f1f4af2719334e455bd7127a1da794857f4a6aeed4f3ffab63d",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 1997.45,
+      "side": "SELL",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 2003.45,
+      "strategy_config_fingerprint": "14c18d55253c07859b80f4ad728356c7968dc6e120937e79da283d09802c5e3a",
+      "strategy_id": "supertrend_volume",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 1986.65
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "SUPERTREND_VOLUME_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 1997.45,
+        "risk": 6.0,
+        "side": "SELL",
+        "st_value": 1998.05,
+        "stop": 2003.45,
+        "target": 1986.65,
+        "target_r": 1.8,
+        "trigger": "PULLBACK_BOUNCE",
+        "vol_ratio": 2.0
+      }
+    },
+    "invalidation": {
+      "kind": "SUPERTREND_FLIP_FAIL",
+      "price": 2003.45,
+      "reason": "Gi\u00e1 ph\u00e1 th\u1ee7ng \u0111\u01b0\u1eddng Supertrend"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "ac0c1ff8f7b75ec22d2c689b2ac3f7c0939eb76795d3c73aab541abc16fa2c90",
+  "scenario": "sell",
+  "source": "forex_ai.strategy.v2.supertrend_volume.evaluate @ HEAD e74dfeb"
+}

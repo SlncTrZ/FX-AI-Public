@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly opt-in FX-AI GitHub Release update
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00 Asia/Ho_Chi_Minh
+Persistent=false
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

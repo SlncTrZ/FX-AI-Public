@@ -1,0 +1,9 @@
+{
+  "approval": "UNAPPROVED",
+  "package_role": "scoped_builtin_package",
+  "qualification": "NOT_ESTABLISHED",
+  "schema_version": 1,
+  "source": "src/forex_ai/strategy/v3/plugins/super_nova.py",
+  "source_sha256": "da9175c34d5a9f704729e8b6ccb23222a638e1cadc3c7ec74fe9a2b974595272",
+  "trade_grant": false
+}

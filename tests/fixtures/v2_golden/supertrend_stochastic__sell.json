@@ -1,0 +1,69 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "supertrend_stochastic",
+  "result": {
+    "candidate": {
+      "candidate_id": "ac8a9f6b1e86f3e9510a3add348dc532",
+      "correlation_id": "candidate-ac8a9f6b1e86f3e9510a3add348dc532",
+      "decision_timeframe": "M15",
+      "evidence_hash": "cc7438fffb0331523643f025933bd138cca49f6dd7aac6e49e2d8ebc41658077",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T11:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "b2473de7177ff57708ad4e25be5bb84a59df20f0729f0185d01d7a2258349e44",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "6932fac19fa57e05ff535dc4de24641bb4a142e9c10c86accdc904c5ec72fa8b",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 1977.95,
+      "side": "SELL",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 1981.25,
+      "strategy_config_fingerprint": "50a37ff23fb01f73f11c6d05cc41cd6b1ebb0cbd17877a7800e024b8d39ec3e9",
+      "strategy_id": "supertrend_stochastic",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 1973.0
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "SUPERTREND_STOCHASTIC_CONFIRMED"
+        ]
+      },
+      "values": {
+        "d": 84.02777777777777,
+        "entry": 1977.95,
+        "k": 81.25,
+        "risk": 3.2999999999999545,
+        "side": "SELL",
+        "st_value": 1978.25,
+        "stop": 1981.25,
+        "target": 1973.0,
+        "target_r": 1.5,
+        "trigger": "STOCH_DEATH_CROSS"
+      }
+    },
+    "invalidation": {
+      "kind": "SUPERTREND_STOCH_FAIL",
+      "price": 1981.25,
+      "reason": "Gi\u00e1 ph\u00e1 v\u1ee1 ng\u01b0\u1ee1ng Stop Loss Supertrend"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "178c6f9d2c3fe3c7825c956bbbb1feb77f115eca3199461f7c41ce60c95f5d2f",
+  "scenario": "sell",
+  "source": "forex_ai.strategy.v2.supertrend_stochastic.evaluate @ HEAD e74dfeb"
+}

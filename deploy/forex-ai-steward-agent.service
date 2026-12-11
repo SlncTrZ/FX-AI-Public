@@ -1,0 +1,15 @@
+[Unit]
+Description=Forex-AI Steward strategy attribution and ranking
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Nice=10
+Type=oneshot
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/run_steward_agent.py
+TimeoutSec=120
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes

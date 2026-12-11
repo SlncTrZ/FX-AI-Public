@@ -1,0 +1,11 @@
+[Unit]
+Description=Forex-AI Signal Wall closed M1/M5/M15/H1 audit every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+Unit=forex-ai-signal-wall.service
+
+[Install]
+WantedBy=timers.target

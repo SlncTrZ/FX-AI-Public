@@ -1,0 +1,72 @@
+# Strategy capital, risk and execution authority
+
+Classification: CANONICAL PRODUCT AUTHORITY CONTRACT. Owner decision 2026-11-25, SSOT-01 and SSOT-02. Approved target policy; implementation, migration and production acceptance remain separate. This supersedes prior strategy-owned finance and LAB absolute-financial-authority rules (including the LAB count-only exception). Earlier KB and dated evidence remain historical, not active product authority.
+
+## Owner decision
+
+FX-AI is the single Owner-controlled capital and risk management authority for **every strategy**, Built-in and LAB/external. LAB registers its research baseline and evidence, not a financial exemption.
+
+| Layer | Owns | Boundary |
+|---|---|---|
+| Strategy Package | Instrument/decision TF, indicators, signal, Entry, SL/TP geometry, exit and native management logic, original typed defaults/evidence | No direct broker sends, control or financial-limit bypass |
+| Mei-Quant-LAB | Research/optimization, frozen artifact/preset, default risk/trade and DD/economic evidence, certification | No live financial authority, configuration or TRADE grant |
+| Owner via FX-AI | Effective financial inputs per strategy and system-wide DD/day, daily/weekly loss, max simultaneous orders | No edit to indicators, signal conditions, SL/TP distances or exit logic through risk controls |
+| FX-AI capital/execution | Typed financial resolver, compound sizing, broker-aware loss/volume, deterministic admission, atomic reservations, execution/reconciliation | No silent change of Alpha/geometry, preset, effective policy or ownership |
+
+### Original Preset and Operating Profile
+
+- Original Preset immutable, including optimized/default risk and sizing mode; keep historical observed MaxDD distinct from configured hard DD. Preserve source/preset/evidence identity.
+- Operating Profile is a separate typed Owner-editable financial input set per instance (like EA Inputs). FX-AI may reduce or increase risk/trade relative to the research baseline (e.g. 1%/2% default operated at 0.5% or 5%). These are examples, not universal allowed bounds or investment recommendations. Global limits apply even when using the original preset. Do not edit indicator/Entry/SL/TP/exit inputs; Alpha changes require separately reviewed strategy artifact.
+- Use existing Owner preview/CAS/durable update/applied revision/ACK, one effective-policy resolver, separate original preset/profile/effective config/risk decision fingerprints. Never silently resize, create a second financial authority, or replay stale approval. Changes apply to future eligible entries; preserve in-flight/UNKNOWN/open position lineage and existing protection. Do not reset DD/loss counters on a profile edit.
+- Research evidence and certificate remain bound to original artifact/preset; changed operating risk does not inherit tested DD or performance. [Certificate Policy](STRATEGY_CERTIFICATE_POLICY.md) owns controlled-use restrictions, identity and expiry; no self-issuance or bypass. Profile/certificate integration and migration require acceptance.
+
+### Global limits
+
+Owner decision 2026-11-28 (supersedes the broader limit surface described earlier in this file for live operation):
+
+**FX-AI has exactly three financial risk controls:**
+
+1. **Max risk per trade** (`profile.max_risk_per_trade_pct`, per-instance Operating Profile may only tighten).
+2. **Max open trades** (`profile.max_active_orders`, with arbiter slot accounting).
+3. **Drawdown per day / per week** (`profile.daily_loss_limit_pct`, `profile.weekly_loss_limit_pct`, evaluated as `realized_loss + floating_loss` from open broker positions per Owner update 2026-12-01).
+
+Not authoritative (keep out of the admission decision, or delete): `max_total_open_risk_pct`, `max_correlated_risk_pct`, `max_drawdown_pct` (lifetime, unless configured `< 100` / fund rulebook), `min_margin_reserve_pct`, `cooldown_seconds`, `min_risk_reward`. Execution market-safety checks (`max_spread_points`, `max_slippage_points`, `max_price_drift_pct`) apply uniformly to all strategies including `strategy_owned` (Owner update 2026-12-01), while `RR_TOO_LOW` and `COOLDOWN_ACTIVE` remain strategy-owned. Packages may enforce symbol/timeframe SL ceilings at the package layer. The Owner decision on 2026-12-03 removed the additional XAU ceiling from the six updated LAB packages (Supertrend CCI, Supertrend Pinbar, Ichimoku MTF, Range Liquidity Trap, LAB Range Liquidity Trap and Pro Volatility Expansion) to preserve audited geometry; the financial controls remain unchanged. Broker-side technical rejection, order_check, margin and stop-level validation remain execution prerequisites, not risk controls.
+
+Rationale (Owner): per-trade risk already bounds a single loss, open-trade count bounds concurrency, and daily/weekly DD bounds accumulated loss. Adding concurrent ceilings on total/correlated risk, spread, drift or RR duplicates the same bound while making the effective policy depend on which layer wins.
+
+`MACRO_EVENT_BLACKOUT` is a deterministic, non-financial entry gate. The Steward Agent selects among candidates using `priority_delta` and may demote a candidate to SHADOW (`STEWARD_SHADOW_DEMOTION`, Max Block Quota ≤ 25%). Neither control can override any of the three financial authorities above.
+
+Residual duty: publish the effective financial policy in one place (Owner profile + per-instance Operating Profile). Remove unused financial limits from shipped config or mark them `informational: true` in the UI and docs; code that reads them must not silently treat them as enforced limits.
+
+The three controls must still be enforced fail-closed with actual account-native exposure and costs, atomic admission/reservation including in-flight/UNKNOWN capacity, and no silent de-risk or auto-close. On breach deny new risk, retain SHADOW, protection and reconciliation. Do not infer auto-close/cancel, reset/rearm or authority to edit live state.
+
+## Compound sizing and broker minimum lot
+
+**SSOT-02:** prefer compound sizing. Always use the actual broker minimum lot as the floor when an otherwise eligible calculated volume is below it. Nominal risk/trade is a sizing target, not a guarantee of exact exposure on a discrete volume grid. The floor exception applies to every strategy, not just LAB. It never overrides configured hard account/instance limits, valid broker/margin/technical checks or entry authority. If actual minimum-lot exposure cannot pass those checks, deny ENTRY. Never change SL/TP to force eligibility. Read broker minimum/step/max, never hardcode 0.01. This interprets the Owner's "luôn luôn" consistently with the SSOT-01 system-wide breach rule.
+
+1. Strategy supplies entry/SL/TP and management logic; FX-AI resolves the Owner's effective financial profile. Prefer current-equity percentage sizing for compounding: nominal budget = eligible native equity × effective risk fraction. Preserve explicitly selected supported fixed-lot/special modes and Owner-selected Level policy; no silent conversion. Level bands are defined by `config/sizing-policy.json`.
+2. Use broker profit calculator to determine actual loss per lot in native account money, with applicable costs/adverse execution allowance; do not multiply contract size and tick value twice. Raw volume = nominal budget / all-in loss per lot. Select valid volume grid at or below raw volume, broker minimum as floor if raw volume is smaller. Check actual max/step, stops, margin, tick geometry and approved limits.
+3. Record `minimum_lot_applied` when the floor increases nominal exposure. Freeze nominal budget and true projected loss separately, with actual lot/cost/risk fraction and price-normalization evidence. Reserve true exposure and recheck at the known-unsent boundary. Actual losses can differ due to gaps/slippage/fees. Tick-grid tolerance follows [Broker Tick Normalization](BROKER_TICK_NORMALIZATION.md), not permission to rewrite strategy geometry.
+
+Existing source modes `risk_budget`, `tiered_compound`, `fixed_lot` are compatibility facts, not separate financial authorities. Schema4 stores `operating_profiles` separately by instance, keeping the Original Preset immutable. `resolve_instance_capital_policy` is consumed by the production scanner, fresh revalidation and account-aware Owner projection. The old strategy-owned monetary exemption and nominal minimum-lot rejection are no longer the intended admission path; focused regressions cover corrected behavior. Full per-instance, fund, virtual-capital and adapter conformance remain open.
+
+SuperNova compatibility: legacy `xau_sl_usd`/`xau_tp_usd` and `btc_sl_usd`/`btc_tp_usd` describe absolute symbol-price offsets, not account-money targets. For SELL XAUUSD 3799.165 with SL 3 / TP 6, prices are 3802.165 / 3793.165 in USD and USC accounts alike. `account_units_per_usd` is legacy compatibility, not geometry authority. Preserve special capabilities pending reviewed migration.
+
+## Account-native exposure and known-unsent allocation
+
+Use one account budget for broker positions and durable reservations. Current source combines priced positions/pending orders with PENDING, INFLIGHT and OPEN ledger rows within the existing SQLite transaction. Link only unique persisted account-scoped ticket + exact broker symbol + side evidence; retain max(reserved risk, observed linked loss sum), count extra broker entities, and charge unmatched manual/external/UNKNOWN exposure. Unknown correlation is conservative; missing/unpriced exposure is unavailable, not zero. Broker-held and unresolved journal margin may still be conservatively overcounted. Never release uncertain capacity without positive evidence.
+
+At fresh dispatch, preserve the approved lot, original candidate geometry and provenance. The dispatch worker prices that lot directly, using fresh market data for market orders and the frozen limit price for pending limit orders. Within verified current hard-cap headroom, atomically allocate increased same-lot loss/margin before INFLIGHT. Retain the larger original allocation on favorable drift. Reject changed lot, stale/wrong-account/missing evidence or exhausted capacity. INFLIGHT replay cannot expand the reservation. Atomicity is SQLite over the current ledger plus a timestamped broker snapshot, not a broker-side allocation or fill guarantee.
+
+## Related canonical contracts
+
+- [Strategy Protocol](STRATEGY_PROTOCOL.md): scoped package identity, immutable original preset and lifecycle.
+- [Runtime Policy](RUNTIME_POLICY_CONTRACT.md#entry-permission-versus-reduce-only-protection): ARM, TRADE and technical dispatch, existing protection.
+- [Package Authority Policy](STRATEGY_CERTIFICATE_POLICY.md): reviewed pin and exact scope for all packages.
+- [SHADOW Signal Tracking](SHADOW_SIGNAL_TRACKING.md): complete candidate population, independent simulations and broker-only Trade history.
+
+- [MT5 Account-Driven Runtime](MT5_ACCOUNT_DRIVEN_RUNTIME.md): account-native cashflow/HWM evidence; [Strategy Controls](STRATEGY_CONTROLS.md): saved/config-ACK versus effective financial authority.
+
+## Acceptance
+
+Policy decided; implementation is partial, source-only. Focused scanner/reservation/dispatch, account HWM, minimum-lot, concurrent capacity and Owner CAS regressions exist. They do not establish complete account/instance/fund compliance, real per-instance loss streak or virtual capital, every adapter's parity, installed worker financial ACK, browser/installer or broker-forward acceptance. Integrate through the existing resolver/ledger, not another engine/DB/allocator. No release or live permission follows from a focused PASS.

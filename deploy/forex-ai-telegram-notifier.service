@@ -1,0 +1,28 @@
+[Unit]
+Description=Forex-AI Telegram notification spool worker (Bot API / Telethon)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/forex-ai/current
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+Environment=FOREX_AI_SPOOL_DIR=%h/.local/share/forex-ai/alerts/telegram
+EnvironmentFile=-%h/.config/forex-ai/telegram.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/run_telegram_notifier.py --transport auto --poll-interval 1.0 --spool-dir %h/.local/share/forex-ai/alerts/telegram
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+KillSignal=SIGINT
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/forex-ai %h/.config/forex-ai
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

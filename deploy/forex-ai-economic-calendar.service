@@ -1,0 +1,14 @@
+[Unit]
+Description=Forex-AI structured economic calendar refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/calendar.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/observe_economic_calendar.py
+TimeoutSec=180
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes

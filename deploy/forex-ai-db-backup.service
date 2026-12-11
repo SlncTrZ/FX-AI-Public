@@ -1,0 +1,14 @@
+[Unit]
+Description=Forex-AI SQLite backup
+After=forex-ai-observe.service
+
+[Service]
+Nice=10
+IOWeight=10
+Type=oneshot
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/backup_db.py
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes

@@ -1,0 +1,12 @@
+{
+  "files": {
+    "src/forex_ai/journal/db.py": "f67444e62d86be7c3c4b6aa5ceff96bcd9a34ef30deb1e449f1a7fff46ac9e7f",
+    "src/forex_ai/macro/two_pass.py": "5fec18d969bfa812ae7cb329ae15ddaeaaea3b5343d8f55f6e6f1284a5d556b1",
+    "src/forex_ai/market/indicators.py": "97ba69f023bd936fc8beb9e0cefc2197a0e306b55f68a22516ae2e5e54b2aa9f",
+    "src/forex_ai/strategy/common/sl_normalization.py": "64e0ed75425baf98a4cb7c2da4e4ca54362eecad3a23591073ca52cfaa3eaf27",
+    "src/forex_ai/strategy/contracts.py": "22f7ece7f56b5a3ba7dfee941cefb26524c0b11f551a8cb2b0f1c05d319abaee",
+    "src/forex_ai/strategy/scope.py": "8709f232449568881c9c7c2ef45d875a2d69fd5f539252214c312433fe4730f6",
+    "src/forex_ai/strategy/v3/base.py": "e124599a1af91672638cad2fbc8222042d06e2225d4b6f1cb4f99ceae9a48db7"
+  },
+  "schema_version": 1
+}

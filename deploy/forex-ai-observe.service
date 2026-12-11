@@ -1,0 +1,20 @@
+[Unit]
+Description=Forex-AI read-only observer
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+ExecStartPre=/bin/sh -lc '/usr/bin/timeout -k 2s 5s /usr/bin/docker inspect --format={{.State.Running}} forex-mt5 | /usr/bin/grep -qx true'
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/run_observe.py
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

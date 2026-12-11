@@ -1,0 +1,14 @@
+decision_timeframe: M5
+files:
+  config.yaml: b8c68b9e4d1af0f049d89c63bac789d9432d01d8bf8aa545aeae2f67641807e1
+  evidence/README.md: 36c0a49ad76625e1e88165d4645765f283347c8737e4c6942ddc66aa479b4c46
+  evidence/shared_dependencies.json: 895625940a792b48f89b164a1ccc75437a1cbd40a8adaa03179266b8e806c436
+  evidence/source_lineage.json: 6d277aa5ee5a058436ad8119c1cf662364699ae49ef9b749ef19a2c86eff1308
+  parameters.py: 921155fa1fd2243b1240b3a57a0b9cfea193497cd552fc3c0d7a081be607bc03
+  strategy.py: 360214ad4409d806e3bbcffe809b630b0aac877814cdd38ba7fe059b3f9f1478
+  tests/test_btcusd_m5_macro_fundamental_event_package.py: 6c2c7c1b29730e505ba0874d8f52b33e58c298327ea01efd317a1258d5f7097a
+instrument: BTCUSD
+schema_version: 1
+signal_clock: closed_bar
+strategy_id: btcusd_m5_macro_fundamental_event
+version: 2.0.0

@@ -1,0 +1,9 @@
+{
+  "files": {
+    "src/forex_ai/risk/portfolio_arbiter.py": "5230904e26089d2fee43211bcdf3a2180022f313cde6375f865f353ef665d1d1",
+    "src/forex_ai/strategy/contracts.py": "22f7ece7f56b5a3ba7dfee941cefb26524c0b11f551a8cb2b0f1c05d319abaee",
+    "src/forex_ai/strategy/scope.py": "8709f232449568881c9c7c2ef45d875a2d69fd5f539252214c312433fe4730f6",
+    "src/forex_ai/strategy/v3/base.py": "e124599a1af91672638cad2fbc8222042d06e2225d4b6f1cb4f99ceae9a48db7"
+  },
+  "schema_version": 1
+}

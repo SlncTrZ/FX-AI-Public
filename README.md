@@ -1,0 +1,77 @@
+# FX-AI
+
+**FX-AI** là hệ thống quản lý chiến lược giao dịch định lượng, quan sát thị trường thời gian thực và thực thi có kiểm soát (guarded execution) trên nền **MetaTrader 5** dành cho môi trường Linux production.
+
+Hệ thống tách bạch rõ ràng quyền hạn: **Strategy Package** sở hữu logic Alpha và hình học thoát lệnh (Entry / SL / TP), trong khi **FX-AI** nắm toàn quyền kiểm soát rủi ro tài chính, xác thực danh tính tài khoản, khóa an toàn thực thi và giám sát vòng đời lệnh theo chỉ đạo của **Owner**.
+
+---
+
+## Kiến trúc & Năng lực cốt lõi
+
+- **Lịch kinh tế:** `scan_candidates.py` và `fresh_revalidate` trong `execute_pending.py` chặn ENTRY bằng quy tắc `MACRO_EVENT_BLACKOUT`, mặc định 5 phút trước và 5 phút sau sự kiện (`FOREX_AI_CALENDAR_BLACKOUT_PRE_MINUTES` / `FOREX_AI_CALENDAR_BLACKOUT_POST_MINUTES`). Lịch nằm ngoài journal tài khoản và được kiểm tra mỗi 15 phút. Lịch thiếu, quá hạn hoặc chưa xác minh đủ phạm vi sẽ chặn ENTRY; SHADOW, `missed_setups_v1`, đóng lệnh, đối soát và watchdog không bị ảnh hưởng.
+- **Steward Agent v1:** `forex-ai-steward-agent.timer` chạy mỗi 4 giờ. `FOREX_AI_STEWARD_MODE=SHADOW_ONLY` mặc định chỉ ghi nhận đề xuất; `RANKING_ACTIVE` là opt-in để áp dụng khi xếp hạng.
+- **Xuất nến:** `candles_latest.json` chứa 50 nến đã đóng cho mỗi khung M1, M5, M15, M30, H1 và H4; khoảng trống rollover/cuối tuần được kiểm tra từ thời điểm đóng của nến trước.
+- **Multi-Instance Strategy Packages (Schema 4):** Mỗi gói chiến lược trong `deploy/strategies/` được ghim bất biến theo SHA-256 (`deploy/strategy-package-pins.json`), chạy cô lập theo từng cặp tiền và khung thời gian ở chế độ `shadow` hoặc `trade`.
+- **Broker-Authoritative Risk & Execution Fences:** Neo vốn gốc `V0` một lần từ equity thực tế, tính lot/margin/lỗ thực tế theo hợp đồng broker, giữ chỗ rủi ro bền vững (`BEGIN IMMEDIATE`) và đối soát dương tính sau khớp lệnh (`broker readback`), bảo vệ xuyên tiến trình bằng file lock (`fcntl.flock`).
+- **News Ingest & Macro Pass 1/2:** Nhận tin tức đã xác minh từ container `fx-news` qua webhook `POST /api/news/ingest` (Bearer key, dedupe, trả `202` tức thì trước khi gọi model); worker `forex-ai-macro-pass1` phân loại tác động độc lập, tách biệt hoàn toàn với quyền mở lệnh.
+- **H1 Market Intelligence & AI Cross-Check:** Kết hợp phân tích H1 định lượng với `H1_VISION_D3_REVIEW` (đọc nến OHLC H1 qua OpenAI-compatible reasoning/vision endpoint ở vai trò `ADVISORY_ONLY`), tự động nhận diện đóng phiên cuối tuần FX/Metals và cửa sổ bảo trì Chủ Nhật crypto.
+- **Manual Protective Watchdog:** `forex-ai-manual-watchdog.service` (opt-in) tự động giám sát và đóng vị thế thủ công không có SL/TP bảo vệ, kích hoạt hàng rào khóa mở lệnh mới khi phát hiện vị thế không an toàn.
+- **Owner Command Center UI (React + Vite):** Bảng điều khiển thời gian thực qua SSH / Owner Gateway với xác thực `Owner` vs `Viewer` (chỉ đọc), hỗ trợ `ARM` / `DISARM` / `KILL` / `UNKILL`, cấu hình Model/Fallback & Telegram Bot, quản lý `SERVICE HEALTH`, và chuyển đổi tài khoản MT5 an toàn.
+
+---
+
+## Luồng xử lý tổng quan
+
+```text
+MT5 Terminal (RPyC) ──► Resync & Contract Fingerprint ──► Market Snapshots + H1 Bias
+                                                               │
+fx-news Webhook ──────► News Ingest (202) ──► Macro Pass 1 ────┼──► Strategy Evaluators
+                                                               │
+                                                               ▼
+Broker Readback ◄── Guarded Dispatch (CAS + Lock) ◄── Risk & Portfolio Arbiter
+      │                                                        │
+      └──► Reconcile & Manual Watchdog                         └──► Shadow Simulator (isolated)
+```
+
+---
+
+## Mô hình An toàn & Quyền hạn
+
+| Nguyên tắc | Cơ chế thực thi |
+|---|---|
+| **Fail-closed mặc định** | Database mới khởi tạo ở `armed=0, kill_switch=1`; thực thi lệnh thật tách riêng qua công tắc `Entry Execution`. |
+| **Cách ly SHADOW vs TRADE** | `SHADOW` mô phỏng độc lập trên tick thật để đánh giá năng lực chiến lược, không chạm tài khoản thật. |
+| **Khóa bảo vệ khẩn cấp** | `DISARM` và `KILL` chặn mở mới ngay lập tức nhưng vẫn giữ quyền `EmergencyReduceOnlyAuthority` để đóng/siết SL. |
+| **Toàn vẹn bản phát hành** | Backend và UI phải khớp tag/SHA phát hành (`RELEASE_IDENTITY_UNTAGGED` từ chối `ARM`); Linux là nền tảng production, Windows dùng cho sandbox. |
+
+---
+
+## Điều hướng tài liệu (SSOT)
+
+Tài liệu dự án được quản lý tập trung theo bản đồ chuẩn hóa tại **[Documentation INDEX — SSOT](docs/INDEX.md)**.
+
+| Mục đích | Tài liệu chuẩn |
+|---|---|
+| Cài đặt lần đầu trên Linux | [Installation Runbook](docs/INSTALLATION.md) |
+| Vận hành Owner Dashboard & CLI | [Operator User Manual](docs/OPERATOR_USER_MANUAL.md) |
+| Kiến trúc hệ thống & luồng dữ liệu | [System Architecture](docs/ARCHITECTURE.md) |
+| Nâng cấp & Rollback bản phát hành | [Update & Rollback Runbook](docs/UPDATE_RUNBOOK.md) |
+| Chẩn đoán sự cố & mã lỗi | [Troubleshooting Guide](docs/TROUBLESHOOTING.md) |
+| Hợp đồng Webhook Tin tức | [News Ingest Contract](docs/NEWS_INGEST.md) |
+| Hợp đồng AI Advisory & H1 Vision | [AI Decision Advisory](docs/OLLAMA_AI_SAFETY_GATE.md) |
+| Quy trình phát triển Frontend UI | [Command Center UI README](dashboard/ui/README.md) |
+| Vận hành Daemon & Timer | [Observation Workers Runbook](deploy/OBSERVATION_WORKERS_RUNBOOK.md) |
+
+---
+
+## Cấu trúc thư mục chính
+
+```text
+src/forex_ai/          # Core engine (strategy, risk, execution, journal, dashboard, market, mt5)
+dashboard/ui/          # Owner Command Center frontend (React / TypeScript / Vite)
+deploy/                # Systemd units, strategy package pins & reviewed strategy packages
+scripts/               # CLI vận hành, installer, release bundler, worker entrypoints & SSOT gate
+config/                # Cấu hình runtime chuẩn (market-closures.yaml, market-context.yaml, sizing-policy.json)
+docs/                  # Canonical contracts, kiến trúc, hướng dẫn cài đặt & vận hành (SSOT)
+tests/                 # Bộ kiểm thử hồi quy Python, sandbox & contract tests
+```

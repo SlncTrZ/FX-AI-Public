@@ -1,0 +1,14 @@
+decision_timeframe: H1
+files:
+  config.yaml: 58a267610eeee94f85342694eed0d1ce0a2210b17e080c552ffd0dbea4797723
+  evidence/README.md: e0d15798701c26998013c377f2f5fa35d0da0152e18ef17c0111cb13df41dc7b
+  evidence/shared_dependencies.json: ed9ff210074a1e1bb83edb8ff53061be8fe564928dbf325cceedf020b1d0fadc
+  evidence/source_lineage.json: 042d033215e8d85acef0e92bd38a982e2832a994005221fecccbd716205320d4
+  parameters.py: f3faf114af35f331798798fe7457c52c70b323e5b3d58d64547652bf203dd7ef
+  strategy.py: e710d9426e261d93e805cbae8abb892c62e973e2360502ddcc38350b3b0fdf03
+  tests/test_h1_trend_pullback.py: f9a956e540eaccdb83264c93582b7c2ef25f7d4cf42f4692ae7f3b04b334e935
+instrument: XAUUSD
+schema_version: 1
+signal_clock: closed_bar
+strategy_id: xauusd_h1_trend_pullback
+version: 1.0.0

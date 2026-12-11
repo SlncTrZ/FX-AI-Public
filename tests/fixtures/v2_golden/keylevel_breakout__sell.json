@@ -1,0 +1,68 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "keylevel_breakout",
+  "result": {
+    "candidate": {
+      "candidate_id": "4a27ce0055c4bd588527d0df947784c9",
+      "correlation_id": "candidate-4a27ce0055c4bd588527d0df947784c9",
+      "decision_timeframe": "M30",
+      "evidence_hash": "cb287f3a864115ab12c6ad7c866d432be36da24a5d763c62053d70ffddadcaf6",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T12:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "009391f787d24e1aef2dd7b88b3a14cf7e26deb888af43e66e139476504b9937",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "748b3294a4033e93409284cd1b3865cd7ab6d1554bbdd2f4e2291f46ce5ba620",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 1987.5,
+      "side": "SELL",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 2010.0,
+      "strategy_config_fingerprint": "4d7c053bf863573b75738b29cbc7fb734646bea864fab921bcd076f578351567",
+      "strategy_id": "keylevel_breakout",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 1942.5
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "KEYLEVEL_SIGNAL_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 1987.5,
+        "entry_exec": 1987.5,
+        "h1_bias": "DOWN",
+        "resistance": 2010.0,
+        "side": "SELL",
+        "signal_reference_price": 1988.0,
+        "sl": 2010.0,
+        "spread_at_signal": 1.0,
+        "support": 1990.0,
+        "tp": 1942.5,
+        "trigger_type": "KEYLEVEL_SUPPORT_BREAKOUT"
+      }
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "KEYLEVEL_SIGNAL_CONFIRMED"
+      ]
+    }
+  },
+  "result_sha256": "b8650cfbfed9a2471f6ab2c01ec440ff602dce5c836b300b4905cfc24a7d381a",
+  "scenario": "sell",
+  "source": "forex_ai.strategy.v2.keylevel_breakout.evaluate @ HEAD e74dfeb"
+}

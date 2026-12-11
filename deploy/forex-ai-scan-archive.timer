@@ -1,0 +1,10 @@
+[Unit]
+Description=Forex-AI daily bounded scan archival
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

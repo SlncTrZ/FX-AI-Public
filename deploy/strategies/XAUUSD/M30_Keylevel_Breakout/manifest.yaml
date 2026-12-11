@@ -1,0 +1,14 @@
+decision_timeframe: M30
+files:
+  config.yaml: 24bd8bb82cfa9519a005943885fa9339a554282e4d65b32e9a22d8eb8225c980
+  evidence/README.md: 6ec556b0077b869e347a34936ae1f3d98855279cdcd909f70a8dcfcc532bda4e
+  evidence/shared_dependencies.json: 41ae651cb7d68943f757cb901a136e7e257451f2a64acdf861fc611fbb474f45
+  evidence/source_lineage.json: 19efb9cdd34f1430feed1ad4643eb17406cd4a0d5e5d622ff5060165cb5fbae0
+  parameters.py: 26d4496f78516d3d1ddfc5fbf0305a8704fb9eea7db587b782429d7d707b665e
+  strategy.py: d4f3d641047318c7088be134cd1f16730919e1b60dec17ed4b59627ec22b313d
+  tests/test_xauusd_m30_keylevel_breakout_package.py: 0c8b5fb9b28928b41182d2a17c3606c8a433a034be0f59f8a25ca37db6ced43f
+instrument: XAUUSD
+schema_version: 1
+signal_clock: closed_bar
+strategy_id: xauusd_m30_keylevel_breakout
+version: 2.0.0

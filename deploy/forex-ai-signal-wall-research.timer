@@ -1,0 +1,11 @@
+[Unit]
+Description=Forex-AI independent Signal Wall research every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=10s
+Unit=forex-ai-signal-wall-research.service
+
+[Install]
+WantedBy=timers.target

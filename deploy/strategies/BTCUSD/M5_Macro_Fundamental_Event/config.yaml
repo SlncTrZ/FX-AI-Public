@@ -1,0 +1,15 @@
+parameters:
+  decision_timeframe: M5
+  expiry_minutes: 120
+  max_risk_usd: 1500.0
+  max_signal_age_minutes: 120
+  max_tick_age_seconds: 15
+  min_direction_confidence: 0.7
+  min_relevance_score: 0.6
+  min_stop_distance: 50.0
+  pass2_min_confidence: 0.5
+  proposed_risk_pct: '2'
+  required_closed_bars: 20
+  session_mode: market_open
+  sizing_mode: risk_budget
+  target_r: 2.0

@@ -1,0 +1,8 @@
+{
+  "approval": "UNAPPROVED",
+  "package_role": "scoped_builtin_package",
+  "qualification": "NOT_ESTABLISHED",
+  "schema_version": 1,
+  "source": "deploy/strategies/XAUUSD/M5_Macro_Fundamental_Event/strategy.py",
+  "trade_grant": false
+}

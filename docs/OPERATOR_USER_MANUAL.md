@@ -1,0 +1,112 @@
+# FX-AI Operator User Manual
+
+**Classification:** Operator & Runbook Guide.
+**Canonical Authorities:** [Strategy Authority](STRATEGY_AUTHORITY.md) · [Runtime Policy](RUNTIME_POLICY_CONTRACT.md) · [Strategy Controls](STRATEGY_CONTROLS.md) · [Certificate Policy](STRATEGY_CERTIFICATE_POLICY.md) · [Installation](INSTALLATION.md).
+
+Hướng dẫn vận hành chuẩn cho **Owner** trên môi trường Linux production (cài đặt, gắn tài khoản MT5, chuyển đổi tài khoản an toàn, vận hành Owner Command Center, tin tức webhook và xử lý sự cố).
+
+---
+
+## 1. Mô hình An toàn & Kiểm tra trước khi thao tác
+
+1. Đọc [STATUS.md](../STATUS.md) để nắm bối cảnh lịch sử, sau đó kiểm tra trực tiếp trạng thái live trên host qua `/api/release`, `/api/status`, revision cấu hình đang hiệu lực, worker ACK, tài khoản MT5 đang bind và các intent chưa đóng. **Không suy đoán trạng thái live từ file YAML nguồn.**
+2. Mặc định khởi tạo an toàn (fail-closed): ứng dụng ở `mode="OBSERVE"`, database mới có `armed=0, kill_switch=1`, và quyền thực thi lệnh thật tách riêng qua công tắc **Entry Execution**.
+3. `ARM` là điều kiện cần để xét mở lệnh mới, **không phải** lệnh bỏ qua risk gate. `ARM` yêu cầu UI và backend khớp đúng bản phát hành (`RELEASE_IDENTITY_UNTAGGED` chặn `ARM`). `DISARM` và `KILL` khóa toàn bộ lệnh mở mới nhưng vẫn giữ `EmergencyReduceOnlyAuthority` để đóng vị thế hoặc siết SL.
+
+---
+
+## 2. Vòng đời Strategy Package
+
+- **Thêm gói mới:** Đặt package vào đúng `deploy/strategies/<INSTRUMENT>/<TF_Name>/`, ghim SHA-256 trong `deploy/strategy-package-pins.json`. Instance mới mặc định khởi tạo ở `SHADOW`; chỉ Owner bật `TRADE` khi đã đủ điều kiện và runtime hỗ trợ. Không dùng strategy của cặp này cho cặp khác.
+- **Sửa tham số:** Original Preset chỉ đọc. Owner điều chỉnh khẩu vị rủi ro qua **Operating Profile** theo [Strategy Authority](STRATEGY_AUTHORITY.md), không chỉnh sửa logic Alpha/Entry/SL/TP của package.
+- **Tạm dừng / Gỡ bỏ:** `SHADOW` vẫn tính tín hiệu và mô phỏng độc lập; `Pause`/`Remove` (`DRAINING`) ngừng đánh giá mới nhưng giữ lịch sử; `Retire` khóa `ENTRY` và giữ tombstone. Lệnh `manage_packages remove` từ chối gỡ pin nếu package đang active hoặc còn tham chiếu trong `inactive_instances`/`retired_packages`. Xem [Strategy Protocol §0.2](STRATEGY_PROTOCOL.md#02-strategy-package-lifecycle-policy--owner-approved-direction-2026-11-25).
+
+---
+
+## 3. Cài đặt & Gắn tài khoản MT5 (Account Binding)
+
+- Thực hiện cài mới theo [Installation](INSTALLATION.md) và nâng cấp theo [Update Runbook](UPDATE_RUNBOOK.md).
+- **Installer safety lock:** Database mới tạo tự động gán `armed=0, kill_switch=1, reason=INSTALLER_SAFE_DEFAULT`. Để gỡ khóa mặc định này sau khi kiểm tra xong, chạy đúng lệnh kiểm toán offline:
+  ```bash
+  python scripts/reset_installer_safety_lock.py --confirm RESET-INSTALLER-SAFETY-LOCK
+  ```
+  *(Lệnh này từ chối nếu đang `ARM`, đang maintenance hoặc `KILL` do Owner đặt thủ công, và không bao giờ tự `ARM`.)*
+- **Account Binding:** Chạy `scripts/bind_account.py` để xem trước `login/server/currency` và `fingerprint`, sau đó xác nhận bằng `--confirm --expected-fingerprint <reviewed-fingerprint>` trong đúng Python venv và `HOME` của service. Xem chi tiết tại [Deployment Guide](DEPLOYMENT_GUIDE.md#required-account-binding).
+
+---
+
+## 4. Chuyển đổi Tài khoản MT5 & Reset sạch (Account Switch)
+
+Có thể thực hiện trực tiếp qua **Owner Dashboard** (`05 / SETTINGS → Hạ tầng & vận hành → SWITCH ACCOUNT` hoặc form **Đăng nhập MT5**) hoặc qua CLI chuẩn. Hệ thống bắt buộc đang ở trạng thái **`DISARMED`**, 0 vị thế mở và 0 lệnh chờ.
+
+### Bước 1: Đăng nhập MT5 mới (UI Dashboard hoặc noVNC)
+- **Cách 1 (Dashboard):** Trên tab `05 / SETTINGS`, dùng form **Đăng nhập MT5** (`/api/owner/mt5-login`). Nếu hệ thống đang `ARMED`, giao diện sẽ bật hộp thoại **`Yêu cầu DISARM`** nhắc bạn tắt `ARM` trước.
+- **Cách 2 (noVNC):** Mở SSH tunnel `ssh -L 8080:127.0.0.1:8080 <operator>@<host-ip>`, truy cập `http://localhost:8080/vnc.html` (lấy mật khẩu từ `~/.config/forex-ai/mt5_ui_password`), vào `File -> Login to Trade Account`, chọn *Save password*, rồi đóng tunnel sau khi xong.
+
+### Bước 2: Thực thi Switch (UI modal hoặc CLI)
+- Trên UI, modal **SWITCH ACCOUNT** hiển thị đối chiếu `TÀI KHOẢN CŨ → MỚI`, cho phép chọn chính xác mã broker (ưu tiên hậu tố chuẩn như `XAUUSDm` thay vì mã phụ như `XAUUSD247m`) và gửi kèm `request_id` chống bấm đúp.
+- Hoặc chạy script tương đương trên host:
+  ```bash
+  python scripts/switch_mt5_account.py
+  ```
+- **Cơ chế an toàn của Switch:**
+  1. Dừng các background writer (trừ `dashboard` và `owner-gateway`), đọc lại MT5 xác nhận 0 vị thế mở / 0 lệnh chờ.
+  2. Sao lưu và chạy `PRAGMA quick_check` trên DB cũ trước khi tạo DB mới ở `DISARMED` (giữ `KILL`/maintenance cũ), bind fingerprint mới và neo `V0`.
+  3. Nếu bất kỳ bước nào lỗi sau khi dừng unit hoặc unlink DB, hệ thống tự động **rollback** đồng bộ DB, `account_fingerprint`, `account-symbol-map.json` và khởi động lại các unit đã dừng.
+  4. Sau khi `BIND`/`SWITCH` thành công, hệ thống tự động bật và xác minh **Algo Trading** (`terminal_info().trade_allowed`) trên MT5.
+
+### Bước 3: Kiểm tra nghiệm thu sau Switch
+```bash
+curl -s --unix-socket "$XDG_RUNTIME_DIR/forex-ai-dashboard.sock" -H 'Host: 127.0.0.1:8765' http://localhost/api/status | jq '{account_bound: .account.bound, financial_state: .account.financial_state, balance: .account.financials.balance, control_armed: .control.armed, health: .health.healthy, heartbeat: .heartbeat.health_state, tick_stream: .ticks.stream_state}'
+```
+Yêu cầu đạt chuẩn: `account_bound: true`, `financial_state: "LIVE"`, `control_armed: false` (trừ khi truyền `--arm` hợp lệ), và `heartbeat.health_state` ổn định.
+
+---
+
+## News ingest runbook
+
+Nguồn tin duy nhất đi vào FX-AI là webhook `POST /api/news/ingest` từ container `fx-news` (hợp đồng chi tiết: [News Ingest](NEWS_INGEST.md)).
+
+- **Rotate API Key (Owner only):**
+  1. Tạo key ngẫu nhiên 32 byte hex, lưu vào `$HOME/.config/forex-ai/news.env` (mode `600`). Không echo ra terminal chung.
+  2. Khởi động lại gateway: `systemctl --user restart forex-ai-owner-gateway`.
+  3. Cập nhật key mới sang `fx-news` và gửi 1 bài thử (`202` là thành công). Nếu gateway trả `503 NEWS_INGEST_UNAVAILABLE`, kiểm tra biến môi trường trong `EnvironmentFile`.
+- **Theo dõi hàng chờ:** `202` xác nhận đã nhận vào journal (`macro_pass1_pending_v2`, `macro_flows_v2`). Worker `forex-ai-macro-pass1` poll liên tục (chu kỳ 2s, tối đa 3 lần thử trong cửa sổ 2 giờ). Hết hạn sẽ ghi `D3_UNAVAILABLE` + `PASS1_RETRY_EXHAUSTED` (chỉ là telemetry, không mở cổng bypass).
+- **`409 NEWS_INGEST_CONFLICT`:** Cùng `(source_id, external_id)` nhưng khác nội dung `title`/`text` — không xóa DB, đối chiếu bản đúng phía sender và dùng `external_id` mới nếu sửa nội dung.
+
+---
+
+## 6. Vận hành Owner Command Center (Dashboard UI)
+
+Bảng điều khiển truy cập qua SSH / Owner Gateway ([Owner Tunnel](OWNER_TUNNEL.md)), phân quyền chặt giữa **Owner** (đọc/ghi có xác thực) và **Viewer** (chỉ đọc):
+
+| Khu vực | Chức năng & Nguyên tắc đọc đúng dữ liệu |
+|---|---|
+| **Account Cards & Equity** | Hiển thị `balance`, `equity`, `PnL` theo đơn vị gốc của broker và nguồn gốc baseline `V0` (2 chữ số thập phân). Giá trị thiếu là `UNKNOWN`, không phải `0`. |
+| **Tick Matrix & Signal Wall** | Dữ liệu đo đạc trực tiếp từ tick/nến đã đóng (`/api/signal-wall`). |
+| **`04 / NEWS` (Macro Orbital)** | Tin đã xác minh từ `fx-news` kèm badge **`P1 PASS`** / **`P1 REJECT`** từ Macro Pass 1. Pass 2 chạy bất đồng bộ ở vai trò `ADVISORY_ONLY`. |
+| **`05 / SETTINGS` (Giao dịch & Thông báo)** | • Các công tắc boolean **tự động lưu ngay** khi gạt (`/api/owner/settings`).<br>• **Entry Execution:** bật/tắt quyền vào lệnh thật (bật yêu cầu đang `DISARMED`).<br>• **AI Decision & Model Providers:** cấu hình 3 vai trò (**Decision**, **Reasoning**, **Vision** × Primary/Fallback 1/Fallback 2) và nút **Test API Provider** thử đúng cặp `(role, slot)` từ bản nháp.<br>• **Telegram Bot API:** cấu hình Chat ID & Bot Token (`0o600` vào `telegram.env`, che thành **`••••••••••••••••`** khi tải lại); **Gửi tin thử** dùng bản nháp không tự lưu.<br>• **MT5 Login & SWITCH ACCOUNT:** nếu đang `ARMED`, thao tác yêu cầu `DISARM` sẽ mở hộp thoại **`Yêu cầu DISARM`**. |
+| **`05 / SETTINGS` (Service Health)** | • Hiển thị danh sách systemd unit được allowlist (bao gồm `forex-ai-manual-watchdog.service`) và badge **`Algo Trading: ON / OFF`**.<br>• Hỗ trợ `start` / `stop` / `restart` / `run_once` (`ACCEPTED` vs `SUCCESS` read-back) và nút **`Active all`** bật đồng bộ các service/timer cần thiết.<br>• Thao tác `stop`/`restart` lên `dashboard` hoặc `owner-gateway` có cảnh báo ngắt kết nối trình duyệt. |
+| **`06 / LOGS`** | Hiển thị gọn 1 dòng (nội dung tiếng Việt + `TYPE` + thời gian bên phải); bấm vào từng hàng để mở rộng chi tiết (`reasons`, `details`, mã lỗi gốc). |
+| **`07 / EXECUTION WORKFLOW`** | Theo dõi chuỗi Candidate → Risk → Intent → Send → Reconcile (`EXECUTE` chưa phải fill thật). Các candidate bị chặn bởi `MIN_LOT_EXCEEDS_RISK_CAP` vẫn được **Shadow Simulator** ghi nhận với min-lot fallback (`0.01`) để bảo toàn dữ liệu đánh giá chiến lược. |
+| **`08 / STRATEGY CONTROLS`** | Hiển thị **5-State Instance Truth** (`desired`, `saved`, `applied`, `effective`, `readiness`), tách nhóm A1–A4 built-in và B Mei-Quant-LAB. Mọi thay đổi mode dùng revision CAS và yêu cầu worker ACK đồng bộ (`verify_ack: true`). |
+| **`09 / OWNER CONTROLS`** | Nút **`UNKILL`** xuất hiện khi `kill_switch` bật, yêu cầu xác nhận `CLEAR KILL` qua `/api/control/unkill` và **luôn giữ `DISARMED`**. |
+
+*(Xem thêm chi tiết hợp đồng SHADOW tại [SHADOW Signal Tracking](SHADOW_SIGNAL_TRACKING.md) và dữ liệu tài khoản tại [MT5 Account-Driven Runtime](MT5_ACCOUNT_DRIVEN_RUNTIME.md).)*
+
+---
+
+## 7. Snapshot nến local (Candle Exporter)
+
+Exporter chỉ đọc ghi ra `<data_dir>/runtime/candles_latest.json` cho từng symbol: cửa sổ đầy đủ có 50 nến đã đóng cho mỗi khung `M1/M5/M15/M30/H1/H4`, kèm timestamp UTC, mốc đóng cuối và tuổi dữ liệu. Khi kiểm tra gap qua rollover/cuối tuần, tính khoảng nghỉ từ thời điểm **đóng** nến trước đến lúc mở nến kế tiếp. Chỉ `OK` mới biểu thị cửa sổ đủ và còn mới; không coi `GAPPED_BARS`, `STALE`, `OFF_SESSION`, `INSUFFICIENT_BARS` là dữ liệu đầy đủ. Có thể chạy tay một lần qua `python scripts/export_candles.py` khi timer chưa chạy.
+
+---
+
+## 8. Xử lý sự cố & Ranh giới vận hành
+
+- `MACRO_EVENT_BLACKOUT` chặn entry mới ở cả scan và `fresh_revalidate`. SHADOW và `missed_setups_v1` vẫn chạy; close, reconcile và watchdog không bị chặn.
+- `forex-ai-steward-agent.timer` mặc định chạy ở chế độ `SHADOW_ONLY`, mỗi 4 giờ (`00,04,08,12,16,20:15 UTC`). Timer không nằm trong allowlist của Service Health; kiểm tra lịch bằng `systemctl --user list-timers --all forex-ai-steward-agent.timer`.
+
+- Khi gặp `STALE_TICK`, `GAPPED_BARS`, sai lệch mapping, vị thế thiếu bảo vệ (`EXTERNAL_POSITION_UNPROTECTED`), hoặc intent ở trạng thái `SEND_STARTED`/`UNKNOWN`: **giữ nguyên hàng rào chặn mở mới**, bảo toàn bằng chứng trong journal và đối soát trực tiếp với broker trước mọi thao tác.
+- Tuyệt đối không xóa dòng trong journal, không khôi phục DB cũ lên dữ liệu đang chạy, và không tự ý gỡ khóa `KILL` khi chưa xác định nguyên nhân gốc.
+- Tham khảo đầy đủ tại [Troubleshooting](TROUBLESHOOTING.md), [Deployment Guide](DEPLOYMENT_GUIDE.md), và [Observation Workers Runbook](../deploy/OBSERVATION_WORKERS_RUNBOOK.md).

@@ -1,0 +1,11 @@
+[Unit]
+Description=Forex-AI H1 chart vision research every 5 minutes (owner-approved)
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=15s
+Persistent=false
+Unit=forex-ai-h1-vision-5min.service
+
+[Install]
+WantedBy=timers.target

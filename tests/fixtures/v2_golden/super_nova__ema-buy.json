@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "fixture": "parity snapshots + parameter-model config",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "super_nova",
+  "result": {
+    "candidate": null,
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "SUPERNOVA_CONTEXT_REQUIRED"
+        ]
+      },
+      "values": {}
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "SUPERNOVA_CONTEXT_REQUIRED"
+      ]
+    }
+  },
+  "result_sha256": "63d63408ae50e84802574883267f46296edbacf0df90f35ce199054e4f3e639b",
+  "scenario": "ema-buy",
+  "source": "forex_ai.strategy.v2.super_nova.evaluate @ HEAD e74dfeb"
+}

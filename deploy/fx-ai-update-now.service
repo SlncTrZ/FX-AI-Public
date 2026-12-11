@@ -1,0 +1,13 @@
+[Unit]
+Description=FX-AI owner-triggered immediate GitHub Release update
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/apps/forex-ai/current
+EnvironmentFile=-%h/.config/forex-ai/auto-update.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python -IB %h/apps/forex-ai/current/scripts/scheduled_update.py --manual
+TimeoutStartSec=infinity
+UMask=0077
+NoNewPrivileges=yes

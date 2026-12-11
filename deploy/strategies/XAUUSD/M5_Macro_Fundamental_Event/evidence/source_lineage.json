@@ -1,0 +1,9 @@
+{
+  "approval": "UNAPPROVED",
+  "package_role": "scoped_builtin_package",
+  "qualification": "NOT_ESTABLISHED",
+  "schema_version": 1,
+  "source": "src/forex_ai/strategy/v3/plugins/macro_fundamental_event.py",
+  "source_sha256": "9051448643c475ed311c2445a8d7d0f06763f03462f13d82264b7afb510c8067",
+  "trade_grant": false
+}

@@ -1,0 +1,23 @@
+:root{color-scheme:dark;font-family:Inter,Segoe UI,Arial,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse 55% 55% at 50% 35%,#093043 0%,#060f1d 50%,#020409 100%);color:#d5eff2}
+.frame{min-height:100vh;display:grid;place-items:center;padding:25px}
+.login{position:relative;width:min(420px,100%);padding:35px 34px 23px;border:1px solid #246171;border-radius:19px;background:linear-gradient(145deg,rgba(22,53,68,.65),rgba(3,10,20,.97));box-shadow:0 20px 100px rgba(0,0,0,.6),0 0 60px rgba(17,184,194,.08);overflow:hidden}
+.login:before{content:"";position:absolute;inset:0;border-top:2px solid #61d8d7;pointer-events:none}
+.eyebrow{font:600 10px ui-monospace,SFMono-Regular,Consolas,monospace;color:#68d8dd;letter-spacing:.3em;margin:0}
+.orb{height:115px;position:relative;margin:15px auto;max-width:260px;background:radial-gradient(circle at center,rgba(58,227,210,.5) 0,rgba(58,227,210,.12) 17%,transparent 43%)}
+.orb i{position:absolute;border:1px solid rgba(88,204,224,.5);width:150px;height:60px;top:26px;left:50%;transform:translateX(-50%) rotate(-24deg);border-radius:50%;box-shadow:0 0 25px rgba(37,217,211,.1)}
+.orb i:nth-child(2){width:180px;height:45px;top:32px;transform:translateX(-50%) rotate(29deg);border-color:rgba(235,178,90,.45)}
+.orb i:nth-child(3){width:72px;height:72px;top:19px;transform:translateX(-50%) rotate(-55deg);border-color:rgba(132,230,226,.22)}
+h1{font-size:27px;margin:0;letter-spacing:.15em;text-align:center;color:#e1f9fa}
+.desc{color:#85afb8;font-size:12px;text-align:center;margin:10px 0 29px}
+form{display:grid;gap:15px}
+label{display:grid;gap:8px;color:#85acb6;font:600 11px ui-monospace,Consolas,monospace;letter-spacing:.09em}
+input{width:100%;border:1px solid #285060;border-radius:9px;background:#050f1b;color:#e9fdfc;padding:13px 14px;font:15px Inter,Segoe UI,sans-serif;outline:none}
+input:focus{border-color:#69dede;box-shadow:0 0 0 3px rgba(92,215,214,.12)}
+button{border:1px solid #44bcc8;border-radius:9px;background:linear-gradient(90deg,#146a7a,#118a85);color:#f3fffd;font-size:12px;font-weight:750;letter-spacing:.13em;min-height:46px;cursor:pointer}
+button:hover{filter:brightness(1.15)}
+.error{min-height:15px;margin:0;color:#f3a4a5;font-size:12px;font-weight:700;letter-spacing:.05em}
+.notice{border-top:1px solid #254455;margin:25px 0 14px;padding-top:16px;color:#8eabb1;font-size:11px;line-height:1.65}
+footer{font:9px ui-monospace,Consolas,monospace;color:#61828a;letter-spacing:.07em;text-align:center}
+@media(max-width:440px){.login{padding:28px 22px}}

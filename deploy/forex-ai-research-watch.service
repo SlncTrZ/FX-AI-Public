@@ -1,0 +1,21 @@
+[Unit]
+Description=Forex-AI continuous read-only D3 research
+After=network-online.target
+[Service]
+Type=simple
+Environment=FOREX_AI_MODE=OBSERVE
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+EnvironmentFile=-%h/.config/forex-ai/macro-pass1-d3.env
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+Environment=PYTHONPATH=%h/apps/forex-ai-monitor/current/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=FOREX_AI_D3_RETRY_SECONDS=0.5
+Environment=FOREX_AI_D3_CONFIDENCE_FLOOR=0.75
+ExecStart=/usr/bin/env FOREX_AI_EXECUTION_ENABLED=0 %h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai-monitor/current/scripts/watch_market_research.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=yes
+UMask=0077
+[Install]
+WantedBy=default.target

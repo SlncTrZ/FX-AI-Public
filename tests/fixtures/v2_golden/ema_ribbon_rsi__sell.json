@@ -1,0 +1,66 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "ema_ribbon_rsi",
+  "result": {
+    "candidate": {
+      "candidate_id": "c4f5b35319e7590c5983c4953674cb7f",
+      "correlation_id": "candidate-c4f5b35319e7590c5983c4953674cb7f",
+      "decision_timeframe": "M15",
+      "evidence_hash": "4638375f4bace10bb114936cb5cca6bb9f10807e86444c65277a8d22cd4be514",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T11:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "036b935446a86f7864102b99054a581d2b713975e5f8c9185092001e800017e7",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "e20837bd5d2823cbdf3f1a6764c9320ae61c40e9fba0c7451c132c8cb275248e",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 1991.0,
+      "side": "SELL",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 1993.0,
+      "strategy_config_fingerprint": "0f6cc149862f5d99b98643488a9490316798a2db02b017da102e17860fbea89e",
+      "strategy_id": "ema_ribbon_rsi",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 1987.8
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "EMA_RIBBON_RSI_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 1991.0,
+        "risk": 2.0,
+        "side": "SELL",
+        "stop": 1993.0,
+        "target": 1987.8,
+        "target_r": 1.6,
+        "trigger": "RSI7_OVERBOUGHT_REJECTION"
+      }
+    },
+    "invalidation": {
+      "kind": "RIBBON_FAIL",
+      "price": 1993.0,
+      "reason": "Gi\u00e1 ph\u00e1 v\u1ee1 ng\u01b0\u1ee1ng Stop Loss"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "89d216b57246a0aee67478a7ef4d9ae062a3a7f75bcdb79ea793513548262de0",
+  "scenario": "sell",
+  "source": "forex_ai.strategy.v2.ema_ribbon_rsi.evaluate @ HEAD e74dfeb"
+}

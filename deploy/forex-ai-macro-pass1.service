@@ -1,0 +1,28 @@
+[Unit]
+Description=Forex-AI macro Pass 1 news worker (webhook-ingested news)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/forex-ai/current
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+EnvironmentFile=-%h/.config/forex-ai/macro-pass1-d3.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/run_macro_pass1.py --interval 2
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+KillSignal=SIGINT
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t %h/.local/share/forex-ai %h/.config/forex-ai
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "fixture": "parity snapshots + parameter-model config",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "pro_volatility_expansion",
+  "result": {
+    "candidate": null,
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "INSUFFICIENT_CLOSED_BARS"
+        ]
+      },
+      "values": {}
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "INSUFFICIENT_CLOSED_BARS"
+      ]
+    }
+  },
+  "result_sha256": "a0eeaca084ac3c40d8cafb7a94c6f74bcc2a04cafba9352c36aaa59c7779abb7",
+  "scenario": "ema-sell",
+  "source": "forex_ai.strategy.v2.pro_volatility_expansion.evaluate @ HEAD e74dfeb"
+}

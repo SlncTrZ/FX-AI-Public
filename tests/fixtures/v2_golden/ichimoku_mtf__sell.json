@@ -1,0 +1,67 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "ichimoku_mtf",
+  "result": {
+    "candidate": {
+      "candidate_id": "d57b4f57c5578cc9049311b3d0334469",
+      "correlation_id": "candidate-d57b4f57c5578cc9049311b3d0334469",
+      "decision_timeframe": "M15",
+      "evidence_hash": "1d5d12e1156f649fc1f56a744783b9edf01d358dbc1ee7dbf2c9acdd0f5c3f7b",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T13:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "f3ea67b0ede8d9566cc0737e8015e55cb78e3d49a5467a7196c5d82f53392dd5",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "11ef17df614073effad6b91b920fef63fb445f3f4d267f07523b844d15774937",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 1990.0,
+      "side": "SELL",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 1996.0,
+      "strategy_config_fingerprint": "2892f511a059fe9ee3b37d362fdf7778c17f3be723992e6ad4ec1e83397066c1",
+      "strategy_id": "ichimoku_mtf",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 1978.0
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "ICHIMOKU_MTF_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 1990.0,
+        "h1_bias": "BEARISH",
+        "kijun": 1991.35,
+        "risk_dist": 6.0,
+        "side": "SELL",
+        "stop": 1996.0,
+        "target": 1978.0,
+        "target_r": 2.0
+      }
+    },
+    "invalidation": {
+      "kind": "KIJUN_BREAK_FAIL",
+      "price": 1996.0,
+      "reason": "Gi\u00e1 ph\u00e1 th\u1ee7ng \u0111\u01b0\u1eddng Kijun"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "b1569897b1b0166c22c0037b6322a23b0ec34b1a75c409f2a32b6a53d58ec04e",
+  "scenario": "sell",
+  "source": "forex_ai.strategy.v2.ichimoku_mtf.evaluate @ HEAD e74dfeb"
+}

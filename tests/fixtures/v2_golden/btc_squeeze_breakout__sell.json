@@ -1,0 +1,68 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "btc_squeeze_breakout",
+  "result": {
+    "candidate": {
+      "candidate_id": "e6693a91547a051a9ad30d6feb7d98eb",
+      "correlation_id": "candidate-e6693a91547a051a9ad30d6feb7d98eb",
+      "decision_timeframe": "M15",
+      "evidence_hash": "d0094c76efc3c464676c4911dbe6fb7d3cfff95f9acfeae09bcffca9fb7eee5b",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T12:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "b3c5745ec75d6290e4c21f675543a3428d3239a147409950c86cdd053fc8bec8",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "a3adc308a64449df5fd65c01c848d32d2407f674f05ee99f5acdca60b8c892f7",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 58999,
+      "side": "SELL",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 59299.0,
+      "strategy_config_fingerprint": "cea028fa799e6516394301073500d75dced195b7edccd63b5145687da2832d86",
+      "strategy_id": "btc_squeeze_breakout",
+      "strategy_version": "2.0.0",
+      "symbol": "BTCUSD",
+      "take_profit": 58459.0
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "BTC_SQUEEZE_BREAKOUT_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 58999,
+        "mom": -750.0,
+        "risk": 300.0,
+        "side": "SELL",
+        "stop": 59299.0,
+        "target": 58459.0,
+        "target_r": 1.8,
+        "trigger": "SQUEEZE_FIRE_RELEASE",
+        "vol_ratio": 2.0
+      }
+    },
+    "invalidation": {
+      "kind": "SQUEEZE_FAIL",
+      "price": 59299.0,
+      "reason": "Gi\u00e1 ph\u00e1 v\u1ee1 ng\u01b0\u1ee1ng Stop Loss"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "decc22c112335c65d1d2a28d17421143a745cc315494a58e9bcd5066f1e0ab7b",
+  "scenario": "sell",
+  "source": "forex_ai.strategy.v2.btc_squeeze_breakout.evaluate @ HEAD e74dfeb"
+}

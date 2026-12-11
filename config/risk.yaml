@@ -1,0 +1,64 @@
+enabled: true
+execution_enabled: false
+# Separate opt-in for guarded CLOSE/CANCEL; never permits ENTRY.
+reduce_only_enabled: false
+profile:
+  max_risk_per_trade_pct: 1
+  max_total_open_risk_pct: 100
+  daily_loss_limit_pct: 3
+  weekly_loss_limit_pct: 5
+  max_active_orders: 1
+  min_risk_reward: 0.01
+  max_signal_age_seconds: 60
+  max_tick_age_seconds: 15
+  max_price_drift_pct: 0.25
+  max_spread_points: 350
+  max_slippage_points: 50
+  min_margin_reserve_pct: 0
+  max_correlated_risk_pct: 100
+  cooldown_seconds: 0
+  max_drawdown_pct: 100
+  conservative_fee_per_lot: 0
+  enable_tiered_compound: true
+  initial_deposit_v0: 10000
+  allow_forced_min_lot: true
+  enabled: true
+  kill_switch: false
+allowed_symbols:
+  - XAUUSD
+  - XAUUSDm
+  - XAUUSDc
+  - EURUSD
+  - EURUSDm
+  - EURUSDc
+  - USDJPY
+  - USDJPYm
+  - USDJPYc
+  - BTCUSD
+  - BTCUSDm
+  - BTCUSDc
+symbol_overrides:
+  XAUUSD:
+    max_spread_points: 350
+  XAUUSDm:
+    max_spread_points: 350
+  XAUUSDc:
+    max_spread_points: 350
+  EURUSD:
+    max_spread_points: 50
+  EURUSDm:
+    max_spread_points: 50
+  EURUSDc:
+    max_spread_points: 50
+  USDJPY:
+    max_spread_points: 60
+  USDJPYm:
+    max_spread_points: 60
+  USDJPYc:
+    max_spread_points: 60
+  BTCUSD:
+    max_spread_points: 5000
+  BTCUSDm:
+    max_spread_points: 5000
+  BTCUSDc:
+    max_spread_points: 5000

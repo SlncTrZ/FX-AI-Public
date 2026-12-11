@@ -1,0 +1,21 @@
+[Unit]
+Description=Forex-AI D3 historical observation queue worker
+After=network-online.target
+
+[Service]
+Nice=10
+Type=simple
+WorkingDirectory=%h/apps/forex-ai/current
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+EnvironmentFile=-%h/.config/forex-ai/macro-pass1-d3.env
+ExecStart=/usr/bin/env FOREX_AI_EXECUTION_ENABLED=0 %h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/run_observation_worker.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGINT
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

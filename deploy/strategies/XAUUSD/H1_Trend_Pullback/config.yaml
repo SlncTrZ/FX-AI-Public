@@ -1,0 +1,16 @@
+parameters:
+  decision_timeframe: H1
+  fast_ema_bars: 16
+  slow_ema_bars: 60
+  signal_atr_bars: 14
+  atr_bars: 14
+  strength_atr_min: 0.05
+  stop_atr_multiple: 2.5
+  target_r: 3
+  stop_lookback: 0
+  entry_max_spread_atr: 0
+  session_start_hour: null
+  session_end_hour: null
+  expiry_minutes: 60
+  sizing_mode: risk_budget
+  proposed_risk_pct: "1.0"

@@ -1,0 +1,66 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "supertrend_stoch_rsi",
+  "result": {
+    "candidate": {
+      "candidate_id": "6832b4afe2756d52b5ae83071bf31b9f",
+      "correlation_id": "candidate-6832b4afe2756d52b5ae83071bf31b9f",
+      "decision_timeframe": "M15",
+      "evidence_hash": "cd557d53ff08d429781c67f60d7c6c6c683b0aaa8fdecfdde2b9eef96da33766",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T11:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "739dabf2b2e3718ae9849d31a74a4c095188ad79dd01c258d443c122a5ef92be",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "76b3402381805e02e4d983a3d52817d480afbf6bc2377b0c5fa4d86bc2944dcd",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 2004.8,
+      "side": "BUY",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 2002.8,
+      "strategy_config_fingerprint": "f1725d8df0f4f052890a6972806c3fc6357323e250e767af5757aa6c5f839afe",
+      "strategy_id": "supertrend_stoch_rsi",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 2008.0
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "SUPERTREND_STOCH_RSI_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 2004.8,
+        "risk": 2.0,
+        "side": "BUY",
+        "stop": 2002.8,
+        "target": 2008.0,
+        "target_r": 1.6,
+        "trigger": "STOCH_RSI_BULLISH_HOOK"
+      }
+    },
+    "invalidation": {
+      "kind": "STOCH_RSI_FAIL",
+      "price": 2002.8,
+      "reason": "Gi\u00e1 ph\u00e1 v\u1ee1 ng\u01b0\u1ee1ng Stop Loss"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "178524351e24c9075b39f606f5c8737a209992ce1a52399114f8003adf3d3204",
+  "scenario": "buy",
+  "source": "forex_ai.strategy.v2.supertrend_stoch_rsi.evaluate @ HEAD e74dfeb"
+}

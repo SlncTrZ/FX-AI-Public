@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "growth_factor": "1.1",
+  "decline_factor": "0.9",
+  "hysteresis_pct": "0.015",
+  "bands": [
+    {
+      "max_level": -6,
+      "risk_fraction": "0.005"
+    },
+    {
+      "max_level": -3,
+      "risk_fraction": "0.01"
+    },
+    {
+      "max_level": -1,
+      "risk_fraction": "0.02"
+    },
+    {
+      "max_level": 28,
+      "risk_fraction": "0.03"
+    },
+    {
+      "max_level": 34,
+      "risk_fraction": "0.02"
+    },
+    {
+      "max_level": 54,
+      "risk_fraction": "0.01"
+    },
+    {
+      "max_level": 65,
+      "risk_fraction": "0.007"
+    },
+    {
+      "max_level": 89,
+      "risk_fraction": "0.005"
+    },
+    {
+      "max_level": null,
+      "risk_fraction": "0.002"
+    }
+  ],
+  "profiles": {
+    "LEVEL_COMPOUND": {
+      "max_risk_per_trade_pct": null,
+      "max_total_open_risk_pct": 9,
+      "max_drawdown_pct": 10,
+      "max_active_orders": 3
+    },
+    "CAP_1PCT": {
+      "max_risk_per_trade_pct": 1,
+      "max_total_open_risk_pct": 9,
+      "max_drawdown_pct": 10,
+      "max_active_orders": 3
+    }
+  }
+}

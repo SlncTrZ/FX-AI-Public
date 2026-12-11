@@ -1,0 +1,29 @@
+{
+  "inputs": {
+    "fixture": "parity snapshots + parameter-model config",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "macro_fundamental_event",
+  "result": {
+    "candidate": null,
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "NO_ACTIVE_MACRO_SIGNAL"
+        ]
+      },
+      "values": {
+        "symbol": "XAUUSD"
+      }
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "NO_ACTIVE_MACRO_SIGNAL"
+      ]
+    }
+  },
+  "result_sha256": "98ffa5134fa133af713781f2ef7bb7ce8ee6b5273861c6e7c62a0dbf8c101fd0",
+  "scenario": "drift",
+  "source": "forex_ai.strategy.v2.macro_fundamental_event.evaluate @ HEAD e74dfeb"
+}

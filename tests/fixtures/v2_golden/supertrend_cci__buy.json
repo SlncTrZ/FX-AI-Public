@@ -1,0 +1,66 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "supertrend_cci",
+  "result": {
+    "candidate": {
+      "candidate_id": "d61162bf4673c191c3686128ed3d3c6d",
+      "correlation_id": "candidate-d61162bf4673c191c3686128ed3d3c6d",
+      "decision_timeframe": "M15",
+      "evidence_hash": "652977bb0d852d1ff1567e38fc41064ac1b313860c2866773a51a95184157ac7",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T11:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "50b282f4b62dcfad8923a4babd931a7dd8d6a57616ceed57dcda622c111553f2",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "a22892336eb1ea6a7bb6603c86ab1756c8fb519b5e94443d1ec8373d805d0056",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 2003.5,
+      "side": "BUY",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 2001.5,
+      "strategy_config_fingerprint": "cf89d9d3219c37721b23fd050504a9d26335eeb9db2c2e26d1eaee2e4320c8fe",
+      "strategy_id": "supertrend_cci",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 2007.1
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "SUPERTREND_CCI_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 2003.5,
+        "risk": 2.0,
+        "side": "BUY",
+        "stop": 2001.5,
+        "target": 2007.1,
+        "target_r": 1.8,
+        "trigger": "CCI_OVERSOLD_REBOUND"
+      }
+    },
+    "invalidation": {
+      "kind": "CCI_FAIL",
+      "price": 2001.5,
+      "reason": "Gi\u00e1 ph\u00e1 v\u1ee1 ng\u01b0\u1ee1ng Stop Loss"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "bbe5542cbc9f7f7020884b015f88c0f4deda67eb2ae9341444669d3dd5e47630",
+  "scenario": "buy",
+  "source": "forex_ai.strategy.v2.supertrend_cci.evaluate @ HEAD e74dfeb"
+}

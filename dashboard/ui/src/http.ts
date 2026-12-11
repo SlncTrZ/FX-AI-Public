@@ -1,0 +1,1 @@
+export async function fetchData<T>(path:string):Promise<T>{const c=new AbortController(),timer=setTimeout(()=>c.abort(),6500);try{const r=await fetch(path,{cache:"no-store",signal:c.signal});if(!r.ok)throw Error("HTTP "+r.status);return await r.json() as T;}finally{clearTimeout(timer)}}

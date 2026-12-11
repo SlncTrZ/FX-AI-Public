@@ -1,0 +1,15 @@
+parameters:
+  account_units_per_usd:
+    USC: 100
+    USD: 1
+  btc_sl_usd: 3.0
+  btc_tp_usd: 6.0
+  confidence_min: 0.8
+  decision_timeframe: M15
+  fixed_lot: 0.01
+  max_signal_age_seconds: 120
+  max_tick_age_seconds: 5
+  price_money_tolerance_usd: 0.01
+  session_mode: market_open
+  xau_sl_usd: 3.0
+  xau_tp_usd: 6.0

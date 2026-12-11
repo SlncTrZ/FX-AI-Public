@@ -1,0 +1,110 @@
+schema_version: 4
+strategies:
+  btcusd_m5_macro_fundamental_event:
+    strategy_type: btcusd_m5_macro_fundamental_event
+    version: 2.0.0
+    package_fingerprint: 9650cf1c594aa2876947360ae5593f27d97d83f89030b515d23b81b2e8c234c5
+    run_mode: shadow
+    symbols:
+    - BTCUSD
+    parameters:
+      decision_timeframe: M5
+      expiry_minutes: 120
+      max_risk_usd: 1500.0
+      max_signal_age_minutes: 120
+      max_tick_age_seconds: 15
+      min_direction_confidence: 0.7
+      min_relevance_score: 0.6
+      min_stop_distance: 50.0
+      pass2_min_confidence: 0.5
+      proposed_risk_pct: '2'
+      required_closed_bars: 20
+      session_mode: market_open
+      sizing_mode: risk_budget
+      target_r: 2.0
+  xauusd_h1_trend_pullback:
+    strategy_type: xauusd_h1_trend_pullback
+    version: 1.0.0
+    package_fingerprint: ad49693b835d82764d99b0beaf33cf245e20ced1bc4dac98aee05647d6b4765d
+    run_mode: shadow
+    symbols:
+    - XAUUSD
+    parameters:
+      decision_timeframe: H1
+      fast_ema_bars: 16
+      slow_ema_bars: 60
+      signal_atr_bars: 14
+      atr_bars: 14
+      strength_atr_min: 0.05
+      stop_atr_multiple: 2.5
+      target_r: 3
+      stop_lookback: 0
+      entry_max_spread_atr: 0
+      session_start_hour: null
+      session_end_hour: null
+      expiry_minutes: 60
+      sizing_mode: risk_budget
+      proposed_risk_pct: '1.0'
+  xauusd_m15_super_nova:
+    strategy_type: xauusd_m15_super_nova
+    version: 2.0.0
+    package_fingerprint: 515eb50dee87df90952fc81ca925315e03bfad623be4aa00120b33d0eff516e0
+    run_mode: shadow
+    symbols:
+    - XAUUSD
+    parameters:
+      account_units_per_usd:
+        USC: 100
+        USD: 1
+      btc_sl_usd: 3.0
+      btc_tp_usd: 6.0
+      confidence_min: 0.8
+      decision_timeframe: M15
+      fixed_lot: 0.01
+      max_signal_age_seconds: 120
+      max_tick_age_seconds: 5
+      price_money_tolerance_usd: 0.01
+      session_mode: market_open
+      xau_sl_usd: 3.0
+      xau_tp_usd: 6.0
+  xauusd_m30_keylevel_breakout:
+    strategy_type: xauusd_m30_keylevel_breakout
+    version: 2.0.0
+    package_fingerprint: f5b17952276a7fa144b9842b64189c055d7a14d89d285f7d85d7ddd18c583b03
+    run_mode: shadow
+    symbols:
+    - XAUUSD
+    parameters:
+      decision_timeframe: M30
+      expiry_minutes: 120
+      h1_ema_fast_period: 50
+      h1_ema_slow_period: 200
+      left_bars: 15
+      proposed_risk_pct: '2'
+      require_h1_trend: true
+      right_bars: 5
+      session_end_hour: 20.0
+      session_mode: session
+      session_start_hour: 2.0
+      sizing_mode: risk_budget
+  xauusd_m5_macro_fundamental_event:
+    strategy_type: xauusd_m5_macro_fundamental_event
+    version: 2.0.0
+    package_fingerprint: c4e2d3f9a08b9d7998a67742611cbac032d196f466337e2effdeb47d0f027065
+    run_mode: shadow
+    symbols:
+    - XAUUSD
+    parameters:
+      decision_timeframe: M5
+      expiry_minutes: 120
+      max_signal_age_minutes: 120
+      max_tick_age_seconds: 15
+      min_direction_confidence: 0.7
+      min_relevance_score: 0.6
+      min_stop_distance: 5.0
+      pass2_min_confidence: 0.5
+      proposed_risk_pct: '2'
+      required_closed_bars: 20
+      session_mode: market_open
+      sizing_mode: risk_budget
+      target_r: 2.0

@@ -1,0 +1,140 @@
+from decimal import Decimal
+from forex_ai.journal.db import connect
+from forex_ai.journal.trade_sync import sync_trades_from_deals
+
+
+def test_sync_trades_from_deals(tmp_path):
+    db_file = tmp_path / "test.db"
+    with connect(db_file) as con:
+        con.execute(
+            """CREATE TABLE mt5_deals (
+                ticket INTEGER PRIMARY KEY,
+                order_id INTEGER,
+                time INTEGER,
+                time_msc INTEGER,
+                type INTEGER,
+                entry INTEGER,
+                magic INTEGER,
+                position_id INTEGER,
+                reason INTEGER,
+                volume REAL,
+                price REAL,
+                commission REAL,
+                swap REAL,
+                profit REAL,
+                fee REAL,
+                symbol TEXT,
+                comment TEXT,
+                raw_json TEXT
+            )"""
+        )
+        con.execute(
+            """CREATE TABLE trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                source_mode TEXT,
+                open_time TEXT,
+                close_time TEXT,
+                entry_price REAL,
+                exit_price REAL,
+                volume REAL,
+                sl REAL,
+                tp REAL,
+                gross_pnl REAL,
+                commission REAL,
+                swap REAL,
+                net_pnl REAL,
+                mfe REAL,
+                mae REAL,
+                exit_reason TEXT,
+                mt5_position_id INTEGER UNIQUE,
+                payload_json TEXT NOT NULL DEFAULT '{}'
+            )"""
+        )
+        # Position 101: 1 Entry deal, 1 Exit deal
+        con.execute(
+            """INSERT INTO mt5_deals VALUES
+            (1, 1, 1700000000, 1700000000000, 0, 0, 260904, 101, 0, 0.01, 2000.0, -0.05, 0.0, 0.0, 0.0, 'XAUUSD', 'system entry', '{}'),
+            (2, 2, 1700001000, 1700001000000, 1, 1, 260904, 101, 0, 0.01, 2010.0, -0.05, 0.0, 10.0, 0.0, 'XAUUSD', 'system exit', '{}')"""
+        )
+
+    synced = sync_trades_from_deals(db_file)
+    assert synced == 1
+
+    with connect(db_file) as con:
+        row = con.execute("SELECT * FROM trades WHERE mt5_position_id=101").fetchone()
+        assert row is not None
+        assert row["symbol"] == "XAUUSD"
+        assert row["source_mode"] == "system"
+        assert row["entry_price"] == 2000.0
+        assert row["exit_price"] == 2010.0
+        assert row["gross_pnl"] == 10.0
+        assert row["net_pnl"] == 9.9
+
+
+def test_reversal_reopens_position_and_only_settles_when_flat(tmp_path):
+    import json
+    from datetime import date, datetime, timezone
+
+    from forex_ai.intelligence.daily_auditor import collect_daily_metrics
+    from forex_ai.journal.db import initialize
+
+    db = tmp_path / "journal.db"
+    initialize(db)
+
+    midnight = int(datetime(2026, 11, 5, tzinfo=timezone.utc).timestamp())
+
+    def deal(ticket, entry, side, volume, price, profit, commission, *, swap=0, fee=0):
+        stamp = midnight + ticket - 3
+        with connect(db) as con:
+            con.execute(
+                """INSERT INTO mt5_deals
+                   (ticket,position_id,symbol,time,time_msc,type,entry,volume,
+                    price,profit,commission,swap,fee,magic,raw_json)
+                   VALUES (?,101,'XAUUSD',?,?,?,?,?,?,?,?,?,?,260904,'{}')""",
+                (ticket, stamp, stamp * 1000, side,
+                 entry, volume, price, profit, commission, swap, fee),
+            )
+
+    deal(1, 0, 0, 1, 100, 0, -1)
+    deal(2, 1, 1, 0.4, 110, 4, -0.4, swap=-0.1)
+    assert sync_trades_from_deals(db) == 0
+    first_day = collect_daily_metrics(db, date(2026, 11, 4))
+    assert first_day.net_trading_pnl == Decimal("2.5")
+    assert first_day.total_trades == 1
+    deal(4, 1, 1, 0.6, 110, 6, -0.6)
+    assert sync_trades_from_deals(db) == 1
+    with connect(db) as con:
+        con.execute("DELETE FROM mt5_deals WHERE ticket=4")
+    deal(3, 2, 1, 0.9, 110, 6, -0.9, fee=-0.2)
+    assert sync_trades_from_deals(db) == 0
+    with connect(db) as con:
+        row = con.execute("SELECT * FROM trades").fetchone()
+        assert row["close_time"] is None and row["net_pnl"] is None
+        assert "outcome_known_at_utc" not in json.loads(row["payload_json"])
+    deal(5, 1, 0, 0.3, 100, 3, -0.3)
+    assert sync_trades_from_deals(db) == 1
+    assert sync_trades_from_deals(db) == 0
+    with connect(db) as con:
+        row = con.execute("SELECT * FROM trades").fetchone()
+        payload = json.loads(row["payload_json"])
+        assert row["volume"] == 1.3
+        assert row["gross_pnl"] == 13 and row["net_pnl"] == 10.1
+        assert row["source_mode"] == "mixed"
+        assert payload["entry_tickets"] == [1, 3]
+        assert payload["exit_tickets"] == [2, 3, 5]
+        assert payload["risk_evidence_status"] == "UNAVAILABLE"
+
+    second_day = collect_daily_metrics(db, date(2026, 11, 5))
+    assert second_day.total_trades == 2
+    assert second_day.net_trading_pnl == Decimal("7.6")
+    assert first_day.net_trading_pnl + second_day.net_trading_pnl == Decimal(str(row["net_pnl"]))
+
+    # An apparently balanced history is invalid if the closing side is wrong.
+    with connect(db) as con:
+        con.execute("UPDATE mt5_deals SET type=1 WHERE ticket=5")
+    assert sync_trades_from_deals(db) == 0
+    with connect(db) as con:
+        invalid = con.execute("SELECT * FROM trades").fetchone()
+        assert invalid["net_pnl"] is None and invalid["close_time"] is None
+        assert json.loads(invalid["payload_json"])["position_lifecycle"] == "INCOMPLETE_DEAL_HISTORY"

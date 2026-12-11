@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Forex-AI operational health check every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+Persistent=true
+Unit=forex-ai-ops-health.service
+
+[Install]
+WantedBy=timers.target

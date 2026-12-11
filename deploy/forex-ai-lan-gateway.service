@@ -1,0 +1,22 @@
+[Unit]
+Description=Forex-AI authenticated read-only HTTPS LAN viewer
+After=network-online.target forex-ai-dashboard.service
+Wants=forex-ai-dashboard.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/forex-ai/lan-gateway.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/lan_gateway.py
+Restart=on-failure
+RestartSec=4
+UMask=0077
+# LAN viewer credentials are owner-managed in a permission-0600 local env file.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

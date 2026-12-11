@@ -1,0 +1,449 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "path": "README.md",
+      "kind": "guide",
+      "domain": "Project entry",
+      "authority": [
+        "docs/INSTALLATION.md",
+        "docs/INDEX.md"
+      ]
+    },
+    {
+      "path": "STATUS.md",
+      "kind": "historical",
+      "domain": "Dated verification",
+      "authority": []
+    },
+    {
+      "path": "docs/INDEX.md",
+      "kind": "index",
+      "domain": "Documentation discovery",
+      "authority": []
+    },
+    {
+      "path": "docs/STRATEGY_AUTHORITY.md",
+      "kind": "contract",
+      "domain": "Financial authority and sizing",
+      "authority": []
+    },
+    {
+      "path": "docs/STRATEGY_PROTOCOL.md",
+      "kind": "contract",
+      "domain": "Strategy package and evaluator lifecycle",
+      "authority": [
+        "docs/STRATEGY_AUTHORITY.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md",
+        "docs/RUNTIME_POLICY_CONTRACT.md"
+      ]
+    },
+    {
+      "path": "docs/STRATEGY_CERTIFICATE_POLICY.md",
+      "kind": "contract",
+      "domain": "Certificate entry authorization",
+      "authority": []
+    },
+    {
+      "path": "docs/RUNTIME_POLICY_CONTRACT.md",
+      "kind": "contract",
+      "domain": "Execution, account entry permission and protection",
+      "authority": [
+        "docs/STRATEGY_AUTHORITY.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md",
+        "docs/MT5_ACCOUNT_DRIVEN_RUNTIME.md",
+        "docs/SHADOW_SIGNAL_TRACKING.md"
+      ]
+    },
+    {
+      "path": "docs/MT5_ACCOUNT_DRIVEN_RUNTIME.md",
+      "kind": "contract",
+      "domain": "Account identity, native units and broker mapping",
+      "authority": []
+    },
+    {
+      "path": "docs/STRATEGY_CONTROLS.md",
+      "kind": "contract",
+      "domain": "Owner control API, CAS and worker ACK",
+      "authority": [
+        "docs/STRATEGY_PROTOCOL.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "docs/SHADOW_SIGNAL_TRACKING.md",
+      "kind": "contract",
+      "domain": "Independent signal and execution simulation",
+      "authority": [
+        "docs/STRATEGY_AUTHORITY.md"
+      ]
+    },
+    {
+      "path": "docs/BACKTEST_PROTOCOL.md",
+      "kind": "contract",
+      "domain": "Research evidence and acceptance",
+      "authority": []
+    },
+    {
+      "path": "docs/MEI_QUANT_LAB_STRATEGY_HANDOFF.md",
+      "kind": "contract",
+      "domain": "LAB integration and parity",
+      "authority": [
+        "docs/BACKTEST_PROTOCOL.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md",
+        "docs/PRIVATE_STRATEGY_PLUGINS.md",
+        "docs/STRATEGY_PROTOCOL.md"
+      ]
+    },
+    {
+      "path": "docs/PRIVATE_STRATEGY_PLUGINS.md",
+      "kind": "contract",
+      "domain": "Private plugin trust and artifact intake",
+      "authority": [
+        "docs/STRATEGY_CERTIFICATE_POLICY.md",
+        "docs/STRATEGY_AUTHORITY.md"
+      ]
+    },
+    {
+      "path": "docs/INSTALLATION.md",
+      "kind": "contract",
+      "domain": "First installation procedure",
+      "authority": [
+        "docs/RUNTIME_POLICY_CONTRACT.md"
+      ]
+    },
+    {
+      "path": "docs/CI_CD.md",
+      "kind": "contract",
+      "domain": "CI, artifact build and publication",
+      "authority": [
+        "docs/VERSION_CONTROL.md",
+        "docs/UPDATE_RUNBOOK.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "docs/UPDATE_RUNBOOK.md",
+      "kind": "contract",
+      "domain": "Update and rollback procedure",
+      "authority": [
+        "docs/VERSION_CONTROL.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "docs/VERSION_CONTROL.md",
+      "kind": "contract",
+      "domain": "Version and immutable release identity",
+      "authority": []
+    },
+    {
+      "path": "docs/OWNER_TUNNEL.md",
+      "kind": "contract",
+      "domain": "Owner/Viewer transport and access",
+      "authority": []
+    },
+    {
+      "path": "docs/BROKER_TICK_NORMALIZATION.md",
+      "kind": "contract",
+      "domain": "Broker trade-tick alignment",
+      "authority": [
+        "docs/STRATEGY_AUTHORITY.md",
+        "docs/MT5_ACCOUNT_DRIVEN_RUNTIME.md"
+      ]
+    },
+    {
+      "path": "docs/EQUITY_BALANCE_4H_SAMPLING.md",
+      "kind": "contract",
+      "domain": "Equity and Trades UI projection (section 5; remaining design historical)",
+      "authority": []
+    },
+    {
+      "path": "docs/OLLAMA_AI_SAFETY_GATE.md",
+      "kind": "contract",
+      "domain": "AI decision advisory",
+      "authority": []
+    },
+    {
+      "path": "docs/NEWS_INGEST.md",
+      "kind": "contract",
+      "domain": "News ingest contract",
+      "authority": [
+        "docs/OWNER_TUNNEL.md",
+        "docs/OLLAMA_AI_SAFETY_GATE.md"
+      ]
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "kind": "guide",
+      "domain": "Source topology and approved target boundaries",
+      "authority": [
+        "docs/STRATEGY_PROTOCOL.md",
+        "docs/RUNTIME_POLICY_CONTRACT.md",
+        "docs/STRATEGY_AUTHORITY.md"
+      ]
+    },
+    {
+      "path": "docs/STRATEGY_CATALOG.md",
+      "kind": "derived",
+      "domain": "Source strategy inventory navigation",
+      "authority": [
+        "docs/STRATEGY_PROTOCOL.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "docs/COMPOUND_SIZING_GUIDE.md",
+      "kind": "guide",
+      "domain": "Sizing and Level implementation navigation",
+      "authority": [
+        "docs/STRATEGY_AUTHORITY.md"
+      ]
+    },
+    {
+      "path": "docs/CUSTOM_STRATEGY_GUIDE.md",
+      "kind": "guide",
+      "domain": "Strategy development navigation",
+      "authority": [
+        "docs/STRATEGY_PROTOCOL.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "docs/DEPLOYMENT_GUIDE.md",
+      "kind": "guide",
+      "domain": "Deployment prerequisites and compatibility",
+      "authority": [
+        "docs/UPDATE_RUNBOOK.md",
+        "docs/INSTALLATION.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "docs/FIRST_RUN_SETUP_V2.md",
+      "kind": "guide",
+      "domain": "First run source navigation with historical receipts",
+      "authority": [
+        "docs/INSTALLATION.md"
+      ]
+    },
+    {
+      "path": "docs/OPERATOR_USER_MANUAL.md",
+      "kind": "guide",
+      "domain": "Operator workflow",
+      "authority": [
+        "docs/STRATEGY_CONTROLS.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md",
+        "docs/INSTALLATION.md"
+      ]
+    },
+    {
+      "path": "docs/TROUBLESHOOTING.md",
+      "kind": "guide",
+      "domain": "Incident diagnostics",
+      "authority": [
+        "docs/RUNTIME_POLICY_CONTRACT.md",
+        "docs/UPDATE_RUNBOOK.md"
+      ]
+    },
+    {
+      "path": "docs/VERSIONING.md",
+      "kind": "guide",
+      "domain": "Version reference",
+      "authority": [
+        "docs/VERSION_CONTROL.md"
+      ]
+    },
+    {
+      "path": "config/MARKET_CONTEXT.md",
+      "kind": "guide",
+      "domain": "Market context parameters",
+      "authority": [
+        "docs/MT5_ACCOUNT_DRIVEN_RUNTIME.md"
+      ]
+    },
+    {
+      "path": "config/STRATEGY_CONFIG.md",
+      "kind": "guide",
+      "domain": "Strategy configuration navigation",
+      "authority": [
+        "docs/STRATEGY_PROTOCOL.md",
+        "docs/STRATEGY_AUTHORITY.md",
+        "docs/STRATEGY_CERTIFICATE_POLICY.md"
+      ]
+    },
+    {
+      "path": "dashboard/ui/README.md",
+      "kind": "guide",
+      "domain": "Frontend development",
+      "authority": [
+        "docs/STRATEGY_CONTROLS.md"
+      ]
+    },
+    {
+      "path": "deploy/OBSERVATION_WORKERS_RUNBOOK.md",
+      "kind": "guide",
+      "domain": "Observation worker safety",
+      "authority": [
+        "docs/RUNTIME_POLICY_CONTRACT.md"
+      ]
+    },
+    {
+      "path": "backtest/README.md",
+      "kind": "historical",
+      "domain": "Legacy research profile",
+      "authority": [
+        "docs/BACKTEST_PROTOCOL.md"
+      ]
+    },
+    {
+      "path": "backtest/EXPLORATION_V1.md",
+      "kind": "historical",
+      "domain": "Legacy exploration",
+      "authority": [
+        "docs/BACKTEST_PROTOCOL.md"
+      ]
+    },
+    {
+      "path": "backtest/SCALPING_DATASET.md",
+      "kind": "historical",
+      "domain": "Frozen historical dataset",
+      "authority": [
+        "docs/BACKTEST_PROTOCOL.md"
+      ]
+    },
+    {
+      "path": "backtest/SCALPING_RESEARCH_REPORTING.md",
+      "kind": "historical",
+      "domain": "Legacy reporting",
+      "authority": [
+        "docs/BACKTEST_PROTOCOL.md"
+      ]
+    },
+    {
+      "path": "backtest/STANDARD.md",
+      "kind": "historical",
+      "domain": "Legacy backtest standard",
+      "authority": [
+        "docs/BACKTEST_PROTOCOL.md"
+      ]
+    }
+  ],
+  "patterns": [
+    {
+      "pattern": "docs/releases/v*.md",
+      "kind": "historical",
+      "domain": "Immutable release notes"
+    },
+    {
+      "pattern": "deploy/strategies/*/*/evidence/README.md",
+      "kind": "evidence",
+      "domain": "Package-local qualification receipts; not product policy"
+    }
+  ],
+  "facts": [
+    {
+      "domain": "Built-in IDs and typed defaults",
+      "paths": [
+        "src/forex_ai/strategy/config.py",
+        "config/strategy.yaml"
+      ]
+    },
+    {
+      "domain": "Reviewed package inventory",
+      "paths": [
+        "deploy/strategy-package-pins.json",
+        "src/forex_ai/strategy/v3/registry.py"
+      ]
+    },
+    {
+      "domain": "Level bands",
+      "paths": [
+        "config/sizing-policy.json"
+      ]
+    },
+    {
+      "domain": "Version identity",
+      "paths": [
+        "pyproject.toml",
+        "src/forex_ai/__init__.py",
+        "release_manifest.json",
+        "dashboard/ui/package.json",
+        "dashboard/ui/package-lock.json"
+      ]
+    },
+    {
+      "domain": "Effective entry and certificate status",
+      "paths": [
+        "src/forex_ai/strategy/certificates.py",
+        "src/forex_ai/integration/execution.py",
+        "src/forex_ai/journal/integration_repository.py"
+      ]
+    },
+    {
+      "domain": "Effective Operating Profile and account-native sizing",
+      "paths": [
+        "src/forex_ai/risk/capital_profile.py",
+        "src/forex_ai/risk/broker_engine.py",
+        "src/forex_ai/integration/engine.py",
+        "scripts/execute_pending.py"
+      ]
+    },
+    {
+      "domain": "Broker and reservation capacity / known-unsent allocation",
+      "paths": [
+        "src/forex_ai/risk/exposure_capacity.py",
+        "src/forex_ai/risk/reservations.py",
+        "src/forex_ai/integration/execution.py",
+        "src/forex_ai/execution/lifecycle.py",
+        "src/forex_ai/journal/integration_repository.py"
+      ]
+    },
+    {
+      "domain": "Cashflow-adjusted HWM and account capture evidence",
+      "paths": [
+        "src/forex_ai/risk/account_hwm.py",
+        "src/forex_ai/runtime/cashflow_drawdown.py",
+        "src/forex_ai/runtime/risk_context.py",
+        "src/forex_ai/runtime/observer.py",
+        "src/forex_ai/runtime/resilience.py"
+      ]
+    },
+    {
+      "domain": "Closed-position PnL proof and crash recovery reservation release",
+      "paths": [
+        "src/forex_ai/risk/closed_position_pnl.py",
+        "src/forex_ai/journal/integration_repository.py",
+        "src/forex_ai/execution/reconcile.py",
+        "src/forex_ai/execution/recovery.py",
+        "scripts/reconcile_execution.py"
+      ]
+    },
+    {
+      "domain": "Owner config ACK and financial projection",
+      "paths": [
+        "src/forex_ai/dashboard/owner_controls.py",
+        "src/forex_ai/dashboard/strategy_controls.py",
+        "src/forex_ai/dashboard/server.py",
+        "dashboard/ui/src/StrategyControls.tsx",
+        "dashboard/ui/src/types.ts"
+      ]
+    },
+    {
+      "domain": "SHADOW research and fund/portfolio integration candidates (not runtime acceptance)",
+      "paths": [
+        "src/forex_ai/research/profile_export.py",
+        "src/forex_ai/research/shadow_comparison.py",
+        "src/forex_ai/risk/fund_rules.py",
+        "src/forex_ai/risk/portfolio_projection.py"
+      ]
+    }
+  ],
+  "private_roles": {
+    "_private/DEVELOP_PLAN.md": "WP and acceptance status",
+    "_private/TECH_DEBT.md": "Finding and closure status",
+    "_private/AUDIT.md": "Historical observations and receipts",
+    "_private/HANDOFF.md": "Latest session delta only",
+    "_private/NEXT_SESSION.md": "Next ordered work only"
+  }
+}

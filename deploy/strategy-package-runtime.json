@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "config_schema": 4,
+  "lifecycle_protocol": 1,
+  "worker_ack_protocol": 2
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "older_than_days": 7,
+  "batch_size": 1000,
+  "max_batches": 10,
+  "min_free_bytes": 67108864
+}

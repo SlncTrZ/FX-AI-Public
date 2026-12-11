@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "refresh_seconds": 900,
+  "window_seconds": 86400,
+  "minimum_closed_samples": 1
+}

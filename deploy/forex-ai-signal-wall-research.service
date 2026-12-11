@@ -1,0 +1,16 @@
+[Unit]
+Description=Forex-AI separate read-only Signal Wall D3 research
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+EnvironmentFile=-%h/.config/forex-ai/macro-pass1-d3.env
+Environment=FOREX_AI_MODE=OBSERVE
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+Environment=PYTHONPATH=%h/apps/forex-ai-monitor/current/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/env FOREX_AI_EXECUTION_ENABLED=0 %h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai-monitor/current/scripts/observe_signal_wall.py --existing-db
+TimeoutStartSec=300
+NoNewPrivileges=yes
+UMask=0077

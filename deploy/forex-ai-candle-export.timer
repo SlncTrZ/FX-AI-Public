@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the local closed candle snapshot once per minute
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=60s
+AccuracySec=1s
+Unit=forex-ai-candle-export.service
+
+[Install]
+WantedBy=timers.target

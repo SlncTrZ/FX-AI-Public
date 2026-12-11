@@ -1,0 +1,15 @@
+{
+  "files": {
+    "src/forex_ai/market/candles.py": "58743f512db6e5e14b3dd6313c9796ffa1e6a3a728467256be1553b4ebe5fde6",
+    "src/forex_ai/market/indicators.py": "97ba69f023bd936fc8beb9e0cefc2197a0e306b55f68a22516ae2e5e54b2aa9f",
+    "src/forex_ai/strategy/common/h1_bias.py": "145f1890eeedb9ad7e73435ebe876f5ccef8ca9dbcd537164997df8b927a0d08",
+    "src/forex_ai/strategy/common/keylevel_detector.py": "f0eca2433f9e3d28fab59a9edaf1f8a923b50005971241043d3943503d959715",
+    "src/forex_ai/strategy/common/session_filter.py": "8c134682afcdf3aa4cbaa3b22f2b262d281ea28761fab5038a579d622ebb88fc",
+    "src/forex_ai/strategy/common/sizing.py": "aba62c51269a8850595f673fd6067bdc25038943e183fdcf110195d49961ea42",
+    "src/forex_ai/strategy/common/sl_normalization.py": "64e0ed75425baf98a4cb7c2da4e4ca54362eecad3a23591073ca52cfaa3eaf27",
+    "src/forex_ai/strategy/contracts.py": "22f7ece7f56b5a3ba7dfee941cefb26524c0b11f551a8cb2b0f1c05d319abaee",
+    "src/forex_ai/strategy/scope.py": "8709f232449568881c9c7c2ef45d875a2d69fd5f539252214c312433fe4730f6",
+    "src/forex_ai/strategy/v3/base.py": "e124599a1af91672638cad2fbc8222042d06e2225d4b6f1cb4f99ceae9a48db7"
+  },
+  "schema_version": 1
+}

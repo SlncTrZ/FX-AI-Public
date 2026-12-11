@@ -1,0 +1,30 @@
+{
+  "inputs": {
+    "fixture": "parity snapshots + parameter-model config",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "smc_pro_fvg",
+  "result": {
+    "candidate": null,
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "INSUFFICIENT_CLOSED_BARS"
+        ]
+      },
+      "values": {
+        "decision_timeframe": "M5",
+        "min_required": 35
+      }
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "INSUFFICIENT_CLOSED_BARS"
+      ]
+    }
+  },
+  "result_sha256": "e2d8a08559e2664dec1b8163100064e6cfbd68b296a6d516fd6e0149a0939747",
+  "scenario": "ema-sell",
+  "source": "forex_ai.strategy.v2.smc_pro_fvg.evaluate @ HEAD e74dfeb"
+}

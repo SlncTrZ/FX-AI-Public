@@ -1,0 +1,67 @@
+{
+  "inputs": {
+    "fixture": "bundled production binding + authority market",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "mtf_trend_continuation",
+  "result": {
+    "candidate": {
+      "candidate_id": "5f69c5e988d0f01d56ea03c26c6c44d3",
+      "correlation_id": "candidate-5f69c5e988d0f01d56ea03c26c6c44d3",
+      "decision_timeframe": "M15",
+      "evidence_hash": "f01c1f38c5b66dfcba425631506ce34069d135ad6e23782f245fb0d2f737dd98",
+      "expires_at_utc": {
+        "$datetime": "2026-11-16T11:00:00+00:00"
+      },
+      "generated_at_utc": {
+        "$datetime": "2026-11-16T10:00:00+00:00"
+      },
+      "instance_id": null,
+      "market_snapshot_fingerprint": "e714584c5ac4240887070bb11ed0b54fb6b116110ab7a27dc5f1938d01fbb220",
+      "market_time_msc": 1794823200000,
+      "money_management_fingerprint": "",
+      "opportunity_key": "8ea034112cea5aea6befe3d1dd5d2696b9cfc21cb8b04b9ee20b5cba138c57d1",
+      "proposed_risk_pct": {
+        "$decimal": "2"
+      },
+      "proposed_volume": null,
+      "reference_entry": 2010.0,
+      "side": "BUY",
+      "sizing_mode": "risk_budget",
+      "stop_loss": 2004.0,
+      "strategy_config_fingerprint": "6ce375538b2560c47f5f2f7cfa3d8f0f0adae0c088041a80fc1f9970168fcb29",
+      "strategy_id": "mtf_trend_continuation",
+      "strategy_version": "2.0.0",
+      "symbol": "XAUUSD",
+      "take_profit": 2020.8
+    },
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "MTF_TREND_CONTINUATION_CONFIRMED"
+        ]
+      },
+      "values": {
+        "entry": 2010.0,
+        "h1_trend": "UP",
+        "risk_dist": 6.0,
+        "side": "BUY",
+        "stop": 2004.0,
+        "target": 2020.8,
+        "target_r": 1.8,
+        "vol_z": 4.358898943540674
+      }
+    },
+    "invalidation": {
+      "kind": "VALUE_AREA_BREAK_FAIL",
+      "price": 2004.0,
+      "reason": "Gi\u00e1 ph\u00e1 th\u1ee7ng \u0111\u01b0\u1eddng EMA 50 c\u1ee7a Value Area"
+    },
+    "no_setup_reason_codes": {
+      "$tuple": []
+    }
+  },
+  "result_sha256": "b0485a608917d82b6b784945e71b3dd5b29687de63fc67bc1a0ba3a3b6d25d8c",
+  "scenario": "buy",
+  "source": "forex_ai.strategy.v2.mtf_trend_continuation.evaluate @ HEAD e74dfeb"
+}

@@ -1,0 +1,67 @@
+# Secrets
+.env
+.env.*
+*.env
+!.env.example
+*.session
+*.session-journal
+telegram.env
+deepseek_api_key
+mt5_ui_password
+*.pem
+*.key
+*.crt
+*.p12
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+node_modules/
+.vite/
+
+# Runtime data (live DB/logs stay local, never in the repo)
+_private/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+logs/
+data/runtime/
+backtest/data/
+data/
+
+# Local agent configuration
+AGENTS.MD
+AGENTS.md
+.agents/
+CLAUDE.md
+.claude/
+
+# Deployment templates are portable and version-controlled.
+# Runtime-installed copies live outside the repo under the user's systemd config.
+
+# Local exports/backups
+*.csv
+*.parquet
+
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
+
+# Agent private handoff & audit notes
+_private/
+
+# Owner proprietary strategies are NEVER Git artifacts, even when accidentally
+# placed in the historical public plugin package (the loader uses an external root).
+src/forex_ai/strategy/v3/plugins/mei_quant_lab/
+
+# Runtime strategy send/config fencing
+*.control.lock

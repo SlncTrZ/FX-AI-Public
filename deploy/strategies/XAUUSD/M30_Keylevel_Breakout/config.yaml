@@ -1,0 +1,13 @@
+parameters:
+  decision_timeframe: M30
+  expiry_minutes: 120
+  h1_ema_fast_period: 50
+  h1_ema_slow_period: 200
+  left_bars: 15
+  proposed_risk_pct: '2'
+  require_h1_trend: true
+  right_bars: 5
+  session_end_hour: 20.0
+  session_mode: session
+  session_start_hour: 2.0
+  sizing_mode: risk_budget

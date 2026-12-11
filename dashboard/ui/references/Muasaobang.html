@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mưa Sao Băng & Sóng Nổ Siêu Tân Tinh</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      user-select: none;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+
+    body {
+      background: radial-gradient(ellipse at 50% 100%, #0c1424 0%, #050812 55%, #010205 100%);
+      color: #fff;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* BẢNG TÍN HIỆU GÓC DƯỚI BÊN PHẢI */
+    .telemetry-panel {
+      position: fixed;
+      bottom: 28px;
+      right: 28px;
+      z-index: 20;
+      width: 330px;
+      background: rgba(15, 23, 42, 0.82);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-right: 4px solid #38bdf8;
+      border-radius: 14px;
+      padding: 16px 20px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.7), 0 0 30px rgba(56, 189, 248, 0.15);
+      transform: translateX(125%);
+      opacity: 0;
+      transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.4s ease, border-color 0.4s ease;
+      pointer-events: none;
+    }
+
+    .telemetry-panel.active {
+      transform: translateX(0);
+      opacity: 1;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .panel-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      color: #38bdf8;
+      text-transform: uppercase;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      transition: color 0.4s ease;
+    }
+
+    .radar-pulse {
+      width: 6px;
+      height: 6px;
+      background-color: #38bdf8;
+      border-radius: 50%;
+      box-shadow: 0 0 8px #38bdf8;
+      animation: pulse 1.4s infinite;
+      transition: background-color 0.4s ease, box-shadow 0.4s ease;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 0.3; transform: scale(0.9); }
+      50% { opacity: 1; transform: scale(1.3); }
+    }
+
+    .info-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .info-item {
+      display: flex;
+      font-size: 0.8rem;
+      line-height: 1.4;
+    }
+
+    .info-label {
+      width: 85px;
+      color: #94a3b8;
+      flex-shrink: 0;
+      font-weight: 500;
+    }
+
+    .info-value {
+      color: #f1f5f9;
+      font-weight: 600;
+      word-break: break-word;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      background: rgba(34, 197, 94, 0.15);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      color: #4ade80;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      transition: all 0.4s ease;
+    }
+
+    /* THANH HUD GÓC DƯỚI BÊN TRÁI */
+    .hud-bar {
+      position: fixed;
+      bottom: 28px;
+      left: 28px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: rgba(15, 23, 42, 0.6);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 8px 18px;
+      border-radius: 999px;
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.7);
+    }
+
+    .counter-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: #94a3b8;
+      margin-right: 6px;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background-color: #38bdf8;
+      box-shadow: 0 0 8px #38bdf8;
+    }
+
+    .counter-num {
+      color: #38bdf8;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .boost-btn {
+      background: linear-gradient(135deg, #38bdf8 0%, #8b5cf6 100%);
+      border: none;
+      color: #ffffff;
+      padding: 7px 18px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      cursor: pointer;
+      box-shadow: 0 4px 18px rgba(56, 189, 248, 0.4);
+      transition: all 0.25s ease;
+      outline: none;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .boost-btn:hover {
+      box-shadow: 0 6px 24px rgba(139, 92, 246, 0.6);
+      transform: translateY(-1px);
+    }
+
+    .boost-btn:active {
+      transform: translateY(1px);
+    }
+
+    .add-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #cbd5e1;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      outline: none;
+    }
+
+    .add-btn:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+    }
+
+    .add-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Canvas hiển thị vũ trụ -->
+  <canvas id="sky"></canvas>
+
+  <!-- Bảng ghi nhận tín hiệu góc dưới bên phải -->
+  <div id="telemetry-panel" class="telemetry-panel">
+    <div class="panel-header">
+      <div id="panel-title-text" class="panel-title">
+        <span id="radar-indicator" class="radar-pulse"></span>
+        SỰ KIỆN SIÊU TÂN TINH
+      </div>
+      <span style="font-size: 0.65rem; color: #64748b; font-family: monospace;">SUPERNOVA [BURST]</span>
+    </div>
+    <div class="info-list">
+      <div class="info-item">
+        <span class="info-label">Tên:</span>
+        <span id="info-name" class="info-value">Tín hiệu Alpha</span>
+      </div>
+      <div class="info-item">
+        <span class="info-label">Timestamp:</span>
+        <span id="info-time" class="info-value" style="font-family: monospace; font-size: 0.75rem;">--:--:--</span>
+      </div>
+      <div class="info-item">
+        <span class="info-label">Sự việc:</span>
+        <span id="info-event" class="info-value">Sóng nổ Siêu Tân Tinh 90°</span>
+      </div>
+      <div class="info-item">
+        <span class="info-label">Điều kiện:</span>
+        <span id="info-cond" class="info-value">Vị trí 22% • Flare quang học +50%</span>
+      </div>
+      <div class="info-item">
+        <span class="info-label">Trạng thái:</span>
+        <span class="info-value">
+          <span id="info-status-badge" class="status-badge">THEO DÕI 78% ĐƯỜNG BAY</span>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Thanh điều khiển HUD góc dưới bên trái -->
+  <div class="hud-bar">
+    <div class="counter-badge">
+      <span class="dot"></span>
+      SAO BĂNG: <span id="star-count" class="counter-num">100</span> / 500
+    </div>
+    <button class="boost-btn" onclick="triggerManualBoost()">⚡ Kích hoạt Boost</button>
+    <button id="btn-add" class="add-btn" onclick="addMeteors()">+10 Sao</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('sky');
+    const ctx = canvas.getContext('2d');
+    const countDisplay = document.getElementById('star-count');
+    const addBtn = document.getElementById('btn-add');
+
+    // DOM Bảng thông tin
+    const telemetryPanel = document.getElementById('telemetry-panel');
+    const panelTitleText = document.getElementById('panel-title-text');
+    const radarIndicator = document.getElementById('radar-indicator');
+    const infoName = document.getElementById('info-name');
+    const infoTime = document.getElementById('info-time');
+    const infoEvent = document.getElementById('info-event');
+    const infoCond = document.getElementById('info-cond');
+    const infoStatusBadge = document.getElementById('info-status-badge');
+
+    const MAX_METEORS = 500;
+    const INITIAL_COUNT = 100;
+
+    let width, height;
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // 6 DẢI MÀU SIÊU TÂN TINH
+    const BOOST_PALETTES = [
+      { name: 'Vàng Siêu Tân Tinh (Supernova)', rgb: '251, 191, 36', hex: '#fbbf24' },
+      { name: 'Hồng Tinh Vân (Nebula Rose)',   rgb: '244, 63, 94',  hex: '#f43f5e' },
+      { name: 'Xanh Ngọc Bích (Cosmic Jade)',   rgb: '16, 185, 129', hex: '#10b981' },
+      { name: 'Tím Thạch Anh (Amethyst Void)', rgb: '168, 85, 247', hex: '#a855f7' },
+      { name: 'Tia Sét Cyan (Electric Cyan)',  rgb: '56, 189, 248', hex: '#38bdf8' },
+      { name: 'Băng Lam Bắc Cực (Arctic Azure)', rgb: '96, 165, 250', hex: '#60a5fa' }
+    ];
+
+    // 1. SAO TĨNH NỀN TRỜI
+    const bgStars = Array.from({ length: 150 }, () => ({
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      r: Math.random() * 0.9 + 0.2,
+      alpha: Math.random() * 0.5 + 0.2,
+      twinkle: Math.random() * 0.02 + 0.005
+    }));
+
+    // 2. MẢNH VỤN TÀN TÍCH BẮN RA TỪ SIÊU TÂN TINH
+    class SupernovaEjecta {
+      constructor(x, y, angle, color) {
+        this.x = x;
+        this.y = y;
+        this.color = color;
+
+        const ejectaAngle = Math.random() * Math.PI * 2;
+        const blastSpeed = Math.random() * 12 + 6;
+
+        const vx0 = Math.cos(ejectaAngle) * blastSpeed;
+        const vy0 = Math.sin(ejectaAngle) * blastSpeed * 0.5;
+
+        const shockAngle = angle + Math.PI / 2;
+        this.vx = vx0 * Math.cos(shockAngle) - vy0 * Math.sin(shockAngle);
+        this.vy = vx0 * Math.sin(shockAngle) + vy0 * Math.cos(shockAngle);
+
+        this.size = Math.random() * 2.2 + 0.8;
+        this.life = Math.random() * 35 + 25;
+        this.maxLife = this.life;
+      }
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.vx *= 0.96;
+        this.vy *= 0.96;
+        this.life--;
+      }
+      draw(c) {
+        const a = Math.max(0, this.life / this.maxLife);
+        c.fillStyle = `rgba(${this.color}, ${a * 0.85})`;
+        c.beginPath();
+        c.arc(this.x, this.y, this.size * (0.5 + a * 0.5), 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    // 3. SÓNG XUNG KÍCH SIÊU TÂN TINH XOAY 90 ĐỘ
+    let shockwaves = [];
+    class SupernovaShockwave {
+      constructor(startX, startY, angle, meteorSpeed, color) {
+        this.x = startX;
+        this.y = startY;
+        this.angle = angle;
+        this.color = color;
+
+        this.driftSpeed = meteorSpeed * 0.78;
+        this.radius = 10;
+        this.maxRadius = Math.max(width, height) * 0.54;
+        this.expansionSpeed = 26;
+        this.alpha = 1.0;
+
+        this.ejectaParticles = Array.from({ length: 42 }, () => new SupernovaEjecta(this.x, this.y, this.angle, this.color));
+      }
+
+      update() {
+        this.x += Math.cos(this.angle) * this.driftSpeed;
+        this.y += Math.sin(this.angle) * this.driftSpeed;
+        this.driftSpeed *= 0.95;
+
+        this.radius += this.expansionSpeed;
+        this.expansionSpeed = Math.max(2.2, this.expansionSpeed * 0.962);
+
+        const progress = this.radius / this.maxRadius;
+        this.alpha = Math.max(0, Math.pow(1 - progress, 1.4));
+
+        for (let i = this.ejectaParticles.length - 1; i >= 0; i--) {
+          this.ejectaParticles[i].update();
+          if (this.ejectaParticles[i].life <= 0) this.ejectaParticles.splice(i, 1);
+        }
+      }
+
+      draw(c) {
+        if (this.alpha <= 0.01) return;
+
+        for (const p of this.ejectaParticles) {
+          p.draw(c);
+        }
+
+        c.save();
+        c.translate(this.x, this.y);
+        c.rotate(this.angle + Math.PI / 2);
+        c.scale(2.0, 1.05);
+
+        // Mây khí plasma
+        const nebularRadius = this.radius * 1.04;
+        const nebularGrad = c.createRadialGradient(0, 0, this.radius * 0.72, 0, 0, nebularRadius);
+        nebularGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        nebularGrad.addColorStop(0.5, `rgba(${this.color}, ${0.28 * this.alpha})`);
+        nebularGrad.addColorStop(0.9, `rgba(${this.color}, ${0.12 * this.alpha})`);
+        nebularGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        c.fillStyle = nebularGrad;
+        c.beginPath();
+        c.arc(0, 0, nebularRadius, 0, Math.PI * 2);
+        c.fill();
+
+        // Vành ngoài
+        c.strokeStyle = `rgba(255, 255, 255, ${0.9 * this.alpha})`;
+        c.lineWidth = Math.max(1.2, 4.0 * this.alpha);
+        c.beginPath();
+        c.arc(0, 0, this.radius, 0, Math.PI * 2);
+        c.stroke();
+
+        // Vành phản xạ
+        if (this.radius > 30) {
+          const innerR = this.radius * 0.86;
+          c.strokeStyle = `rgba(${this.color}, ${0.65 * this.alpha})`;
+          c.lineWidth = Math.max(0.8, 2.2 * this.alpha);
+          c.beginPath();
+          c.arc(0, 0, innerR, 0, Math.PI * 2);
+          c.stroke();
+        }
+
+        // Lõi sóng
+        if (this.radius > 60 && this.alpha > 0.15) {
+          const coreEchoR = this.radius * 0.68;
+          c.strokeStyle = `rgba(${this.color}, ${0.35 * this.alpha})`;
+          c.lineWidth = 1.2 * this.alpha;
+          c.beginPath();
+          c.arc(0, 0, coreEchoR, 0, Math.PI * 2);
+          c.stroke();
+        }
+
+        c.restore();
+      }
+    }
+
+    // 4. TÀN LỬA RƠI THEO MÀU BOOST
+    let boostSparks = [];
+    class Spark {
+      constructor(x, y, color) {
+        this.x = x;
+        this.y = y;
+        this.color = color;
+        this.size = Math.random() * 1.8 + 0.6;
+        this.vx = (Math.random() - 0.5) * 1.2;
+        this.vy = (Math.random() - 0.5) * 1.2;
+        this.life = Math.random() * 18 + 12;
+        this.maxLife = this.life;
+      }
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life--;
+      }
+      draw(c) {
+        const a = Math.max(0, this.life / this.maxLife);
+        c.fillStyle = `rgba(${this.color}, ${a * 0.75})`;
+        c.beginPath();
+        c.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    // 5. LỚP SAO BĂNG THƯỜNG
+    class SkyMeteor {
+      constructor(spreadRandomly = false) {
+        this.init(spreadRandomly);
+      }
+
+      init(spreadRandomly = false) {
+        this.angle = (Math.PI / 4.4) + (Math.random() - 0.5) * 0.08;
+        const depth = Math.random();
+
+        this.speed = depth * 3.8 + 3.2;
+        this.length = depth * 100 + 50;
+        this.headSize = depth * 0.9 + 1.3;
+        this.opacity = depth * 0.45 + 0.4;
+
+        const colors = ['56, 189, 248', '125, 211, 252', '224, 242, 254', '168, 85, 247', '253, 230, 138'];
+        this.color = colors[Math.floor(Math.random() * colors.length)];
+
+        if (spreadRandomly) {
+          this.x = Math.random() * (width + 300) - 150;
+          this.y = Math.random() * (height + 300) - 150;
+        } else {
+          if (Math.random() > 0.4) {
+            this.x = Math.random() * (width + 200) - 150;
+            this.y = -60;
+          } else {
+            this.x = -80;
+            this.y = Math.random() * (height * 0.7);
+          }
+        }
+      }
+
+      update() {
+        this.x += Math.cos(this.angle) * this.speed;
+        this.y += Math.sin(this.angle) * this.speed;
+        if (this.x > width + 150 || this.y > height + 150) {
+          this.init(false);
+        }
+      }
+
+      draw(context) {
+        const dx = Math.cos(this.angle);
+        const dy = Math.sin(this.angle);
+        const tailX = this.x - dx * this.length;
+        const tailY = this.y - dy * this.length;
+
+        const outerGlow = context.createLinearGradient(this.x, this.y, tailX, tailY);
+        outerGlow.addColorStop(0, `rgba(${this.color}, ${this.opacity * 0.45})`);
+        outerGlow.addColorStop(0.35, `rgba(${this.color}, ${this.opacity * 0.12})`);
+        outerGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        context.strokeStyle = outerGlow;
+        context.lineWidth = this.headSize * 2.8;
+        context.lineCap = 'round';
+        context.beginPath();
+        context.moveTo(this.x, this.y);
+        context.lineTo(tailX, tailY);
+        context.stroke();
+
+        const coreGrad = context.createLinearGradient(this.x, this.y, tailX, tailY);
+        coreGrad.addColorStop(0, `rgba(255, 255, 255, ${this.opacity})`);
+        coreGrad.addColorStop(0.25, `rgba(${this.color}, ${this.opacity * 0.8})`);
+        coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+        context.strokeStyle = coreGrad;
+        context.lineWidth = this.headSize * 0.85;
+        context.beginPath();
+        context.moveTo(this.x, this.y);
+        context.lineTo(tailX, tailY);
+        context.stroke();
+
+        const glowRadius = this.headSize * 3.2;
+        const halo = context.createRadialGradient(this.x, this.y, 0, this.x, this.y, glowRadius);
+        halo.addColorStop(0, `rgba(${this.color}, ${this.opacity * 0.6})`);
+        halo.addColorStop(0.45, `rgba(${this.color}, ${this.opacity * 0.12})`);
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        context.fillStyle = halo;
+        context.beginPath();
+        context.arc(this.x, this.y, glowRadius, 0, Math.PI * 2);
+        context.fill();
+
+        context.fillStyle = `rgba(255, 255, 255, ${this.opacity})`;
+        context.beginPath();
+        context.arc(this.x, this.y, this.headSize * 0.65, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+
+    // 6. SAO BĂNG ĐẶC BIỆT: BOOST SỚM + FLARE MẠNH HƠN 50%
+    class BoostMeteor {
+      constructor(palette) {
+        this.angle = Math.PI / 4.2;
+        this.palette = palette;
+
+        this.startX = Math.random() * (width * 0.25) - 80;
+        this.startY = -80;
+        this.x = this.startX;
+        this.y = this.startY;
+
+        this.totalJourney = Math.hypot(width + 250 - this.startX, height + 250 - this.startY);
+        this.distanceTraveled = 0;
+
+        // Vị trí Boost tại 22% hành trình
+        this.boostThreshold = this.totalJourney * 0.22;
+
+        this.baseSpeed = 4.0;
+        this.speed = this.baseSpeed;
+        this.length = 80;
+        this.headSize = 1.6;
+        this.alive = true;
+
+        this.hasBoosted = false;
+        this.boostFactor = 0;
+      }
+
+      update() {
+        this.x += Math.cos(this.angle) * this.speed;
+        this.y += Math.sin(this.angle) * this.speed;
+        this.distanceTraveled += this.speed;
+
+        if (!this.hasBoosted && this.distanceTraveled >= this.boostThreshold) {
+          this.hasBoosted = true;
+
+          shockwaves.push(new SupernovaShockwave(
+            this.x,
+            this.y,
+            this.angle,
+            this.speed,
+            this.palette.rgb
+          ));
+
+          recordBoostTelemetry(this.palette);
+        }
+
+        if (this.hasBoosted) {
+          if (this.boostFactor < 1) {
+            this.boostFactor = Math.min(1, this.boostFactor + 0.05);
+          }
+          this.speed = this.baseSpeed + this.boostFactor * 2.8;
+          this.headSize = 1.6 + this.boostFactor * 2.9;
+          this.length = 80 + this.boostFactor * 240;
+
+          if (Math.random() > 0.3) {
+            boostSparks.push(new Spark(this.x, this.y, this.palette.rgb));
+          }
+        }
+
+        if (this.x > width + 300 || this.y > height + 300) {
+          this.alive = false;
+        }
+      }
+
+      draw(context) {
+        const dx = Math.cos(this.angle);
+        const dy = Math.sin(this.angle);
+        const tailX = this.x - dx * this.length;
+        const tailY = this.y - dy * this.length;
+
+        // Vệt đuôi
+        const outerGlow = context.createLinearGradient(this.x, this.y, tailX, tailY);
+        const outerAlpha = 0.5 + this.boostFactor * 0.45;
+        outerGlow.addColorStop(0, `rgba(${this.palette.rgb}, ${outerAlpha})`);
+        outerGlow.addColorStop(0.35, `rgba(${this.palette.rgb}, ${0.15 + this.boostFactor * 0.25})`);
+        outerGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        context.strokeStyle = outerGlow;
+        context.lineWidth = this.headSize * (2.8 + this.boostFactor * 1.6);
+        context.lineCap = 'round';
+        context.beginPath();
+        context.moveTo(this.x, this.y);
+        context.lineTo(tailX, tailY);
+        context.stroke();
+
+        const coreGrad = context.createLinearGradient(this.x, this.y, tailX, tailY);
+        coreGrad.addColorStop(0, '#ffffff');
+        coreGrad.addColorStop(0.25, `rgba(${this.palette.rgb}, 0.9)`);
+        coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+        context.strokeStyle = coreGrad;
+        context.lineWidth = this.headSize * 0.95;
+        context.beginPath();
+        context.moveTo(this.x, this.y);
+        context.lineTo(tailX, tailY);
+        context.stroke();
+
+        // Hào quang kép elip
+        if (this.boostFactor > 0.05) {
+          context.save();
+          context.translate(this.x, this.y);
+          context.rotate(this.angle);
+
+          context.scale(2.2, 1.0);
+          const outerRadius = 25 + this.boostFactor * 28;
+          const outerEllipseHalo = context.createRadialGradient(0, 0, 0, 0, 0, outerRadius);
+          outerEllipseHalo.addColorStop(0, `rgba(${this.palette.rgb}, ${0.52 * this.boostFactor})`);
+          outerEllipseHalo.addColorStop(0.4, `rgba(${this.palette.rgb}, ${0.18 * this.boostFactor})`);
+          outerEllipseHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+          context.fillStyle = outerEllipseHalo;
+          context.beginPath();
+          context.arc(0, 0, outerRadius, 0, Math.PI * 2);
+          context.fill();
+
+          const innerRadius = 11 + this.boostFactor * 13;
+          const innerEllipseHalo = context.createRadialGradient(0, 0, 0, 0, 0, innerRadius);
+          innerEllipseHalo.addColorStop(0, '#ffffff');
+          innerEllipseHalo.addColorStop(0.35, `rgba(${this.palette.rgb}, ${0.85 * this.boostFactor})`);
+          innerEllipseHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+          context.fillStyle = innerEllipseHalo;
+          context.beginPath();
+          context.arc(0, 0, innerRadius, 0, Math.PI * 2);
+          context.fill();
+
+          context.restore();
+        } else {
+          const glowRadius = this.headSize * 3.2;
+          const halo = context.createRadialGradient(this.x, this.y, 0, this.x, this.y, glowRadius);
+          halo.addColorStop(0, `rgba(${this.palette.rgb}, 0.6)`);
+          halo.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
+          context.fillStyle = halo;
+          context.beginPath();
+          context.arc(this.x, this.y, glowRadius, 0, Math.PI * 2);
+          context.fill();
+        }
+
+        context.fillStyle = '#ffffff';
+        context.beginPath();
+        context.arc(this.x, this.y, this.headSize * 0.85, 0, Math.PI * 2);
+        context.fill();
+
+        // -------------------------------------------------------------
+        // HIỆU ỨNG FLARE QUANG HỌC TĂNG CƯỜNG THÊM 50%
+        // -------------------------------------------------------------
+        if (this.boostFactor > 0.15) {
+          context.save();
+          context.translate(this.x, this.y);
+
+          // 1. ANAMORPHIC STREAK TĂNG 50%: Dài 66px (trước là 44px), Dày 2.4px (trước là 1.6px)
+          const streakLen = 66 * this.boostFactor;
+          const streakGrad = context.createLinearGradient(-streakLen, 0, streakLen, 0);
+          streakGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+          streakGrad.addColorStop(0.3, `rgba(${this.palette.rgb}, ${0.6 * this.boostFactor})`);
+          streakGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.98 * this.boostFactor})`);
+          streakGrad.addColorStop(0.7, `rgba(${this.palette.rgb}, ${0.6 * this.boostFactor})`);
+          streakGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+          context.strokeStyle = streakGrad;
+          context.lineWidth = 2.4;
+          context.beginPath();
+          context.moveTo(-streakLen, 0);
+          context.lineTo(streakLen, 0);
+          context.stroke();
+
+          // 2. DIAMOND STARBURST TĂNG 50%: Dài 36px (trước là 24px), Rộng 3.8px (trước là 2.5px)
+          context.rotate(this.angle);
+          const flareLen = 36 * this.boostFactor;
+          const flareWidth = 3.8 * this.boostFactor;
+
+          // A. Lớp quầng màu phát sáng mờ bao quanh tia kim cương
+          context.fillStyle = `rgba(${this.palette.rgb}, ${0.45 * this.boostFactor})`;
+          context.beginPath();
+          context.moveTo(-flareLen * 1.08, 0);
+          context.lineTo(0, -flareWidth * 1.35);
+          context.lineTo(flareLen * 1.08, 0);
+          context.lineTo(0, flareWidth * 1.35);
+          context.closePath();
+          context.fill();
+
+          // B. Cánh tia ngang kim cương chính (Lõi trắng sáng rực)
+          context.fillStyle = `rgba(255, 255, 255, ${0.95 * this.boostFactor})`;
+          context.beginPath();
+          context.moveTo(-flareLen, 0);
+          context.lineTo(0, -flareWidth);
+          context.lineTo(flareLen, 0);
+          context.lineTo(0, flareWidth);
+          context.closePath();
+          context.fill();
+
+          // C. Cánh tia dọc vuông góc
+          const verticalLen = flareLen * 0.65; // ~23.4px
+          context.beginPath();
+          context.moveTo(0, -verticalLen);
+          context.lineTo(-flareWidth * 0.8, 0);
+          context.lineTo(0, verticalLen);
+          context.lineTo(flareWidth * 0.8, 0);
+          context.closePath();
+          context.fill();
+
+          // D. Chấm tâm lấp lánh (Hotspot Glint)
+          context.fillStyle = '#ffffff';
+          context.beginPath();
+          context.arc(0, 0, 3.2 * this.boostFactor, 0, Math.PI * 2);
+          context.fill();
+
+          context.restore();
+        }
+      }
+    }
+
+    const meteors = Array.from({ length: INITIAL_COUNT }, () => new SkyMeteor(true));
+    let activeBoostMeteor = null;
+
+    function triggerManualBoost() {
+      const randomPalette = BOOST_PALETTES[Math.floor(Math.random() * BOOST_PALETTES.length)];
+      activeBoostMeteor = new BoostMeteor(randomPalette);
+    }
+
+    let hidePanelTimeout = null;
+
+    function recordBoostTelemetry(palette) {
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('vi-VN', { hour12: false }) + '.' + String(Math.floor(now.getMilliseconds() / 10)).padStart(2, '0');
+
+      infoName.textContent = `Tín hiệu ${palette.name.split(' ')[0]}`;
+      infoName.style.color = palette.hex;
+      infoTime.textContent = timeStr;
+      infoEvent.textContent = `Sóng nổ Siêu Tân Tinh 90° (${palette.name})`;
+      infoCond.textContent = 'Vị trí 22% • Flare quang học +50%';
+
+      telemetryPanel.style.borderRightColor = palette.hex;
+      telemetryPanel.style.boxShadow = `0 20px 45px rgba(0, 0, 0, 0.7), 0 0 30px rgba(${palette.rgb}, 0.25)`;
+      panelTitleText.style.color = palette.hex;
+      radarIndicator.style.backgroundColor = palette.hex;
+      radarIndicator.style.boxShadow = `0 0 8px ${palette.hex}`;
+
+      infoStatusBadge.style.color = palette.hex;
+      infoStatusBadge.style.borderColor = palette.hex;
+      infoStatusBadge.style.backgroundColor = `rgba(${palette.rgb}, 0.15)`;
+      infoStatusBadge.textContent = 'THEO DÕI 78% ĐƯỜNG BAY';
+
+      telemetryPanel.classList.add('active');
+
+      clearTimeout(hidePanelTimeout);
+      hidePanelTimeout = setTimeout(() => {
+        telemetryPanel.classList.remove('active');
+      }, 6000);
+    }
+
+    function addMeteors() {
+      if (meteors.length >= MAX_METEORS) return;
+      const toAdd = Math.min(10, MAX_METEORS - meteors.length);
+      for (let i = 0; i < toAdd; i++) {
+        meteors.push(new SkyMeteor(false));
+      }
+      countDisplay.textContent = meteors.length;
+      if (meteors.length >= MAX_METEORS) {
+        addBtn.disabled = true;
+        addBtn.textContent = 'Đã đạt tối đa';
+      }
+    }
+
+    // 7. ANIMATION LOOP
+    function loop(time) {
+      ctx.clearRect(0, 0, width, height);
+
+      // A. Sao tĩnh nền
+      for (const s of bgStars) {
+        s.alpha += s.twinkle;
+        const tw = Math.abs(Math.sin(s.alpha));
+        ctx.fillStyle = `rgba(255, 255, 255, ${tw * 0.4})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.globalCompositeOperation = 'lighter';
+
+      // B. Sao băng thường
+      for (const m of meteors) {
+        m.update();
+        m.draw(ctx);
+      }
+
+      // C. Sóng xung kích Siêu Tân Tinh
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        shockwaves[i].update();
+        shockwaves[i].draw(ctx);
+        if (shockwaves[i].alpha <= 0.01) shockwaves.splice(i, 1);
+      }
+
+      // D. Tàn lửa
+      for (let i = boostSparks.length - 1; i >= 0; i--) {
+        boostSparks[i].update();
+        boostSparks[i].draw(ctx);
+        if (boostSparks[i].life <= 0) boostSparks.splice(i, 1);
+      }
+
+      // E. Sao băng Boost
+      if (activeBoostMeteor && activeBoostMeteor.alive) {
+        activeBoostMeteor.update();
+        activeBoostMeteor.draw(ctx);
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

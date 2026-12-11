@@ -1,0 +1,13 @@
+[Unit]
+Description=Forex-AI local closed candle snapshot
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
+EnvironmentFile=-%h/.config/forex-ai/execution.env
+ExecStart=%h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/export_candles.py
+TimeoutSec=50
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes

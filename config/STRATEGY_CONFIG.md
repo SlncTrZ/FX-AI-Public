@@ -1,0 +1,9 @@
+# Strategy configuration navigation
+
+Classification: GUIDE. Canonical [Strategy Protocol](../docs/STRATEGY_PROTOCOL.md), [financial authority](../docs/STRATEGY_AUTHORITY.md), [certificate policy](../docs/STRATEGY_CERTIFICATE_POLICY.md), and [Owner controls](../docs/STRATEGY_CONTROLS.md).
+
+- Bundled [strategy.yaml](strategy.yaml) and [last-good template](strategy.last-good.yaml) are source inputs, not live account readback. Active operator file is resolved by [config compiler](../src/forex_ai/strategy/config.py); inspect actual worker context and applied revision.
+- Schema1–3 retain legacy compatibility; schema4 is scoped pinned package config; bundled/last-good templates start SHADOW, not a deployed mode or authority. The compiler is the actual validation implementation. Do not infer symbol/TF from names, use wildcard or bypass certificate/retirement rules. Original package preset immutable.
+- Read typed parameter models and the selected version's manifest, not a duplicated Markdown default. Financial profiles/compound/minimum-lot follow [Strategy Authority](../docs/STRATEGY_AUTHORITY.md). Separate `operating_profiles` maps instance ID to typed Owner financial overrides; original parameters/preset/version/scope stay immutable. Inspect actual validation in `risk/capital_profile.py` for taxonomy, risk_per_trade_pct, supported sizing_mode/fixed_volume/level_policy, capital_basis/allocated_capital_amount, derisk/caps/revision. Typed fields are not proof every cap is enforced; virtual capital/fund/loss-streak evidence and installed financial ACK remain open. No manual config edit is authority to TRADE.
+- Use Owner CAS/audit/ACK workflow; saved, applied and effective are separate. Preserve last-good/tombstones and existing exposure; see protocol and [update runbook](../docs/UPDATE_RUNBOOK.md).
+- [Catalog navigation](../docs/STRATEGY_CATALOG.md) identifies source facts. No current operational claim is made here.

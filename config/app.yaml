@@ -1,0 +1,15 @@
+mode: OBSERVE
+symbols:
+  - XAUUSD
+  - EURUSD
+  - BTCUSD
+runtime:
+  poll_seconds: 15
+  db_path: ~/.local/share/forex-ai/forex.db
+  log_dir: ~/.local/state/forex-ai/logs
+mt5:
+  host: 127.0.0.1
+  port: 18812
+  ui_host: 127.0.0.1
+  ui_port: 8080
+  engine: external

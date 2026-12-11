@@ -1,0 +1,14 @@
+decision_timeframe: M5
+files:
+  config.yaml: cbde7e705a63e165c31da21f63bbf6471ae1fb2ae1093ae5f7dfe32f7b749f9e
+  evidence/README.md: 7aac6080863da7a086dbc63f7b4a1ac8226044e50acbf765af933cc14f64cf13
+  evidence/shared_dependencies.json: 895625940a792b48f89b164a1ccc75437a1cbd40a8adaa03179266b8e806c436
+  evidence/source_lineage.json: 1e5d564a98468fcd5a1a6ff7339afbd35934f73d2ba83bedbc79ef5a4ee71b24
+  parameters.py: a8f0f2eff848f8427c4bf50aff7562a7b043f9e086d3dbb459f3370b5d4e5919
+  strategy.py: 7b5fddfe24f26bd71acb2e5cabf5101a62ec792f7223483e3090712cb77df0fc
+  tests/test_xauusd_m5_macro_fundamental_event_package.py: f357342f8224cfd632e57c4f7564e2998e49beedce9ecaa09348391c55ee4929
+instrument: XAUUSD
+schema_version: 1
+signal_clock: closed_bar
+strategy_id: xauusd_m5_macro_fundamental_event
+version: 2.0.0

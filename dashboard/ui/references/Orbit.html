@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Khối Cầu Thiên Thể Đồng Bộ</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      user-select: none;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+
+    body {
+      background-color: #010206;
+      color: #fff;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .hud-bar {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      background: rgba(15, 23, 42, 0.6);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 8px 20px;
+      border-radius: 999px;
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.7);
+    }
+
+    .counter-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: #94a3b8;
+    }
+
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background-color: #38bdf8;
+      box-shadow: 0 0 10px #38bdf8;
+    }
+
+    .counter-num {
+      color: #38bdf8;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .add-btn {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(99, 102, 241, 0.25));
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #e0f2fe;
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      outline: none;
+    }
+
+    .add-btn:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.4);
+      color: #fff;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.45);
+      transform: translateY(-1px);
+    }
+
+    .add-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      border-color: rgba(255, 255, 255, 0.15);
+      background: rgba(255, 255, 255, 0.05);
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+
+  <canvas id="cosmos"></canvas>
+
+  <div class="hud-bar">
+    <div class="counter-badge">
+      <span class="pulse-dot"></span>
+      CẦU THIÊN THỂ: <span id="star-count" class="counter-num">100</span> / 500
+    </div>
+    <button id="btn-add" class="add-btn" onclick="addMeteors()">+10 Sao băng vào mặt cầu</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('cosmos');
+    const ctx = canvas.getContext('2d');
+    const countDisplay = document.getElementById('star-count');
+    const addBtn = document.getElementById('btn-add');
+
+    const MAX_METEORS = 500;
+    const INITIAL_COUNT = 100;
+
+    let width, height, centerX, centerY, bhRadius;
+
+    // Góc nghiêng trục của cả quả cầu trong không gian (nghiêng 24 độ như địa cầu)
+    const AXIS_TILT = Math.PI / 7.5;
+    const cosTilt = Math.cos(AXIS_TILT);
+    const sinTilt = Math.sin(AXIS_TILT);
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      centerX = width / 2;
+      centerY = height / 2;
+      bhRadius = Math.min(width, height) * 0.105;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // 1. SAO TĨNH NỀN
+    const bgStars = Array.from({ length: 110 }, () => ({
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      r: Math.random() * 0.8 + 0.2,
+      alpha: Math.random() * 0.5 + 0.2,
+      speed: Math.random() * 0.02 + 0.005
+    }));
+
+    // 2. LỚP SAO BĂNG ĐỒNG TRỤC (HARMONIC SPHERICAL METEOR)
+    class HarmonicMeteor {
+      constructor() {
+        this.reset();
+      }
+
+      reset() {
+        // Bán kính quả cầu
+        const minR = bhRadius * 1.5;
+        const maxR = Math.min(width, height) * 0.42;
+        this.sphereR = minR + Math.pow(Math.random(), 1.2) * (maxR - minR);
+
+        // Vĩ độ (Latitude: từ cực Nam -75 độ đến cực Bắc +75 độ)
+        this.latitude = (Math.random() - 0.5) * (Math.PI * 0.82);
+
+        // Bán kính vòng tròn cắt ngang tại vĩ độ này
+        this.orbitR = this.sphereR * Math.cos(this.latitude);
+        this.altitude = this.sphereR * Math.sin(this.latitude);
+
+        // Kinh độ ban đầu (vị trí trên vòng vĩ tuyến)
+        this.longitude = Math.random() * Math.PI * 2;
+
+        // Vận tốc quay đồng trục: cùng chảy theo 1 chiều kim đồng hồ
+        this.speed = (0.35 / Math.sqrt(this.sphereR)) * 1.35;
+
+        // Chiều dài vệt đuôi vừa phải, thanh thoát
+        this.trailLength = Math.floor(Math.random() * 6 + 10);
+        this.trail = [];
+
+        // Bảng màu êm dịu theo phong cách ngân hà
+        const colors = [
+          '56, 189, 248',  // Cyan dịu
+          '125, 211, 252', // Xanh băng
+          '224, 242, 254', // Trắng ngọc
+          '168, 85, 247',  // Tím pastel
+          '99, 102, 241'   // Chàm
+        ];
+        this.color = colors[Math.floor(Math.random() * colors.length)];
+        this.headSize = Math.random() * 0.5 + 1.8;
+      }
+
+      update() {
+        this.longitude += this.speed;
+
+        // 1. Tọa độ điểm trên mặt cầu (trục đứng Y)
+        const x0 = this.orbitR * Math.cos(this.longitude);
+        const z0 = this.orbitR * Math.sin(this.longitude);
+        const y0 = this.altitude;
+
+        // 2. Nghiêng trục cầu theo góc AXIS_TILT để lộ rõ khối 3D
+        const y1 = y0 * cosTilt - z0 * sinTilt;
+        const z1 = y0 * sinTilt + z0 * cosTilt;
+        const x1 = x0;
+
+        // Chiếu lên màn hình
+        this.x = centerX + x1;
+        this.y = centerY + y1;
+        this.z = z1; // z > 0: nửa cầu phía trước, z < 0: nửa cầu phía sau
+
+        this.trail.unshift({ x: this.x, y: this.y });
+        if (this.trail.length > this.trailLength) {
+          this.trail.pop();
+        }
+      }
+
+      draw(context) {
+        if (this.trail.length < 2) return;
+
+        // Nửa cầu trước sáng 100%, nửa cầu sau mờ 35% để mắt tập trung
+        const depthFactor = this.z > 0 ? 1 : 0.35;
+
+        // A. Vệt đuôi mượt mà uốn theo vĩ tuyến
+        for (let i = 0; i < this.trail.length - 1; i++) {
+          const p1 = this.trail[i];
+          const p2 = this.trail[i + 1];
+
+          const progress = 1 - (i / this.trail.length);
+          const alpha = progress * 0.65 * depthFactor;
+          const strokeW = progress * (this.headSize * 1.25);
+
+          context.strokeStyle = `rgba(${this.color}, ${alpha})`;
+          context.lineWidth = strokeW;
+          context.lineCap = 'round';
+          context.beginPath();
+          context.moveTo(p1.x, p1.y);
+          context.lineTo(p2.x, p2.y);
+          context.stroke();
+        }
+
+        // B. Chấm tròn phát sáng nhẹ ở đầu
+        const glowRadius = this.headSize * 3.2;
+        const halo = context.createRadialGradient(this.x, this.y, 0, this.x, this.y, glowRadius);
+        halo.addColorStop(0, `rgba(${this.color}, ${0.6 * depthFactor})`);
+        halo.addColorStop(0.4, `rgba(${this.color}, ${0.12 * depthFactor})`);
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        context.fillStyle = halo;
+        context.beginPath();
+        context.arc(this.x, this.y, glowRadius, 0, Math.PI * 2);
+        context.fill();
+
+        // Chấm tròn lõi trắng mỏng
+        context.fillStyle = '#ffffff';
+        context.beginPath();
+        context.arc(this.x, this.y, this.headSize * 0.7 * depthFactor, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+
+    const meteors = Array.from({ length: INITIAL_COUNT }, () => new HarmonicMeteor());
+
+    // 3. VẼ KHỐI CẦU LỖ ĐEN TRUNG TÂM
+    function drawBlackHole(context) {
+      // Hào quang đối xứng hình cầu
+      const halo = context.createRadialGradient(
+        centerX, centerY, bhRadius * 0.88,
+        centerX, centerY, bhRadius * 1.55
+      );
+      halo.addColorStop(0, 'rgba(56, 189, 248, 0.4)');
+      halo.addColorStop(0.35, 'rgba(99, 102, 241, 0.18)');
+      halo.addColorStop(0.7, 'rgba(30, 64, 175, 0.06)');
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+      context.fillStyle = halo;
+      context.beginPath();
+      context.arc(centerX, centerY, bhRadius * 1.55, 0, Math.PI * 2);
+      context.fill();
+
+      // Vành đai photon mỏng
+      context.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      context.lineWidth = 1.4;
+      context.beginPath();
+      context.arc(centerX, centerY, bhRadius * 1.03, 0, Math.PI * 2);
+      context.stroke();
+
+      // Chân trời sự kiện (Khối cầu đen nuốt trọn ánh sáng)
+      context.fillStyle = '#010206';
+      context.beginPath();
+      context.arc(centerX, centerY, bhRadius, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    // 4. XỬ LÝ NÚT BẤM THÊM SAO BĂNG
+    function addMeteors() {
+      if (meteors.length >= MAX_METEORS) return;
+
+      const toAdd = Math.min(10, MAX_METEORS - meteors.length);
+      for (let i = 0; i < toAdd; i++) {
+        meteors.push(new HarmonicMeteor());
+      }
+
+      countDisplay.textContent = meteors.length;
+
+      if (meteors.length >= MAX_METEORS) {
+        addBtn.disabled = true;
+        addBtn.textContent = 'Đã đạt tối đa (500 sao băng)';
+      }
+    }
+
+    // 5. VÒNG LẶP RENDER
+    function loop() {
+      ctx.clearRect(0, 0, width, height);
+
+      // A. Vẽ sao tĩnh nền
+      for (const s of bgStars) {
+        s.alpha += s.speed;
+        const tw = Math.abs(Math.sin(s.alpha));
+        ctx.fillStyle = `rgba(255, 255, 255, ${tw * 0.4})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Cập nhật vị trí các sao băng
+      for (const m of meteors) {
+        m.update();
+      }
+
+      // B. Nửa bán cầu PHÍA SAU (z < 0)
+      ctx.globalCompositeOperation = 'lighter';
+      for (const m of meteors) {
+        if (m.z < 0) m.draw(ctx);
+      }
+
+      // C. Khối cầu LỖ ĐEN (che các sao ở nửa sau)
+      ctx.globalCompositeOperation = 'source-over';
+      drawBlackHole(ctx);
+
+      // D. Nửa bán cầu PHÍA TRƯỚC (z >= 0)
+      ctx.globalCompositeOperation = 'lighter';
+      for (const m of meteors) {
+        if (m.z >= 0) m.draw(ctx);
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

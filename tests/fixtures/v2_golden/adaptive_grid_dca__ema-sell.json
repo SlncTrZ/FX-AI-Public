@@ -1,0 +1,29 @@
+{
+  "inputs": {
+    "fixture": "parity snapshots + parameter-model config",
+    "note": "v3 output verified identical (or the documented min_required exception) at generation time"
+  },
+  "plugin": "adaptive_grid_dca",
+  "result": {
+    "candidate": null,
+    "evidence": {
+      "reason_codes": {
+        "$tuple": [
+          "INSUFFICIENT_CLOSED_BARS"
+        ]
+      },
+      "values": {
+        "min_required": 200
+      }
+    },
+    "invalidation": null,
+    "no_setup_reason_codes": {
+      "$tuple": [
+        "INSUFFICIENT_CLOSED_BARS"
+      ]
+    }
+  },
+  "result_sha256": "3b16ebf456c3e835ee9668acdb76e4e49b1297c548d0fe4d59e560584d4d00dc",
+  "scenario": "ema-sell",
+  "source": "forex_ai.strategy.v2.adaptive_grid_dca.evaluate @ HEAD e74dfeb"
+}

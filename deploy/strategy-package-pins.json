@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "packages": {
+    "BTCUSD/M5_Macro_Fundamental_Event": "9650cf1c594aa2876947360ae5593f27d97d83f89030b515d23b81b2e8c234c5",
+    "XAUUSD/H1_Trend_Pullback": "ad49693b835d82764d99b0beaf33cf245e20ced1bc4dac98aee05647d6b4765d",
+    "XAUUSD/M15_Super_Nova": "515eb50dee87df90952fc81ca925315e03bfad623be4aa00120b33d0eff516e0",
+    "XAUUSD/M30_Keylevel_Breakout": "f5b17952276a7fa144b9842b64189c055d7a14d89d285f7d85d7ddd18c583b03",
+    "XAUUSD/M5_Macro_Fundamental_Event": "c4e2d3f9a08b9d7998a67742611cbac032d196f466337e2effdeb47d0f027065"
+  }
+}
