@@ -1,5 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useState} from "react";
 import {TrendingUp, TrendingDown, RefreshCw, ShieldCheck, AlertCircle, ArrowUpRight, ArrowDownRight} from "lucide-react";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
+import {operatorRequestError} from "./http";
 
 export interface ClosedTrade {
   ticket: number;
@@ -75,7 +77,7 @@ export function EquityCurveAndTrades({
 }) {
   const [data, setData] = useState<EquityHistoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Error|string>("");
   const [hoverMinuteIdx, setHoverMinuteIdx] = useState<number | null>(null);
 
   const fetchData = useCallback(async () => {
@@ -87,11 +89,11 @@ export function EquityCurveAndTrades({
         credentials: "same-origin",
         signal: AbortSignal.timeout(6000),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw operatorRequestError(await res.json().catch(() => null), res.status);
       const json: EquityHistoryResponse = await res.json();
       setData(json);
-    } catch (e: any) {
-      setError(e?.message || "UNAVAILABLE");
+    } catch (error) {
+      setError(error instanceof Error ? error : "TRADE_HISTORY_UNAVAILABLE");
     } finally {
       setLoading(false);
     }
@@ -168,6 +170,9 @@ export function EquityCurveAndTrades({
 
   return (
     <div className="lc-equity-container">
+      {error&&<OwnerErrorNotice error={error} fallback="Không tải được lịch sử giao dịch."/>}
+      {!error&&data?.trade_history?.reason&&data.trade_history.state!=="AVAILABLE"&&
+        <OwnerErrorNotice error={data.trade_history.reason} fallback="Lịch sử giao dịch chưa đủ dữ liệu đã xác minh."/>}
       {/* 1. Header Metrics Strip */}
       <div className="lc-equity-strip">
         <div className="lc-equity-stat-card">
@@ -201,7 +206,7 @@ export function EquityCurveAndTrades({
           </strong>
           <span className={summary.netProfit >= 0 ? "text-emerald" : "text-rose"}>
             {summary.netProfit >= 0 ? <TrendingUp size={12} style={{display:"inline",marginRight:4}}/> : <TrendingDown size={12} style={{display:"inline",marginRight:4}}/>}
-            {!historyAvailable ? "TRADE HISTORY UNAVAILABLE" : !summary.completeNet ? "NET HISTORY INCOMPLETE" : `${summary.totalTrades} exit deals closed`}
+            {!historyAvailable ? "Chưa có lịch sử giao dịch đã xác minh" : !summary.completeNet ? "Lịch sử lãi lỗ ròng chưa đầy đủ" : `${summary.totalTrades} exit deals closed`}
           </span>
         </div>
 
@@ -230,7 +235,7 @@ export function EquityCurveAndTrades({
             <span>{loading ? "FETCHING…" : "REFRESH"}</span>
           </button>
           <small style={{fontSize:"9px",color:"#728a9c",marginTop:"4px"}}>
-            {minutePoints.length} mốc lệnh đóng · {historyAvailable ? `${trades.length} exit deals` : "TRADE HISTORY UNAVAILABLE"}
+            {minutePoints.length} mốc lệnh đóng · {historyAvailable ? `${trades.length} exit deals` : "Chưa có đủ lịch sử giao dịch"}
           </small>
         </div>
       </div>
@@ -362,7 +367,7 @@ export function EquityCurveAndTrades({
                 <tr>
                   <td colSpan={9} style={{textAlign:"center",padding:"24px",color:"#728a9c"}}>
                     <AlertCircle size={16} style={{display:"inline",marginRight:6,verticalAlign:"middle"}} />
-                    {historyAvailable ? "Chưa có lệnh nào được đóng trong phiên quan sát hiện tại." : "TRADE HISTORY UNAVAILABLE"}
+                    {historyAvailable ? "Chưa có lệnh nào được đóng trong phiên quan sát hiện tại." : "Chưa có lịch sử giao dịch đã xác minh."}
                   </td>
                 </tr>
               ) : (

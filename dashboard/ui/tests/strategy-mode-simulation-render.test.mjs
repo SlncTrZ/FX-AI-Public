@@ -61,7 +61,7 @@ test('strategy modes remain distinct from simulation statistics and broker permi
   await load();
   assert.match(await card.textContent(),/MODE · saved=trade · applied=pending · effective=shadow/);
   assert.match(await card.textContent(),/SIMULATION · VIRTUAL PnL \+12\.50 USD \(24h ∩ session\) · SESSION WR 62\.5% · 11 shadow entries/);
-  await page.getByRole('status').filter({hasText:'PENDING ACK'}).waitFor();
+   await page.getByRole('status').filter({hasText:'Đang chờ xác nhận áp dụng'}).waitFor();
   state={...state,applied:true,armed:true};
   await load();
   assert.match(await card.textContent(),/MODE · saved=trade · applied=trade · effective=trade/);

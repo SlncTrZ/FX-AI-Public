@@ -31,7 +31,7 @@ for (const missing of [false, true]) test(`closed exit-deal net truth (missing=$
     typeof node === 'object' ? text(node.children) : String(node);
   const rendered = text(tree);
   if (missing) {
-    assert.match(rendered, /NET HISTORY INCOMPLETE/);
+    assert.match(rendered, /Lịch sử lãi lỗ ròng chưa đầy đủ/);
     assert.ok(!rendered.includes("+5.0"));
     return;
   }

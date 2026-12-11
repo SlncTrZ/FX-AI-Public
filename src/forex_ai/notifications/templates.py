@@ -1,5 +1,5 @@
 """Telegram Notification Templates — Standardized HTML Templates for Forex-AI Alerts.
-Wing: ops | Topic: notifications | Updated: 2026-11-17 14:00
+Wing: ops | Topic: notifications | Updated: 2026-12-11 10:29
 """
 from __future__ import annotations
 
@@ -36,12 +36,12 @@ def format_order_entry(
         f"⚡ <b>LỆNH VÀO MỚI [ORDER ENTRY]</b>",
         "━━━━━━━━━━━━━━━━━━━━",
         f"🎯 <b>Chiến lược:</b> <code>{html.escape(str(strategy_name))}</code>",
-        f"💱 <b>Cặp tiền:</b> <code>{html.escape(str(symbol))}</code> | <b>Chiều:</b> {side_icon} <b>{side_normalized}</b>",
+        f"💱 <b>Cặp tiền:</b> <code>{html.escape(str(symbol))}</code> | <b>Chiều:</b> {side_icon} <b>{html.escape(side_normalized)}</b>",
         f"📊 <b>Khối lượng:</b> <code>{lots:.2f}</code> lots",
         f"📍 <b>Giá vào:</b> <code>{entry_price:.5f}</code>",
         f"🛑 <b>Stop Loss:</b> <code>{stop_loss:.5f}</code>",
         f"🎯 <b>Take Profit:</b> <code>{take_profit:.5f}</code>",
-        f"🛡️ <b>Rủi ro:</b> <code>${risk_usd:.2f}</code> (<code>{risk_pct:.2f}%</code> - Level {level})",
+        f"🛡️ <b>Rủi ro:</b> <code>${risk_usd:.2f}</code> (<code>{risk_pct:.2f}%</code> - Level {html.escape(str(level))})",
         f"🕒 <b>Thời gian:</b> <code>{html.escape(str(ts))}</code>",
     ]
     if extra_notes:
@@ -76,7 +76,7 @@ def format_order_close(
         f"🏁 <b>ĐÓNG LỆNH [ORDER CLOSED]</b>",
         "━━━━━━━━━━━━━━━━━━━━",
         f"🎯 <b>Chiến lược:</b> <code>{html.escape(str(strategy_name))}</code>",
-        f"💱 <b>Cặp tiền:</b> <code>{html.escape(str(symbol))}</code> | <b>Chiều:</b> <b>{side_normalized}</b>",
+        f"💱 <b>Cặp tiền:</b> <code>{html.escape(str(symbol))}</code> | <b>Chiều:</b> <b>{html.escape(side_normalized)}</b>",
     ]
     if entry_price is not None:
         lines.append(f"📍 <b>Giá vào:</b> <code>{entry_price:.5f}</code> ➔ <b>Đóng:</b> <code>{close_price:.5f}</code>")
@@ -85,8 +85,8 @@ def format_order_close(
 
     lines.extend([
         f"💵 <b>Net PnL:</b> {pnl_icon} <b>{pnl_str}</b> (<code>{r_str}</code>)",
-        f"🏷️ <b>Lý do đóng:</b> <code>{close_reason}</code>",
-        f"⏳ <b>Thời gian giữ:</b> <code>{holding_duration}</code>",
+        f"🏷️ <b>Lý do đóng:</b> <code>{html.escape(str(close_reason))}</code>",
+        f"⏳ <b>Thời gian giữ:</b> <code>{html.escape(str(holding_duration))}</code>",
     ])
 
     if current_equity > 0:
@@ -116,7 +116,7 @@ def format_level_milestone(
     lines = [
         f"{header_icon} <b>{action_text}</b>",
         "━━━━━━━━━━━━━━━━━━━━",
-        f"📶 <b>Cấp độ:</b> <code>Level {old_level}</code> ➔ <b><code>Level {new_level}</code></b>",
+        f"📶 <b>Cấp độ:</b> <code>Level {html.escape(str(old_level))}</code> ➔ <b><code>Level {html.escape(str(new_level))}</code></b>",
         f"🏦 <b>Vốn gốc V0:</b> <code>${v0_capital:,.2f}</code>",
         f"💼 <b>Equity hiện tại:</b> <code>${current_equity:,.2f}</code> (<b>{growth_pct:+.2f}%</b>)",
         f"🛡️ <b>Hạn mức rủi ro mới:</b> <code>{new_risk_pct:.2f}% / lệnh</code>",
@@ -140,7 +140,7 @@ def format_strategy_ranking(
     """Format periodic strategy performance ranking board."""
     ts = timestamp or _get_utc_timestamp()
     lines = [
-        f"🏆 <b>BẢNG XẾP HẠNG CHIẾN LƯỢC [{period.upper()}]</b>",
+        f"🏆 <b>BẢNG XẾP HẠNG CHIẾN LƯỢC [{html.escape(period.upper())}]</b>",
         "━━━━━━━━━━━━━━━━━━━━",
     ]
 
@@ -148,11 +148,11 @@ def format_strategy_ranking(
 
     for idx, item in enumerate(rankings, 1):
         medal = medals[idx - 1] if idx <= 3 else f"#{idx}"
-        name = item.get("strategy_name", "Unknown")
+        name = html.escape(str(item.get("strategy_name", "Unknown")))
         pnl = item.get("pnl_usd", 0.0)
         winrate = item.get("winrate_pct", 0.0)
         pf = item.get("profit_factor", 0.0)
-        trades = item.get("total_trades", 0)
+        trades = html.escape(str(item.get("total_trades", 0)))
         pnl_str = f"+${pnl:.2f}" if pnl >= 0 else f"-${abs(pnl):.2f}"
 
         lines.append(
@@ -190,17 +190,18 @@ def format_weekly_report(
     compliance_text = (
         "ĐÃ ĐÓNG TẤT CẢ (FLAT)"
         if open_orders_count == 0
-        else f"CÒN {open_orders_count} LỆNH MỞ (CẢNH BÁO)"
+        else f"CÒN {html.escape(str(open_orders_count))} LỆNH MỞ (CẢNH BÁO)"
     )
 
-    header = f"📅 <b>BÁO CÁO TỔNG KẾT TUẦN {week_label}</b>" if week_label else "📅 <b>BÁO CÁO TỔNG KẾT TUẦN [WEEKLY REPORT]</b>"
+    week = html.escape(str(week_label)) if week_label else "[WEEKLY REPORT]"
+    header = f"📅 <b>BÁO CÁO TỔNG KẾT TUẦN {week}</b>"
 
     lines = [
         header,
         "━━━━━━━━━━━━━━━━━━━━",
         f"💼 <b>Equity:</b> <code>${start_equity:,.2f}</code> ➔ <code>${end_equity:,.2f}</code>",
         f"📊 <b>PnL Tuần:</b> {pnl_icon} <b>{pnl_str}</b> (<code>{pct_str}</code>)",
-        f"🔢 <b>Tổng lệnh:</b> <code>{total_trades}</code> | <b>Winrate:</b> <code>{winrate_pct:.1f}%</code>",
+        f"🔢 <b>Tổng lệnh:</b> <code>{html.escape(str(total_trades))}</code> | <b>Winrate:</b> <code>{winrate_pct:.1f}%</code>",
         f"⚖️ <b>Profit Factor:</b> <code>{profit_factor:.2f}</code> | <b>Max DD:</b> <code>{max_drawdown_pct:.2f}%</code>",
         f"🔒 <b>Tuân thủ cuối tuần:</b> {compliance_icon} <b>{compliance_text}</b>",
         f"🕒 <b>Thời gian:</b> <code>{html.escape(str(ts))}</code>",

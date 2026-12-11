@@ -43,7 +43,7 @@ test("market presentation preserves the owner authorization protocol",()=>{
  for(const text of ["X-Forex-AI-Action","CONTROL_NOT_ACKNOWLEDGED","capabilityScope","disabled={ !ownerControls }".replaceAll(" ",""),"confirmation:confirm"])
   assert.ok(source.includes(text),text);
  assert.match(source,/SYSTEM DEGRADED/);
- assert.match(source,/status\?\.health.reasons.join/);
+  assert.match(source,/status\?\.health\.reasons\.map\(reason\s*=>\s*<OwnerErrorNotice\b[^>]*error=\{reason\}/);
 });
 test("matrix visual logic consumes broker tick history without fake random data",()=>{
  const source=fs.readFileSync(path.join(root,"src/live-matrix.ts"),"utf8");

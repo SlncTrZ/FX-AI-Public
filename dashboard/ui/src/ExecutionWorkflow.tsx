@@ -1,4 +1,7 @@
 import {Fragment,useEffect,useState} from "react";
+import {operatorRequestError} from "./http";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
+import {ownerErrorCode,ownerMessage} from "./owner-messages";
 import {TITLES} from "./StrategyControls";
 import type {MacroFlowProjection} from "./types";
 import {canonicalSymbol} from "./symbol-contract.mjs";
@@ -34,6 +37,7 @@ const typewriterGhost=(key:FlapKey,rawValue:string|number|null|undefined,frame:n
 };
 export function ExecutionWorkflow(){
  const [data,setData]=useState<Workflow|null>(null),[cursor,setCursor]=useState(0),[available,setAvailable]=useState(false);
+ const [loadError,setLoadError]=useState<unknown>(null);
  const [selectedCandidateId,setSelectedCandidateId]=useState<string|null>(null);
  const [replayKey,setReplayKey]=useState(0);
  const [flapState,setFlapState]=useState<{step:number;frame:number}>({step:-1,frame:0});
@@ -43,20 +47,22 @@ export function ExecutionWorkflow(){
    if(busy)return;busy=true;
    try{
     const response=await fetch("/api/execution-workflow",{cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(5000)});
-    if(!response.ok)throw Error();
-    const next:Workflow=await response.json();
-    const headerDate=response.headers.get("Date");
+     if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status,"TELEMETRY_UNAVAILABLE");
+     const next:Workflow=await response.json();
+     const headerDate=response.headers.get("Date");
      const serverNow=headerDate?Date.parse(headerDate):Number.NaN;
-     const age=(Number.isFinite(serverNow)?serverNow:Date.now())-Date.parse(next.as_of);
-    if(!validWorkflow(next)||next.source!=="execution_workflow_v1"||!Number.isFinite(age)||age< -5000||age>30000)throw Error();
+     const age=(Number.isFinite(serverNow)?serverNow:Date.now())-Date.parse(next?.as_of);
+     if(!validWorkflow(next)||next.source!=="execution_workflow_v1"||!Number.isFinite(age))throw Error("EXECUTION_WORKFLOW_RESPONSE_INVALID");
+     if(age< -5000||age>30000)throw Error("EXECUTION_WORKFLOW_TIME_UNVERIFIED");
     if(!disposed){
      setData(previous=>{
       if(!selectedCandidateId&&previous?.candidate?.candidate_id!==next.candidate?.candidate_id)setCursor(0);
       return next;
-     });
-     setAvailable(true);
-    }
-   }catch{if(!disposed)setAvailable(false)}finally{busy=false}
+      });
+      setAvailable(true);
+      setLoadError(null);
+     }
+    }catch(error){if(!disposed){setAvailable(false);setLoadError(ownerErrorCode(error)?error:"TELEMETRY_UNAVAILABLE");}}finally{busy=false}
   };
   void poll();const timer=setInterval(()=>void poll(),5000);
   return()=>{disposed=true;clearInterval(timer)};
@@ -69,7 +75,13 @@ export function ExecutionWorkflow(){
  const stages=labels.map((label,index)=>({id:displayGroups[index][0],label,status:groupStatus(projection,displayGroups[index])}));
  const stop=stages.findIndex((stage:Stage,index:number)=>index>0&&index!==3&&stage.status!=="passed");
  const last=stop<0?stages.length-1:stop;
- const waitingLabel=!available?'TELEMETRY UNKNOWN':data?.status==='ACCOUNT_UNAVAILABLE'?'ACCOUNT UNAVAILABLE':data?.status==='TELEMETRY_UNAVAILABLE'?'TELEMETRY UNKNOWN':'WAITING FOR CANDIDATE';
+ let summaryError: {cause:unknown; message:string}|undefined;
+ if (!candidate) {
+  if (loadError) summaryError={cause:loadError,message:"Không đọc được dữ liệu thực thi."};
+  else if (selectedCandidateId&&available) summaryError={cause:"CANDIDATE_UNAVAILABLE",message:"Không tìm thấy tín hiệu đã chọn."};
+  else if (data?.status==='ACCOUNT_UNAVAILABLE') summaryError={cause:data.status,message:"Không xác minh được tài khoản giao dịch."};
+  else if (data?.status==='TELEMETRY_UNAVAILABLE') summaryError={cause:data.status,message:"Không đọc được dữ liệu thực thi."};
+ }
  useEffect(()=>{
   if(!candidate){setCursor(0);return}
   setCursor(0);
@@ -119,7 +131,8 @@ export function ExecutionWorkflow(){
  const fiber=(index:number)=>{const a=positions[index],b=positions[index+1];return a.y===b.y?`M${a.x+(b.x>a.x?65:-65)} ${a.y} L${b.x+(b.x>a.x?-65:65)} ${b.y}`:`M${a.x} ${a.y+19} C${a.x} ${a.y+27} ${b.x} ${b.y-27} ${b.x} ${b.y-19}`};
  return <div className="lc-workflow-stack"><section className="lc-panel lc-workflow" aria-label="Execution workflow" data-send-observed={String(Boolean(projection?.send_observed))} data-broker-filled={String(Boolean(projection?.broker_fill_confirmed))}>
   <div className="lc-panel-title"><span>07 / EXECUTION WORKFLOW</span></div>
-  <small className="lc-workflow-summary">{candidate?`${displaySymbol} - ${strategyTitle(candidate.strategy_id)}`:selectedCandidateId&&available?"CANDIDATE UNAVAILABLE":waitingLabel}</small>
+   {summaryError ? <OwnerErrorNotice error={summaryError.cause} fallback={summaryError.message}/> :
+    <small className="lc-workflow-summary">{candidate?`${displaySymbol} - ${strategyTitle(candidate.strategy_id)}`:available?"WAITING FOR CANDIDATE":"Đang tải dữ liệu thực thi"}</small>}
   <div className="lc-workflow-split"><svg className="lc-workflow-chart" viewBox="0 0 160 270" role="img" aria-label="Candidate execution states">
    <defs><linearGradient id="workflow-glass" x2="0.3" y2="1"><stop stopColor="#c9b8ef" stopOpacity=".24"/><stop offset=".45" stopColor="#372347" stopOpacity=".65"/><stop offset="1" stopColor="#100d20" stopOpacity=".88"/></linearGradient><marker id="workflow-direction" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#ccb0ed"/></marker></defs>
    {positions.slice(0,-1).map((_,index)=>{
@@ -151,10 +164,10 @@ export function ExecutionWorkflow(){
     return <Fragment key={key}>{`  "${key}": `}<span className={"lc-flap-val"+(isFlipping?" is-flipping":isSettled?" is-settled":"")} data-flap={ghost}>{rawJson}</span>{hasComma?",\n":"\n"}</Fragment>;
    })}{"}"}</pre></div></div>
 
- </section><ConfidenceHistory points={available?data?.confidence_history:undefined} available={available} worker={data?.observation_worker?.worker??'UNKNOWN'} selected={selectedCandidateId} onSelect={(cid)=>{setSelectedCandidateId(cid);setReplayKey(k=>k+1);}}/></div>;
+  </section><ConfidenceHistory points={available?data?.confidence_history:undefined} available={available} loadError={loadError} worker={data?.observation_worker?.worker??'UNKNOWN'} selected={selectedCandidateId} onSelect={(cid)=>{setSelectedCandidateId(cid);setReplayKey(k=>k+1);}}/></div>;
 }
 
-function ConfidenceHistory({points,available,worker,selected,onSelect}:{points:ConfidencePoint[]|undefined;available:boolean;worker:string;selected?:string|null;onSelect?:(id:string)=>void}){
+function ConfidenceHistory({points,available,loadError,worker,selected,onSelect}:{points:ConfidencePoint[]|undefined;available:boolean;loadError:unknown;worker:string;selected?:string|null;onSelect?:(id:string)=>void}){
  const unit=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1;
  const history=Array.isArray(points)?points.filter(p=>p&&typeof p.candidate_id==='string'&&typeof p.generated_at_utc==='string'&&Number.isFinite(Date.parse(p.generated_at_utc))&&typeof p.strategy_id==='string'&&typeof p.symbol==='string'):[];
  const [localSelected,setLocalSelected]=useState<string|null>(null);
@@ -211,10 +224,12 @@ function ConfidenceHistory({points,available,worker,selected,onSelect}:{points:C
   return()=>cancelAnimationFrame(raf);
  },[score,point?.candidate_id]);
  const assessmentStatus=point?.assessment_status??(unit(point?.confidence)?'COMPLETED':'NOT_ASSESSED');
- const evidenceLabel=!available?'TELEMETRY UNAVAILABLE':
+ const assessmentFailure=ownerErrorCode(point?.reason)??'AI_ASSESSMENT_UNAVAILABLE';
+ const telemetryLabel=loadError?ownerMessage(loadError,"Không đọc được dữ liệu thực thi."):"Đang tải dữ liệu thực thi";
+ const evidenceLabel=!available?telemetryLabel:
    (macroP2Score!==null&&rawScore===null)?'MACRO PASS 2 · NOT CANDIDATE ADVISORY':
    score!==null?'CANDIDATE ADVISORY · COMPLETED':
-   assessmentStatus==='UNAVAILABLE'?'AI ASSESSMENT UNAVAILABLE':
+    assessmentStatus==='UNAVAILABLE'?ownerMessage(assessmentFailure,"Không đánh giá được bằng AI."):
    assessmentStatus==='PENDING'&&worker==='NO_HEARTBEAT'?'AI PENDING · WORKER NO HEARTBEAT':
    assessmentStatus==='PENDING'?'AI ASSESSMENT PENDING':
    'NOT ASSESSED · NO AI CONFIDENCE';
@@ -239,10 +254,10 @@ function ConfidenceHistory({points,available,worker,selected,onSelect}:{points:C
    {reference!==null&&<path className="lc-dial-reference" d={`M${polar(reference,76).x} ${polar(reference,76).y} L${polar(reference,99).x} ${polar(reference,99).y}`}><title>Advisory reference {reference.toFixed(2)}</title></path>}
    {needle&&<g className="lc-dial-needle" data-value={score}><path d={`M155 112 L${needle.x} ${needle.y} L165 112 Z`} fill="#f5eaff"/><circle cx="160" cy="110" r="6" fill="#d7b9f3" stroke="#ffffff"/></g>}
    <text className="lc-dial-value" x="160" y="139" textAnchor="middle" fill={dialColor(displayScore)}>{displayScore===null?'N/A':displayScore.toFixed(2)}</text>
-  </svg><div className="lc-candidate-recent" aria-label="Recent candidates">{[...rows].reverse().map(p=>{const signal=pointSignal(p);return <button type="button" key={p.candidate_id} aria-pressed={point?.candidate_id===p.candidate_id} onClick={()=>{if(onSelect)onSelect(p.candidate_id);else setLocalSelected(p.candidate_id);}}><small className="lc-candidate-signal">{signal.side&&<span className={"lc-candidate-side "+(signal.side==="B"?"is-buy":"is-sell")}>{signal.side}</span>}{signal.side&&" · "}{signal.symbol}</small><time dateTime={p.generated_at_utc}>{pointTime(p.generated_at_utc)}</time></button>})}{!rows.length&&<small>{available?'NO HISTORY':'TELEMETRY UNKNOWN'}</small>}</div></div>
+   </svg><div className="lc-candidate-recent" aria-label="Recent candidates">{[...rows].reverse().map(p=>{const signal=pointSignal(p);return <button type="button" key={p.candidate_id} aria-pressed={point?.candidate_id===p.candidate_id} onClick={()=>{if(onSelect)onSelect(p.candidate_id);else setLocalSelected(p.candidate_id);}}><small className="lc-candidate-signal">{signal.side&&<span className={"lc-candidate-side "+(signal.side==="B"?"is-buy":"is-sell")}>{signal.side}</span>}{signal.side&&" · "}{signal.symbol}</small><time dateTime={p.generated_at_utc}>{pointTime(p.generated_at_utc)}</time></button>})}{!rows.length&&<small>{available?'NO HISTORY':telemetryLabel}</small>}</div></div>
   <div className="lc-confidence-footer" style={{display:'flex',flexDirection:'column',alignItems:'flex-start',gap:'2px'}}>
-    <span className="lc-confidence-strategy" title={point?strategyTitle(point.strategy_id):undefined}>{point?strategyTitle(point.strategy_id):(available?'—':'TELEMETRY UNKNOWN')}</span>
-    <small role="status" data-ai-assessment-status={assessmentStatus} style={{fontSize:'9px',opacity:.78,overflowWrap:'anywhere'}}>{evidenceLabel}</small>
+     <span className="lc-confidence-strategy" title={point?strategyTitle(point.strategy_id):undefined}>{point?strategyTitle(point.strategy_id):(available?'—':telemetryLabel)}</span>
+     <small role="status" data-ai-assessment-status={assessmentStatus} title={!available?ownerErrorCode(loadError):assessmentStatus==='UNAVAILABLE'?assessmentFailure:undefined} style={{fontSize:'9px',opacity:.78,overflowWrap:'anywhere'}}>{evidenceLabel}</small>
    </div>
  </section>;
 }

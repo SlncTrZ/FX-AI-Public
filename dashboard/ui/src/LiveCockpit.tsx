@@ -16,6 +16,8 @@ import {SystemLogs} from "./SystemLogs";
 import {EconomicCalendar} from "./EconomicCalendar";
 import {beginResetOperation,completeResetOperation} from "./reset-operation";
 import {assertCurrentRelease, releaseHeaders, useReleaseCheck} from "./release";
+import {ownerErrorCode,ownerMessage} from "./owner-messages";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
 import {SupernovaHistory} from "./SupernovaHistory";
 import {SignalMatrix} from "./SignalMatrix";
 import {useUIConfig} from "./ui-config";
@@ -35,6 +37,9 @@ const weekendWatchSymbols=["BTCUSD"];
 const weekendGoldSymbols=["XAUUSD","BTCUSD"];
 type ObservationFeed<T>={state:"loading"|"error"}|{state:"ready";rows:T[]};
 type Alignment={symbol:string;score:number|null;side:string|null};
+type ReasonDetail={code:string;message:string};
+const describeStatusReason=(code:string|undefined,details:ReasonDetail[]|undefined,fallback:string)=>
+ ownerMessage({code,humanMessage:details?.find(detail=>detail.code===code)?.message},fallback);
 import {canonicalSymbol} from "./symbol-contract.mjs";
 const watchSlotForSymbol=(sym:string):string=>{
  const canon=canonicalSymbol(sym);
@@ -63,7 +68,7 @@ const observationAge=(clock:number,v:string|null|undefined)=>{
  return sec<0?"CLOCK SKEW":sec<60?sec+"s AGO":sec<3600?Math.floor(sec/60)+"m AGO":Math.floor(sec/3600)+"h AGO";
 };
 const loopbackOwner=()=>window.location.protocol==="http:"&&["127.0.0.1","localhost","[::1]"].includes(window.location.hostname);
-import {fetchData} from "./http";
+import {fetchData,isHttpError,operatorRequestError} from "./http";
 
 function PriceChart({history,symbol}:{history:Quote[];symbol:string}){
  const points=useMemo(()=>{
@@ -197,28 +202,29 @@ function TickStreamChart({watch,liveBySymbol}:{watch:Record<string,Watch>;liveBy
  </div>;
 }
 function ControlDialog({action,onClose,onComplete}:{action:Control|null;onClose:()=>void;onComplete:()=>void}){
- const [expect,setExpect]=useState(""),[confirm,setConfirm]=useState(""),[error,setError]=useState(""),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
+  const [expect,setExpect]=useState(""),[confirm,setConfirm]=useState(""),[error,setError]=useState<Error|string|{code:string;humanMessage?:string}>(""),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
  const [revision,setRevision]=useState<string|null>(null);
  useEffect(()=>{let disposed=false;setConfirm("");setError("");setReady(false);setRevision(null);
   if(!action)return;
-  if(action==="arm"){void assertCurrentRelease().then(()=>Promise.all([fetchData<{account_type:string;ready:boolean;reasons:string[]}>("/api/preflight"),fetchData<{revision:string;applied:boolean;compatible:boolean}>("/api/strategies")])).then(([v,s])=>{
+   if(action==="arm"){void assertCurrentRelease().then(()=>Promise.all([fetchData<{account_type:string;ready:boolean;reasons:string[];reason_details?:ReasonDetail[]}>("/api/preflight"),fetchData<{revision:string;applied:boolean;compatible:boolean}>("/api/strategies")])).then(([v,s])=>{
    if(disposed)return;
    if(typeof s.revision!=="string"||!s.revision||!s.applied||!s.compatible)throw Error("STRATEGY_CONFIG_PENDING_WORKER_ACK");
-   setRevision(s.revision);setExpect("ARM");setReady(v.ready);if(!v.ready)setError(v.reasons.join(", ")||"PRECHECK BLOCKED");
-  }).catch(e=>{if(!disposed)setError(e instanceof Error?e.message:"BROKER PREFLIGHT UNAVAILABLE")});}
+   setRevision(s.revision);setExpect("ARM");setReady(v.ready);
+   if(!v.ready){const code=v.reasons[0]||"PRECHECK_BLOCKED";setError({code,humanMessage:v.reason_details?.find(detail=>detail.code===code)?.message});}
+  }).catch(e=>{if(!disposed)setError(e instanceof Error?e:"BROKER_PREFLIGHT_UNAVAILABLE")});}
   else{setExpect(action==="kill"?"EMERGENCY STOP":action==="unkill"?"CLEAR KILL":"DISARM");setReady(true)}
   return()=>{disposed=true};
  },[action]);
  if(!action)return null;
  const submit=async()=>{if(!ready||busy||confirm!==expect)return;setBusy(true);
   try{const response=await fetch("/api/control/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},body:JSON.stringify({confirmation:confirm,...(action==="arm"?{revision:revision}:{})})});
-   const res=await response.json();if(!response.ok||res?.ok!==true||!res?.result)throw Error(res?.error||"CONTROL_NOT_ACKNOWLEDGED");onComplete();onClose();
-  }catch(e){setError(String(e))}finally{setBusy(false)}};
+   const res=await response.json();if(!response.ok||res?.ok!==true||!res?.result)throw operatorRequestError(res,response.status,"CONTROL_NOT_ACKNOWLEDGED");onComplete();onClose();
+  }catch(e){setError(e instanceof Error?e:"CONTROL_NOT_ACKNOWLEDGED")}finally{setBusy(false)}};
  return <div className="lc-overlay" role="presentation"><section className="lc-dialog" role="dialog" aria-modal="true" aria-label="Trading authorization">
   <div className="lc-panel-title">OWNER AUTHORIZATION <button onClick={onClose} aria-label="Close"><X size={16}/></button></div>
   <h2>{action.toUpperCase()}</h2><p>{action==="unkill"?<>Type <strong>CLEAR KILL</strong> to clear KILL (KILL=0) while staying DISARMED. Journal, baseline, maintenance and execution switch remain untouched; no orders are sent.</>:<>Type <strong>{expect||"CHECKING BROKER…"}</strong> to confirm. This action changes the persisted trading control only. No orders are sent by the browser.</>}</p>
   <input value={confirm} onChange={e=>setConfirm(e.target.value)} spellCheck={false} placeholder="EXACT CONFIRMATION" />
-  {error&&<p className="lc-danger">{error}</p>}
+  {error&&<OwnerErrorNotice error={error} fallback="Không thể hoàn tất thao tác điều khiển."/>}
   <button disabled={!ready||confirm!==expect||busy} onClick={()=>void submit()}>{busy?"VERIFYING…":"CONFIRM"}</button>
  </section></div>;
 }
@@ -227,7 +233,7 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
  const [tab, setTab] = useState<"strategies"|"equity"|"reset"|"calendar"|"setup">(initialTab);
  const [confirmText, setConfirmText] = useState("");
  const [busy, setBusy] = useState(false);
- const [error, setError] = useState("");
+ const [error, setError] = useState<Error|string>("");
  const [success, setSuccess] = useState("");
  const dialogRef=useRef<HTMLElement>(null);
  const closeRef=useRef(onClose);closeRef.current=onClose;
@@ -266,14 +272,14 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
     body: JSON.stringify({confirmation: confirmText, request_id: resetRequestId, expected_account: account})
    });
    const res = await response.json();
-   if (!response.ok || res?.ok !== true || !res?.result?.session_id) throw Error(res?.error || "RESET_FAILED");
+   if (!response.ok || res?.ok !== true || !res?.result?.session_id) throw operatorRequestError(res,response.status,"RESET_FAILED");
    completeResetOperation(localStorage,account,resetRequestId,res.result.account_identity);
    setSuccess("Session reset successful. New Base V0: " + (res.result?.base_v0 ?? "—"));
    window.dispatchEvent(new Event("session-reset"));
    try { localStorage.setItem("forex-ai-session-reset", res.result.session_id); } catch { /* Polling still refreshes tabs when storage is disabled. */ }
    onResetComplete();
   } catch (e) {
-   setError(String(e));
+   setError(e instanceof Error?e:"RESET_FAILED");
   } finally {
    setBusy(false);
   }
@@ -325,7 +331,7 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
      <input value={confirmText} onChange={e=>setConfirmText(e.target.value)} spellCheck={false} placeholder="RESET SESSION" style={{flex:1,padding:"9px 12px",background:"#091017",border:"1px solid rgba(0,242,254,0.3)",color:"#fff",borderRadius:"4px",fontFamily:"monospace"}}/>
      <button disabled={confirmText !== "RESET SESSION" || busy} className="danger" onClick={()=>void submitReset()} style={{padding:"9px 16px",fontSize:"11px",fontWeight:700,borderRadius:"4px",cursor:"pointer"}}>{busy ? "PROCESSING…" : "CONFIRM RESET BASE"}</button>
     </div>
-    {error && <p className="lc-danger" style={{marginTop:"10px"}}>{error}</p>}
+    {error&&<OwnerErrorNotice error={error} fallback="Không thể đặt lại phiên giao dịch."/>}
     {success && <p style={{color:"#10e5b8",fontWeight:600,fontSize:"12px",marginTop:"10px"}}>{success}</p>}
    </div>
    ) : <EconomicCalendar/>}
@@ -338,13 +344,13 @@ function SystemDiagnostics({status,readiness}:{status:LiveStatus|null;readiness:
   let active=true;
   void Promise.all([fetchData<any>("/api/graph?limit=55"),fetchData<any>("/api/orders")])
    .then(([graph,orders])=>{if(active)setDetailData({graph,orders});})
-   .catch(()=>{if(active)setDetailData({error:"DETAIL TELEMETRY UNAVAILABLE"});});
+    .catch(error=>{if(active)setDetailData({error});});
   return()=>{active=false;};
  },[]);
  return <div style={{padding:"16px",background:"#070c12"}}>
      <EconomicCalendar summaryOnly/>
-     <p className="lc-danger">{status?.health.reasons.join(" · ")}</p>
-     {detailData?.error&&<p role="status">{detailData.error}</p>}
+      {status?.health.reasons.map(reason=><OwnerErrorNotice key={reason} error={reason} fallback="Cần kiểm tra trạng thái hệ thống."/>)}
+      {detailData?.error&&<OwnerErrorNotice error={detailData.error} fallback="Không tải được thông tin chẩn đoán."/>}
      <div className="lc-detail-grid">
      <div style={{background:"#0a111a",padding:"12px",borderRadius:"6px",border:"1px solid rgba(0,242,254,0.15)"}}>
       <h3 style={{fontSize:"11px",color:"#00f2fe",margin:"0 0 6px"}}>GRAPH PROVENANCE</h3>
@@ -353,7 +359,10 @@ function SystemDiagnostics({status,readiness}:{status:LiveStatus|null;readiness:
      </div>
      <div style={{background:"#0a111a",padding:"12px",borderRadius:"6px",border:"1px solid rgba(0,242,254,0.15)"}}>
       <h3 style={{fontSize:"11px",color:"#00f2fe",margin:"0 0 6px"}}>EXECUTION READINESS</h3>
-      <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px",maxHeight:"140px"}}>{JSON.stringify(readiness,null,2)}</pre>
+       <p>{readiness?.permission_ready?"Đã đủ quyền giao dịch":describeStatusReason(readiness?.reasons?.[0],readiness?.reason_details,"Chưa xác minh được quyền giao dịch.")}</p>
+       <details><summary>Chi tiết kỹ thuật</summary>
+        <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px",maxHeight:"140px"}}>{JSON.stringify(readiness,null,2)}</pre>
+       </details>
       <h3 style={{fontSize:"11px",color:"#00f2fe",margin:"10px 0 6px"}}>RECENT ORDER INTENTS</h3>
       <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px",maxHeight:"140px"}}>{JSON.stringify((detailData?.orders?.orders||[]).slice(0,10).map((o:any)=>({symbol:o.symbol,state:o.state,side:o.side,updated:o.updated_at_utc})),null,2)}</pre>
      </div>
@@ -371,10 +380,11 @@ type AutoUpdateState={
  updating_now?:boolean;
  can_enable:boolean;
  blockers:string[];
+ reason_details?:ReasonDetail[];
  schedule:string;
  next_elapse?:string|null;
  last_result?:string|null;
- last_receipt?:{status?:string;tag?:string;release_id?:string;reason?:string}|null;
+ last_receipt?:{status?:string;tag?:string;release_id?:string;reason?:string;reason_details?:ReasonDetail[]}|null;
  token_configured:boolean;
  unit_provisioned:boolean;
 };
@@ -390,7 +400,7 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
  const [autoUpdateBusy,setAutoUpdateBusy]=useState(false);
  const [updateNowBusy,setUpdateNowBusy]=useState(false);
  const [autoUpdateNotice,setAutoUpdateNotice]=useState("");
- const [autoUpdateError,setAutoUpdateError]=useState("");
+  const [autoUpdateError,setAutoUpdateError]=useState<Error|string|{code:string;humanMessage?:string}>("");
  const logsOpen=view==="logs";
  useEffect(()=>{
   dialogRef.current?.focus();
@@ -405,13 +415,22 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
    if(!cancelled){
     setAutoUpdate(v);
     if(!v.updating_now&&v.last_receipt?.status==="UPDATED"&&v.last_receipt.release_id){
-     setAutoUpdateNotice(`Updated to ${v.last_receipt.release_id.split(":")[0]}`);
-    }else if(!v.updating_now&&v.last_receipt?.status==="BLOCKED"&&v.last_receipt.reason){
-     setAutoUpdateError(v.last_receipt.reason);
+     setAutoUpdateError("");
+     setAutoUpdateNotice(`Đã cập nhật lên ${v.last_receipt.release_id.split(":")[0]}.`);
+    }else if(!v.updating_now&&v.last_receipt?.status==="NO_NEW_RELEASE"&&v.last_receipt.tag){
+     setAutoUpdateError("");
+     setAutoUpdateNotice(`Đang dùng bản mới nhất (${v.last_receipt.tag}).`);
+    }else if(!v.updating_now&&(v.last_receipt?.status==="BLOCKED"||v.last_receipt?.status==="FAILED")){
+     setAutoUpdateNotice("");
+     const code=v.last_receipt.reason||"SCHEDULED_UPDATE_FAILED";
+     setAutoUpdateError({code,humanMessage:v.last_receipt.reason_details?.find(detail=>detail.code===code)?.message});
     }
    }
-  }).catch(()=>{
-   if(!cancelled&&!autoUpdate?.updating_now)setAutoUpdate(null);
+  }).catch(error=>{
+   if(!cancelled&&!autoUpdate?.updating_now){
+    setAutoUpdate(null);
+    setAutoUpdateError(error instanceof Error?error:"AUTO_UPDATE_STATUS_UNAVAILABLE");
+   }
   });
   void load();
   if(!autoUpdate?.updating_now)return()=>{cancelled=true;};
@@ -432,10 +451,10 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
     body:JSON.stringify({enabled:desired}),
    });
    const res=await response.json().catch(()=>({}));
-   if(!response.ok||res?.ok!==true||!res?.result)throw Error(res?.error||"AUTO_UPDATE_CONTROL_FAILED");
+   if(!response.ok||res?.ok!==true||!res?.result)throw operatorRequestError(res,response.status,"AUTO_UPDATE_CONTROL_FAILED");
    setAutoUpdate(res.result as AutoUpdateState);
   }catch(e){
-   setAutoUpdateError(e instanceof Error?e.message:String(e));
+   setAutoUpdateError(e instanceof Error?e:"AUTO_UPDATE_CONTROL_FAILED");
   }finally{
    setAutoUpdateBusy(false);
   }
@@ -453,33 +472,36 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
     body:JSON.stringify({action:"run_now"}),
    });
    const res=await response.json().catch(()=>({}));
-   if(!response.ok||res?.ok!==true||!res?.result)throw Error(res?.error||"UPDATE_NOW_FAILED");
+   if(!response.ok||res?.ok!==true||!res?.result)throw operatorRequestError(res,response.status,"UPDATE_NOW_FAILED");
    const next=res.result as AutoUpdateState & {status?:string;latest_tag?:string;target_tag?:string};
    setAutoUpdate(next);
    if(next.status==="UP_TO_DATE"){
-    setAutoUpdateNotice(`Up to date (${next.latest_tag||next.active_tag||"current"})`);
+    const tag=next.latest_tag||next.active_tag;
+    setAutoUpdateNotice(tag?`Đang dùng bản mới nhất (${tag}).`:"Đang dùng bản mới nhất.");
    }else if(next.status==="UPDATE_STARTED"){
-    setAutoUpdateNotice(`Updating to ${next.target_tag||next.latest_tag||"latest"}…`);
+    const tag=next.target_tag||next.latest_tag;
+    setAutoUpdateNotice(tag?`Đang cập nhật lên ${tag}…`:"Đang cập nhật…");
    }
   }catch(e){
-   setAutoUpdateError(e instanceof Error?e.message:String(e));
+   setAutoUpdateError(e instanceof Error?e:"UPDATE_NOW_FAILED");
   }finally{
    setUpdateNowBusy(false);
   }
  };
  const updatingNow=Boolean(autoUpdate?.updating_now);
+ const updateBlocker=autoUpdate?.blockers?.[0];
  const autoUpdateSummary=!ownerControls
   ?"Owner access required"
   :autoUpdateNotice
    ?autoUpdateNotice
    :!autoUpdate
-    ?"Sun 03:00 Asia/Ho_Chi_Minh"
+     ?"Chưa đọc được trạng thái cập nhật."
     :updatingNow
-     ?"Installing verified release…"
+      ?"Đang cài bản cập nhật đã xác minh…"
      :autoUpdate.enabled
       ?`Enabled · ${autoUpdate.schedule}${autoUpdate.next_elapse?` · Next: ${autoUpdate.next_elapse}`:""}`
       :!autoUpdate.can_enable
-       ?`Blocked · ${(autoUpdate.blockers?.[0]||"UNAVAILABLE").replaceAll("_"," ")}`
+       ?describeStatusReason(updateBlocker,autoUpdate.reason_details,"Chưa thể bật cập nhật tự động.")
        :`Disabled · ${autoUpdate.schedule}`;
  return <div className="lc-overlay" role="presentation" onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
    <section ref={dialogRef} tabIndex={-1} className={"lc-dialog lc-owner-controls-dialog"+(view==="controls"?"":` is-${view}`)} role="dialog" aria-modal="true" aria-label="09 / OWNER CONTROLS">
@@ -499,11 +521,11 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
      <button aria-pressed={view==="diagnostics"} onClick={()=>setView(view==="diagnostics"?"controls":"diagnostics")}><Activity size={14}/> SYSTEM DIAGNOSTICS</button>
     </div>
     {logsOpen ? <SystemLogs/> : view==="diagnostics" ? <SystemDiagnostics status={status} readiness={readiness}/> : <>
-     <div className={"lc-readiness "+(readiness?.permission_ready?"is-ready":"is-blocked")} role="status" title={(readiness?.reasons||[]).join(" · ")}>
+      <div className={"lc-readiness "+(readiness?.permission_ready?"is-ready":"is-blocked")} role="status" title={ownerErrorCode(readiness?.reasons?.[0])}>
       <b>EXECUTION</b>
-      <span>{readiness?.permission_ready ? "Permissions ready" : (readiness?.reasons?.[0]==="TRADE_ALLOWED_NOT_ALLOWED"?"MT5 trading permission is off":readiness?.reasons?.[0]?.replaceAll("_"," ")|| (readiness ? "Execution blocked" : "Readiness unknown"))}</span>
+       <span>{readiness?.permission_ready?"Đã đủ quyền giao dịch":describeStatusReason(readiness?.reasons?.[0],readiness?.reason_details,readiness?"Chưa đủ điều kiện gửi lệnh.":"Chưa xác minh được quyền giao dịch.")}</span>
      </div>
-     <div className={"lc-readiness lc-auto-update-bar "+(autoUpdate?.enabled?"is-ready":autoUpdate&&!autoUpdate.can_enable?"is-blocked":"")} role="status" title={(autoUpdate?.blockers||[]).join(" · ")||autoUpdateSummary}>
+      <div className={"lc-readiness lc-auto-update-bar "+(autoUpdate?.enabled?"is-ready":autoUpdate&&!autoUpdate.can_enable?"is-blocked":"")} role="status" title={ownerErrorCode(updateBlocker)||autoUpdateSummary}>
       <b>AUTO UPDATE</b>
       <span>{autoUpdateSummary}</span>
       <div className="lc-auto-update-actions">
@@ -528,7 +550,7 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
        </button>
       </div>
      </div>
-     {autoUpdateError&&<p className="lc-auto-update-error" role="alert">{autoUpdateError.replaceAll("_"," ")}</p>}
+     {autoUpdateError&&<OwnerErrorNotice className="lc-auto-update-error" error={autoUpdateError} fallback="Không thể hoàn tất yêu cầu cập nhật."/>}
     </>}
    </div>
   </section>
@@ -558,7 +580,7 @@ export function LiveCockpit(){
    let cancelled=false;
    void fetchData<unknown>("/api/lan-capabilities").then(v=>{
     if(!cancelled){const scope=capabilityScope(v,window.location.origin);setControlScope(scope);setOwnerTunnel(scope==="OWNER");setPortalVersion(scope==="OWNER"?capabilityVersion(v):null);}
-   }).catch(e=>{if(!cancelled)setControlScope(loopbackOwner()&&e instanceof Error&&e.message==="HTTP 404"?"OWNER":"UNVERIFIED");});
+    }).catch(e=>{if(!cancelled)setControlScope(loopbackOwner()&&isHttpError(e,404)?"OWNER":"UNVERIFIED");});
    return()=>{cancelled=true};
   },[]);
   const {config}=useUIConfig();
@@ -639,7 +661,7 @@ setOrbital(nodes);
    fetchData<any>("/api/execution-readiness"),
   ]);
   setReadiness(ready.status==="fulfilled"?ready.value:null);
-  if(s.status==="fulfilled"){setStatus(s.value);setError("")}else{setStatus(null);setError("STATUS UNAVAILABLE")}
+   if(s.status==="fulfilled"){setStatus(s.value);setError("")}else{setStatus(null);setError("Không tải được trạng thái hệ thống.")}
   setRegimes(r.status==="fulfilled"&&r.value?.source==="forex_ai_regime_audit"&&Array.isArray(r.value.regimes)?{state:"ready",rows:r.value.regimes}:{state:"error"});
   setConfluence(c.status==="fulfilled"&&c.value?.source==="forex_ai_condition_confluence"&&Array.isArray(c.value.observations)?{state:"ready",rows:c.value.observations}:{state:"error"});
  },[]);
@@ -851,8 +873,8 @@ setOrbital(nodes);
      <SupernovaHistory limit={config.layout.historyLimit} pollMs={config.layout.strategyPollMs} config={config}/>
     </div>
    </main>
-   <footer className="lc-footer"><span className="lc-private-telemetry"><ObservationHealth/></span><span>{portalVersion||status?.release.version||"—"} · {controlScope==="VIEWER"?"AUTHENTICATED LAN VIEWER":controlScope==="OWNER"?(ownerTunnel?"AUTHENTICATED OWNER":"PRIVATE SSH"):"CONTROL SCOPE UNVERIFIED"}</span><span>{error||""} {(lanViewer||ownerTunnel)&&<button className="lc-lan-logout" onClick={async()=>{try{const r=await fetch("/lan/logout",{method:"POST",credentials:"same-origin"});if(!r.ok)throw Error("LOGOUT REJECTED");window.location.assign("/lan/login");}catch{setError("LOGOUT FAILED")}}}>LOG OUT</button>}</span></footer>
-   {releaseError&&<div role="status" className="lc-danger">{releaseError} <button type="button" onClick={()=>window.location.reload()}>RELOAD</button></div>}
+   <footer className="lc-footer"><span className="lc-private-telemetry"><ObservationHealth/></span><span>{portalVersion||status?.release.version||"—"} · {controlScope==="VIEWER"?"AUTHENTICATED LAN VIEWER":controlScope==="OWNER"?(ownerTunnel?"AUTHENTICATED OWNER":"PRIVATE SSH"):"CONTROL SCOPE UNVERIFIED"}</span><span>{error||""} {(lanViewer||ownerTunnel)&&<button className="lc-lan-logout" onClick={async()=>{try{const r=await fetch("/lan/logout",{method:"POST",credentials:"same-origin"});if(!r.ok)throw Error("LOGOUT REJECTED");window.location.assign("/lan/login");}catch{setError("Chưa xác nhận được việc đăng xuất.")}}}>LOG OUT</button>}</span></footer>
+   {releaseError&&<div role="status" className="lc-danger">{ownerMessage(releaseError,"Không xác minh được phiên bản đang chạy.")} <button type="button" onClick={()=>window.location.reload()}>RELOAD</button></div>}
    <ControlDialog action={action} onClose={()=>setAction(null)} onComplete={()=>void refresh()}/>
    {controlsOpen&&<OwnerControlsModal onClose={()=>setControlsOpen(false)} controlScope={controlScope} entryOk={entryOk} killActive={Boolean(status?.control.kill_switch)} armAllowed={armAllowed} emergencyAllowed={emergencyAllowed} ownerControls={ownerControls} releaseError={releaseError} readiness={readiness} status={status} setAction={setAction} onOpenConfig={()=>{setConfigInitialTab("strategies");setConfigOpen(true);}}/>}
    {configOpen&&<ConfigDialog onClose={()=>setConfigOpen(false)} onResetComplete={()=>{void refresh();}} status={status} readiness={readiness} owner={ownerControls&&!releaseError} config={config} initialTab={configInitialTab}/>}

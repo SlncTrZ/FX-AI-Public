@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+from contextlib import closing
 import os
 from pathlib import Path
 import socket
@@ -16,8 +17,10 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 from flask import Flask, jsonify, render_template, request
+from werkzeug.exceptions import BadRequest
 
 from forex_ai.config import RuntimeConfig
+from forex_ai.dashboard.error_messages import describe_error
 from forex_ai.mt5.client import MT5Client
 from forex_ai.research.mt5_backtest import BacktestRequest, run_mt5_backtest
 
@@ -74,22 +77,34 @@ def index():
     return render_template("index.html")
 
 
+def _error_response(code: str, status: int, *, message: str | None = None):
+    return jsonify({"status": "error", "message": message or describe_error(code), "error_code": code}), status
+
+
 @app.route("/api/health")
 def health():
     try:
         client = mt5_client()
-        try:
+    except Exception:  # noqa: BLE001 - SSH and MT5 failures may contain internal details.
+        return _error_response("MT5_CONNECT_FAILED", 503)
+
+    try:
+        with closing(client):
             return jsonify({"status": "ok", "terminal": client.terminal_info(), "bridge": "SSH loopback tunnel to .152"})
-        finally:
-            client.close()
-    except Exception as error:
-        return jsonify({"status": "error", "message": str(error)}), 503
+    except Exception:  # noqa: BLE001 - Keep bridge diagnostics out of the API response.
+        return _error_response("MT5_TERMINAL_INFO_UNAVAILABLE", 503)
 
 
 @app.route("/api/backtest", methods=["POST"])
 def backtest():
     try:
         body = request.get_json(force=True)
+    except (BadRequest, RecursionError):
+        return _error_response("INVALID_JSON", 400)
+    if not isinstance(body, dict):
+        return _error_response("INVALID_BODY", 400)
+
+    try:
         symbol = str(body.get("symbol", "XAUUSDm"))
         aliases = {"XAUUSD": "XAUUSDm", "EURUSD": "EURUSDm", "BTCUSD": "BTCUSDm"}
         request_data = BacktestRequest(
@@ -101,14 +116,26 @@ def backtest():
             session_mode=str(body["session_mode"]), enable_dca=bool(body.get("enable_dca")), dca_step=float(body.get("dca_step", 3.0)),
             dca_recovery=float(body.get("dca_tp", 3.0)), history_days=int(body.get("history_days", 365)),
         )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return _error_response("BACKTEST_INVALID_REQUEST", 400, message="Kiểm tra các tham số backtest rồi thử lại.")
+
+    try:
         client = mt5_client()
-        try:
+    except Exception:  # noqa: BLE001 - SSH and MT5 failures may contain internal details.
+        return _error_response("MT5_CONNECT_FAILED", 503)
+
+    try:
+        with closing(client):
             result = run_mt5_backtest(client, request_data)
-        finally:
-            client.close()
         return jsonify({"status": "success", "result": result})
-    except (KeyError, TypeError, ValueError, RuntimeError) as error:
-        return jsonify({"status": "error", "message": str(error)}), 400
+    except ValueError:
+        return _error_response(
+            "BACKTEST_INPUT_OR_DATA_INVALID",
+            400,
+            message="Không thể chạy backtest với tham số hoặc dữ liệu lịch sử đã chọn.",
+        )
+    except Exception:  # noqa: BLE001 - Keep MT5 and backtest diagnostics out of the API response.
+        return _error_response("BACKTEST_FAILED", 500, message="Không thể hoàn tất backtest. Hãy thử lại.")
 
 
 if __name__ == "__main__":

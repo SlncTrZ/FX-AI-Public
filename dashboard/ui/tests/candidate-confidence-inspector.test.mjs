@@ -48,7 +48,9 @@ test('selected advisory inspector is truthful, readable and local at desktop and
   await panel.getByRole('button').nth(1).click();assert.equal(await panel.locator('.lc-dial-needle').count(),0);
   assert.match(await panel.getByRole('status').textContent(),/AI PENDING · WORKER NO HEARTBEAT/);
   await panel.getByRole('button').nth(2).click();assert.equal(await panel.locator('.lc-dial-needle').count(),0);
-  assert.match(await panel.getByRole('status').textContent(),/AI ASSESSMENT UNAVAILABLE/);
+   assert.equal(await panel.getByRole('status').textContent(),'Không đánh giá được bằng AI.');
+   assert.equal(await panel.getByRole('status').getAttribute('title'),'AI_ASSESSMENT_UNAVAILABLE');
+   assert.equal(await panel.getByRole('status').getAttribute('data-ai-assessment-status'),'UNAVAILABLE');
   await panel.getByRole('button').nth(3).click();assert.equal(await panel.locator('.lc-dial-needle').count(),0);
   await panel.getByRole('button').nth(4).focus();await page.keyboard.press('Enter');assert.equal(await panel.locator('.lc-dial-needle').getAttribute('data-value'),'0');
   assert.match(await page.locator('.lc-workflow-summary').first().textContent(),/Fixture-Strategy/);

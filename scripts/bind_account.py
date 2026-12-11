@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 from forex_ai.config import load_runtime_config
+from forex_ai.dashboard.error_messages import describe_error
 from forex_ai.mt5.broker_clock import probe_and_sync_broker_clock
 from forex_ai.mt5.client import MT5Client
 from forex_ai.mt5.account_symbols import list_symbol_candidates, save_account_symbol_mapping
@@ -15,11 +17,11 @@ def _parse_symbol_map_args(items: list[str] | None) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for raw in items or []:
         if "=" not in raw:
-            raise ValueError(f"INVALID_SYMBOL_MAP_ARG:{raw}")
+            raise ValueError("INVALID_SYMBOL_MAP_ARG")
         base, actual = raw.split("=", 1)
         base, actual = base.strip(), actual.strip()
         if not base or not actual:
-            raise ValueError(f"INVALID_SYMBOL_MAP_ARG:{raw}")
+            raise ValueError("INVALID_SYMBOL_MAP_ARG")
         mapping[base] = actual
     return mapping
 
@@ -49,18 +51,20 @@ def main() -> int:
             parser.error("expected fingerprint must be exactly 64 lowercase hexadecimal characters")
     try:
         explicit_map = _parse_symbol_map_args(args.symbol_map)
-    except ValueError as exc:
-        parser.error(str(exc))
+    except ValueError:
+        parser.error("INVALID_SYMBOL_MAP_ARG: Dùng định dạng MÃ_GỐC=MÃ_BROKER.")
 
     cfg = load_runtime_config()
     client = MT5Client(cfg)
     if not client.connect():
         print(json.dumps({"status": "mt5_initialize_failed"}))
+        print(describe_error("MT5_CONNECT_FAILED"), file=sys.stderr)
         return 2
     try:
         account = client.account_info()
         if not account:
             print(json.dumps({"status": "account_unavailable"}))
+            print(describe_error("MT5_ACCOUNT_UNAVAILABLE"), file=sys.stderr)
             return 3
         fingerprint = account_fingerprint(account)
         cfg_symbols = tuple(getattr(cfg, "symbols", ()) or ())
@@ -83,6 +87,7 @@ def main() -> int:
         import hmac
         if not hmac.compare_digest(fingerprint, args.expected_fingerprint):
             print(json.dumps({"status": "account_changed", "persisted": False}))
+            print(describe_error("MT5_ACCOUNT_CHANGED"), file=sys.stderr)
             return 4
         # Operator already confirmed twice on the CLI (--confirm plus the
         # previewed --expected-fingerprint); that is the explicit overwrite
@@ -99,6 +104,7 @@ def main() -> int:
             missing_targets = {k: v for k, v in explicit_map.items() if v not in avail_names}
             if missing_targets:
                 print(json.dumps({"status": "symbol_not_found_on_broker", "missing": missing_targets, "persisted": True}))
+                print("Đã liên kết tài khoản, nhưng chưa lưu ánh xạ vì không tìm thấy mã tại sàn.", file=sys.stderr)
                 return 5
             save_account_symbol_mapping(account, explicit_map)
         probe_syms = tuple(dict.fromkeys(

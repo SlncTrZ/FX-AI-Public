@@ -1,4 +1,7 @@
 import {assertCurrentRelease, releaseHeaders} from "./release";
+import {operatorRequestError} from "./http";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
+import {ownerErrorCode,ownerMessage} from "./owner-messages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts/core";
 import { LineChart, PieChart, BarChart } from "echarts/charts";
@@ -13,7 +16,14 @@ const COLORS=["#7effca","#41a7a0","#b7f883","#e1b666","#ed6875","#6d91bf","#a78b
 const fmt=(n:number|null|undefined)=>n==null?"—":new Intl.NumberFormat("en-US",{maximumFractionDigits:1}).format(n);
 const money=(n:number|null|undefined,unit="USD")=>n==null?"—":unit==="USC"?new Intl.NumberFormat("en-US",{maximumFractionDigits:2}).format(Number(n))+" USC":new Intl.NumberFormat("en-US",{style:"currency",currency:unit||"USD",maximumFractionDigits:2}).format(Number(n));
 const time=(s:string|undefined)=>s?new Date(s).toLocaleTimeString("en-GB",{timeZone:"UTC",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"—";
-const fetchJson=async<T,>(url:string):Promise<T>=>{const c=new AbortController();const deadline=setTimeout(()=>c.abort(),8000);try{const r=await fetch(url,{signal:c.signal,cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);return await r.json() as T;}finally{clearTimeout(deadline)}};
+async function fetchJson<T>(url:string):Promise<T>{
+ const c=new AbortController(),deadline=setTimeout(()=>c.abort(),8000);
+ try{
+  const r=await fetch(url,{signal:c.signal,cache:"no-store"});
+  if(!r.ok)throw operatorRequestError(await r.json().catch(()=>null),r.status);
+  return await r.json() as T;
+ }finally{clearTimeout(deadline)}
+}
 const PiePalette=COLORS;
 function Chart({option,height=145}:{option:Record<string,unknown>;height?:number}){
  const host=useRef<HTMLDivElement>(null),chart=useRef<echarts.ECharts|null>(null);
@@ -54,9 +64,20 @@ function Panel({title,right,children,className=""}:{title:string;right?:React.Re
  return <section className={`frame ${className}`}><div className="panel-title"><span className="panel-heading"><span className="panel-mini-marker"/>{title}</span>{right}</div>{children}</section>;
 }
 function StatusDot({ok}:{ok:boolean}){return <span className={`status-dot ${ok?"online":"offline"}`}/>;}
-function TinyMetric({label,value,sub,critical=false}:{label:string;value:string;sub?:string;critical?:boolean}){
+function TinyMetric({label,value,sub,critical=false}:{label:string;value:string;sub?:React.ReactNode;critical?:boolean}){
  return <div className="top-metric"><div className="top-metric-head">{label}<span className="metric-rule"/></div><div className={`top-metric-value ${critical?"text-coral":"text-glow"}`}>{value}</div><div className="top-metric-sub">{sub||"VERIFIED JOURNAL"}</div></div>;
 }
+function ConditionDetails({reason,fallback}:{reason:unknown;fallback:string}){
+ const code=ownerErrorCode(reason),message=ownerMessage(reason,fallback);
+ return code?<details><summary>{message}</summary><code>{code}</code></details>:<span>{message}</span>;
+}
+const FEED_STATES=new Map([
+ ["CONNECTED","Đang nhận giá trực tiếp từ MT5"],["CONNECTING","Đang kết nối nguồn giá MT5"],
+ ["RECONNECTING","Đang kết nối lại nguồn giá MT5"],["GAP DETECTED","Phát hiện khoảng trống dữ liệu giá"],
+ ["STALE","Dữ liệu giá đã quá cũ"],["DISCONNECTED","Mất kết nối nguồn giá MT5"],
+ ["IDLE","Nguồn giá chưa hoạt động"],["STOPPED","Nguồn giá đã dừng"],
+]);
+type LegacyError={cause:unknown;fallback:string};
 function useLiveData(){
  const [status,setStatus]=useState<StatusPayload|null>(null);
  const [graph,setGraph]=useState<GraphResponse|null>(null);
@@ -68,16 +89,18 @@ function useLiveData(){
  const [mid,setMid]=useState<number[]>([]);
  const [feedState,setFeedState]=useState("CONNECTING");
  const [streamConnected,setStreamConnected]=useState(false);
- const [error,setError]=useState("");
+ const [graphError,setGraphError]=useState<LegacyError|null>(null);
+ const [statusError,setStatusError]=useState<LegacyError|null>(null);
  const [ageTick,setAgeTick]=useState(0);
  const [refreshVersion,setRefreshVersion]=useState(0);
  const tickSeq=useRef(0),graphIds=useRef("");
  const updateGraph=useCallback(async()=>{
     try{const x=await fetchJson<GraphResponse>("/api/graph?limit=110");
       if(x.schema_version!==1||x.source!=="forex_ai_sqlite_journal")throw new Error("INVALID_GRAPH_SOURCE");
-      const fingerprint=x.nodes.map(n=>n.id).join("|")+"#"+x.edges.map(e=>e.id).join("|");
-      if(fingerprint!==graphIds.current){graphIds.current=fingerprint;setGraph(x);}
-    }catch(e){setError("GRAPH DATA UNAVAILABLE");}
+       const fingerprint=x.nodes.map(n=>n.id).join("|")+"#"+x.edges.map(e=>e.id).join("|");
+       if(fingerprint!==graphIds.current){graphIds.current=fingerprint;setGraph(x);}
+       setGraphError(null);
+     }catch(cause){setGraphError({cause,fallback:"Không tải được sơ đồ xử lý giao dịch."});}
  },[]);
  const refresh=useCallback(async()=>{
   const results=await Promise.allSettled([
@@ -87,8 +110,8 @@ function useLiveData(){
    fetchJson<RegimeResponse>("/api/regimes"),
    fetchJson<ConfluenceResponse>("/api/confluence"),
   ]);
-  if(results[0].status==="fulfilled"){setStatus(results[0].value);setError("");}
-  else setError("RUNTIME TELEMETRY UNAVAILABLE");
+  if(results[0].status==="fulfilled"){setStatus(results[0].value);setStatusError(null);}
+  else setStatusError({cause:results[0].reason,fallback:"Không tải được trạng thái vận hành."});
   if(results[1].status==="fulfilled")setOrders(results[1].value);
   if(results[2].status==="fulfilled")setEvents(results[2].value.events);
   if(results[3].status==="fulfilled"&&results[3].value.source==="forex_ai_regime_audit")setRegimes(results[3].value);
@@ -120,42 +143,50 @@ function useLiveData(){
  },[]);
  const triggerRefresh=()=>setRefreshVersion(v=>v+1);
  void ageTick;
- return {status,graph,orders,events,regimes,confluence,quote,mid,feedState,streamConnected,error,refresh:triggerRefresh};
+ return {status,graph,orders,events,regimes,confluence,quote,mid,feedState,streamConnected,graphError,statusError,refresh:triggerRefresh};
 }
 type Action="arm"|"disarm"|"kill";
 function ControlModal({action,close,updated}:{action:Action|null;close:()=>void;updated:()=>void}){
  const [confirmation,setConfirmation]=useState("");
  const [expected,setExpected]=useState("");
- const [message,setMessage]=useState("");
+ const [error,setError]=useState<LegacyError|null>(null);
+ const [blockedReasons,setBlockedReasons]=useState<string[]|null>(null);
  const [busy,setBusy]=useState(false);
  const [ready,setReady]=useState(false);
- useEffect(()=>{setConfirmation("");setMessage("");setReady(false);
-   if(!action)return;
-   if(action==="arm"){assertCurrentRelease().then(()=>fetchJson<{ready:boolean;account_type:string;reasons:string[]}>("/api/preflight")).then(x=>{
-     setExpected("ARM");setReady(x.ready);if(!x.ready)setMessage("PREFLIGHT BLOCKED · "+(x.reasons||[]).join(", "));
-   }).catch(e=>setMessage(e instanceof Error?e.message:"BROKER PREFLIGHT UNAVAILABLE"));}
-   else {setExpected(action==="disarm"?"DISARM":"EMERGENCY STOP");setReady(true);}
+ useEffect(()=>{setConfirmation("");setExpected("");setError(null);setBlockedReasons(null);setReady(false);
+    if(!action)return;
+    let disposed=false;
+    if(action==="arm"){assertCurrentRelease().then(()=>fetchJson<{ready:boolean;account_type:string;reasons:string[]}>("/api/preflight")).then(x=>{
+      if(disposed)return;
+      setExpected("ARM");setReady(x.ready);if(!x.ready)setBlockedReasons(x.reasons||[]);
+    }).catch(cause=>{if(!disposed)setError({cause,fallback:"Không kiểm tra được điều kiện bật giao dịch với broker."});});}
+    else {setExpected(action==="disarm"?"DISARM":"EMERGENCY STOP");setReady(true);}
+    return()=>{disposed=true;};
  },[action]);
  if(!action)return null;
- const handleSubmit=async()=>{if(confirmation!==expected||!ready||busy)return;setBusy(true);try{
+  const handleSubmit=async()=>{if(confirmation!==expected||!ready||busy)return;setBusy(true);setError(null);try{
    const body:Record<string,unknown>={confirmation};
    const result=await fetch("/api/control/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},body:JSON.stringify(body)});
-   const payload=await result.json();
-   if(!result.ok)throw new Error(payload.error||"CONTROL_DENIED");
+    if(!result.ok)throw operatorRequestError(await result.json().catch(()=>null),result.status,"CONTROL_DENIED");
+    const payload=await result.json();
+    if(!payload?.ok)throw operatorRequestError(payload,result.status,"CONTROL_DENIED");
    updated();close();
- }catch(e){setMessage(String(e))}finally{setBusy(false)}};
+  }catch(cause){setError({cause,fallback:"Chưa xác minh được kết quả thao tác điều khiển."});}finally{setBusy(false)}};
  return <div className="modal-backdrop" role="presentation"><div className="modal-window" role="dialog" aria-modal="true" aria-label="Trading authorization">
    <div className="flex justify-between items-center"><div className="section-eyebrow">OPERATOR AUTHORIZATION // GUARDRAILS</div><button className="icon-btn" onClick={close} aria-label="Close"><X size={15}/></button></div>
    <h2 className="modal-heading">{action==="arm"?"AUTHORIZE TRADING":action==="disarm"?"DISARM EXECUTION":"EMERGENCY KILL SWITCH"}</h2>
    <p className="muted-copy">{action==="arm"?"ARM remains active until you DISARM or KILL. Fresh broker/risk preflight is revalidated at submission.":action==="kill"?"New entries are blocked. This does not close existing positions. An offline reset is required.":"Stop new entries; preserve any existing emergency safety lock."}</p>
    <div className="control-guide">Type <strong>{expected||"CHECKING…"}</strong> to confirm. No action is sent before explicit confirmation.</div>
    <input className="confirmation-input" value={confirmation} onChange={e=>setConfirmation(e.target.value)} placeholder="EXACT CONFIRMATION" spellCheck={false}/>
-   {message&&<div className="error-line">{message}</div>}
+    {blockedReasons&&<div className="error-line"><p role="alert">Chưa đủ điều kiện để bật giao dịch.</p>
+     {blockedReasons.map((reason,index)=><ConditionDetails key={index} reason={reason} fallback="Một điều kiện bật giao dịch chưa được đáp ứng."/>)}
+    </div>}
+    {error&&<div className="error-line"><OwnerErrorNotice error={error.cause} fallback={error.fallback}/></div>}
    <div className="flex justify-end gap-3 mt-5"><button className="flat-btn" onClick={close}>CANCEL</button><button className={`flat-btn ${action==="kill"?"danger-btn":"primary-btn"}`} disabled={busy||!ready||confirmation!==expected} onClick={()=>void handleSubmit()}>{busy?"VERIFYING…":"CONFIRM CONTROL"}</button></div>
  </div></div>;
 }
 export function CommandCenter(){
- const {status,graph,orders,events,regimes,confluence,quote,mid,feedState,streamConnected,error,refresh}=useLiveData();
+ const {status,graph,orders,regimes,confluence,quote,mid,feedState,streamConnected,graphError,statusError,refresh}=useLiveData();
  const [selected,setSelected]=useState<GraphNode|null>(null);
  const [filter,setFilter]=useState<string>("ALL");
  const [action,setAction]=useState<Action|null>(null);
@@ -188,7 +219,7 @@ export function CommandCenter(){
  const cueLabels=["STRATEGY","CANDIDATE","RISK","ORDER INTENT","EXECUTION"];
  const cueTypes=["strategy","candidate","risk","intent","execution"];
  const stages=cueTypes.map(type=>graph?.nodes.some(n=>n.type===type)??false);
- const statusLine=feedState==="CONNECTED"?"DIRECT MT5 MARKET FEED":feedState;
+ const statusLine=FEED_STATES.get(feedState)??"Chưa xác định trạng thái nguồn giá";
  return <div className="command-shell">
   <header className="header-bar">
    <div className="brand-area"><div className="brand-icon"><Network size={22} strokeWidth={1.6}/></div>
@@ -201,7 +232,7 @@ export function CommandCenter(){
    </div>
   </header>
   <div className="system-ticker"><div className="ticker-l"><span className="signal-square"/><span>OPS / COMMAND</span><i/> <span>NODE .227</span><i/><span>PRIVATE SSH</span></div>
-    <div className="ticker-r"><span className="ticker-status">{error||statusLine}</span><span className="cursor-blink">■</span></div></div>
+     <div className="ticker-r"><span className="ticker-status">{statusError?.fallback||graphError?.fallback||statusLine}</span><span className="cursor-blink">■</span></div></div>
   <main className="work-area">
    <section className="metrics-ribbon">
     <TinyMetric label="GRAPH NODES" value={fmt(graph?.summary.visible_nodes)} sub={graph?"VERIFIED · VISIBLE SAMPLE":"AWAITING JOURNAL"}/>
@@ -209,7 +240,7 @@ export function CommandCenter(){
     <TinyMetric label="CANDIDATE EVENTS" value={fmt(total)} sub="HISTORICAL JOURNAL"/>
     <TinyMetric label="RISK APPROVAL" value={riskRate==null?"—":riskRate+"%"} sub="LATEST RISK / SAMPLE"/>
     <TinyMetric label="ACCOUNT EQUITY" value={money(account?.financials?.equity,account?.financials?.currency)} sub={account?.type||"NO BROKER SNAPSHOT"}/>
-    <TinyMetric label="EXECUTION GATE" value={armed?"ARMED":"BLOCKED"} sub={status?.control.kill_switch?"KILL SWITCH ACTIVE":status?.control.reason||"WAITING FOR STATE"} critical={!armed}/>
+     <TinyMetric label="EXECUTION GATE" value={armed?"ARMED":"BLOCKED"} sub={status?.control.kill_switch?"Đang dừng khẩn cấp":status?.control.reason?<ConditionDetails reason={status.control.reason} fallback={armed?"Điều khiển cho phép mở lệnh mới":"Điều khiển chưa cho phép mở lệnh mới"}/>:"Đang chờ trạng thái"} critical={!armed}/>
    </section>
    <div className="core-layout">
     <section className="frame network-panel">
@@ -280,7 +311,8 @@ export function CommandCenter(){
       <div className="regime-top"><b>{item.symbol}</b><span className={item.age_seconds!=null&&item.age_seconds>10800?"text-coral":"text-mint"}>{item.age_seconds==null?"UNKNOWN AGE":item.age_seconds>10800?"STALE":"H1 VERIFIED"}</span></div>
       <strong className={item.regime==="UPTREND"?"text-mint":item.regime==="DOWNTREND"?"text-coral":""}>{item.regime}</strong>
       <div className="regime-meta">QUANT {item.quant_regime} · D3 {item.model_regime||"—"} · CONF {item.confidence==null?"—":Math.round(item.confidence*100)+"%"}</div>
-      <div className="regime-meta">{item.reason_code} · {item.latency_ms}ms · {time(item.closed_h1_utc||undefined)} UTC</div>
+       <div className="regime-meta"><ConditionDetails reason={item.reason_code} fallback="Đã ghi nhận kết quả đánh giá trạng thái thị trường."/></div>
+       <div className="regime-meta">{item.latency_ms}ms · {time(item.closed_h1_utc||undefined)} UTC</div>
       <div className="regime-meta" title={item.feature_fingerprint}>MODEL {item.model_fingerprint?.slice(0,12)} · FEATURE {item.feature_fingerprint?.slice(0,12)}</div>
      </div>)}
      {!regimes?.regimes.length&&<div className="no-records">NO DECISION REGIME AUDIT YET — NOT A VERIFIED MARKET CLASSIFICATION</div>}
@@ -293,7 +325,8 @@ export function CommandCenter(){
       <strong>{item.score}/100</strong>
       <div className="regime-meta">{item.strategy_id} · {item.regime}</div>
       <div className="regime-meta">REGIME {item.alignment_points}/30 · VALUE {item.value_points}/25 · MOM {item.momentum_points}/25 · TRIGGER {item.trigger_points}/20</div>
-      <div className="regime-meta">{item.reason_code} · RISK x{item.risk_multiplier} · {item.latency_ms}ms</div>
+       <div className="regime-meta"><ConditionDetails reason={item.reason_code} fallback="Đã ghi nhận kết quả đánh giá điều kiện giao dịch."/></div>
+       <div className="regime-meta">Hệ số rủi ro x{item.risk_multiplier} · {item.latency_ms}ms</div>
       <div className="regime-meta">{time(item.observed_at)} UTC · MODEL {item.model_fingerprint?.slice(0,12)}</div>
      </div>)}
      {!confluence?.decisions.length&&<div className="no-records">NO DECISION CONFLUENCE AUDIT YET — NO SCORES FABRICATED</div>}
@@ -301,7 +334,10 @@ export function CommandCenter(){
    </Panel>
    <footer className="footer-line"><span>FOREX-AI // CYBERPUNK COMMAND CENTER V2</span><span>JOURNAL-VERIFIED // PRIVATE UNIX SOCKET // NO MOCK PRODUCTION DATA</span><span>RELEASE {status?.release.version||"—"}</span></footer>
   </main>
-  {error&&<div className="error-toast"><AlertTriangle size={15}/>{error}</div>}
+  {(graphError||statusError)&&<div className="error-toast"><AlertTriangle size={15}/><div>
+   {statusError&&<OwnerErrorNotice error={statusError.cause} fallback={statusError.fallback}/>}
+   {graphError&&<OwnerErrorNotice error={graphError.cause} fallback={graphError.fallback}/>}
+  </div></div>}
   <ControlModal action={action} close={()=>setAction(null)} updated={refresh}/>
  </div>;
 }

@@ -10,7 +10,6 @@ import mimetypes
 import os
 from pathlib import Path
 import re
-import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 
@@ -161,7 +160,7 @@ class Handler(auth.Handler):
     def html_login(self, *, incorrect=False):
         nonce = auth.issue_login_form(self._address())
         page = auth.LOGIN_PAGE.replace("__CHALLENGE__", nonce).replace(
-            "__ERROR__", "LOGIN NOT ACCEPTED" if incorrect else "")
+            "__ERROR__", auth.LOGIN_FAILURE if incorrect else "")
         page = page.replace('<meta name="referrer" content="no-referrer">',
                             '<meta name="referrer" content="same-origin">')
         page = page.replace("Secure LAN Viewer", "Owner Command Center").replace(
@@ -398,7 +397,8 @@ class Handler(auth.Handler):
                     return self.reply(428, {"error": "RELEASE_HEADER_REQUIRED"})
             backend.request(method, self.path, body=body, headers=headers)
             response = backend.getresponse()
-            if not stream:
+            streaming_response = stream and response.status < 400
+            if not streaming_response:
                 length = int(response.getheader("Content-Length", "-1"))
                 if not 0 <= length <= 8_000_000:
                     raise ValueError("UNBOUNDED_BACKEND_RESPONSE")
@@ -407,12 +407,12 @@ class Handler(auth.Handler):
                     raise ValueError("INCOMPLETE_BACKEND_RESPONSE")
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
-            if not stream:
+            if not streaming_response:
                 self.send_header("Content-Length", str(len(content)))
-            self._security_headers(stream=stream)
+            self._security_headers(stream=streaming_response)
             self.end_headers()
             started = True
-            if stream:
+            if streaming_response:
                 while True:
                     line = response.fp.readline()
                     if not line or not self._authenticated(touch_idle=False):
@@ -446,7 +446,6 @@ def main():
         raise SystemExit("OWNER_CREDENTIALS_REQUIRED")
     root = Path(__file__).resolve().parents[1]
     ui_root = Path(os.environ.get("FOREX_AI_OWNER_UI_ROOT", root / "dashboard/ui/dist")).resolve()
-    sys.path.insert(0, str(root / "src"))
     from forex_ai.release_identity import read_running_bundle
     running_bundle = read_running_bundle(root, ui_root)
     if not (ui_root / "index.html").is_file():

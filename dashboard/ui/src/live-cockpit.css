@@ -709,7 +709,11 @@
 .lc-auto-update-btn.is-on{border-color:rgba(16,229,184,.55);background:rgba(16,229,184,.14);color:#10e5b8}
 .lc-update-now-btn{border-color:rgba(0,242,254,.4);background:rgba(0,242,254,.1);color:#7ef6ff}
 .lc-auto-update-btn:hover:not(:disabled){border-color:var(--neon-cyan);color:#e8fcff}
-.lc-auto-update-error{margin:8px 0 0;padding:6px 10px;border-radius:4px;font-size:11px;color:#ffd0e2;background:rgba(232,106,124,.14);border:1px solid rgba(232,106,124,.35)}
+.lc-auto-update-error,.lc-owner-error{margin:8px 0 0;padding:6px 10px;border-radius:4px;font-size:11px;color:#ffd0e2;background:rgba(232,106,124,.14);border:1px solid rgba(232,106,124,.35)}
+.lc-auto-update-error > p,.lc-owner-error > p{margin:0;line-height:1.45}
+.lc-auto-update-error > details,.lc-owner-error > details{margin-top:4px}
+.lc-auto-update-error summary,.lc-owner-error summary{cursor:pointer}
+.lc-auto-update-error code,.lc-owner-error code{overflow-wrap:anywhere}
 .lc-detail .lc-panel-title{position:sticky;top:0;background:#111d28;z-index:1}
 .lc-detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px}
 .lc-detail-grid>div{min-width:0}

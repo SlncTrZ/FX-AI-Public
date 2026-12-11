@@ -60,7 +60,7 @@ const strategies=()=>({source:"active_strategy_config",revision:strategyRevision
  workers:[],instance_fingerprints:{},observed_at:new Date().toISOString(),
  armed:false,entries_allowed_by_control:false,strategies:[]});
 function mock({viewer,capFailure=false,heavyGraph=false}){
- let streams=0,controls=0,research=[],controlRequests=[],strategyEvidence=true,autoUpdateEnabled=false;
+ let streams=0,controls=0,research=[],controlRequests=[],strategyEvidence=true,autoUpdateEnabled=false,autoUpdateFailure=false;
  let release=JSON.parse(readFileSync(resolve(dist,"build-integrity.json"),"utf8")).release_id;
  let runtimeConfig=JSON.parse(readFileSync(resolve(dist,"assets/configUI.json"),"utf8"));
  const clients=new Set(),orbitalClients=new Set();
@@ -106,6 +106,7 @@ function mock({viewer,capFailure=false,heavyGraph=false}){
    req.on("end",()=>{
     const parsed=JSON.parse(body||"{}");
     if(parsed.action==="run_now"){
+     if(autoUpdateFailure)return send(409,{ok:false,error:"AUTH_TOKEN_MISSING",message:"Không tìm thấy token trong cấu hình."});
      return send(200,{ok:true,result:{status:"UP_TO_DATE",latest_tag:"v0.3.14",update_available:false,supported:true,edition:"public",repository:"SlncTrZ/FX-AI-Public",requires_token:false,active_tag:"v0.3.14",enabled:autoUpdateEnabled,updating_now:false,can_enable:true,blockers:[],schedule:"Sun 03:00 Asia/Ho_Chi_Minh",token_configured:false,unit_provisioned:true,demo_only:true}});
     }
     autoUpdateEnabled=Boolean(parsed.enabled);
@@ -156,7 +157,7 @@ function mock({viewer,capFailure=false,heavyGraph=false}){
   return send(404,{error:"NOT_FOUND"});
  });
  return {server,streams:()=>streams,controls:()=>controls,controlRequests:()=>controlRequests,
-  setStrategyEvidence:value=>{strategyEvidence=value},setRelease:value=>{release=value},
+  setStrategyEvidence:value=>{strategyEvidence=value},setRelease:value=>{release=value},setAutoUpdateFailure:value=>{autoUpdateFailure=value},
   emitResearch:e=>{research.push(e)},currentConfig:()=>runtimeConfig,updateConfig:v=>{runtimeConfig=v},
   emitOrbital:nodes=>{for(const c of orbitalClients)if(!c.writableEnded)c.write("event: orbital\ndata: "+JSON.stringify({source:"forex_ai_orbital_audit",nodes})+"\n\n")},
   close:()=>{for(const c of clients)c.destroy();server.close()}};
@@ -269,8 +270,15 @@ try{
  await own.waitForFunction(()=>document.querySelector(".lc-auto-update-btn")?.getAttribute("aria-pressed")==="true");
  await autoBtn.click();
  await own.waitForFunction(()=>document.querySelector(".lc-auto-update-btn")?.getAttribute("aria-pressed")==="false");
+ owner.setAutoUpdateFailure(true);
  await updateNowBtn.click();
- await ownControls.getByText(/Up to date \(v0\.3\.14\)/).waitFor();
+ await ownControls.getByRole("alert").getByText("Không tìm thấy token trong cấu hình.").waitFor();
+ assert.equal(await ownControls.getByText("AUTH_TOKEN_MISSING",{exact:true}).isVisible(),false);
+ await ownControls.getByText("Chi tiết lỗi",{exact:true}).click();
+ await ownControls.getByText("AUTH_TOKEN_MISSING",{exact:true}).waitFor();
+ owner.setAutoUpdateFailure(false);
+ await updateNowBtn.click();
+ await ownControls.getByText("Đang dùng bản mới nhất (v0.3.14).",{exact:true}).waitFor();
  await ownControls.getByRole("button",{name:"SYSTEM DIAGNOSTICS"}).click();
  await ownControls.getByText("Lịch quá hạn",{exact:true}).waitFor();
  await ownControls.getByText("GRAPH PROVENANCE").waitFor();
@@ -293,7 +301,10 @@ try{
  assert.equal(observed.applied,true);assert.equal(observed.compatible,true);
  await own.getByRole("dialog").getByRole("textbox").fill("ARM");
  await own.getByRole("button",{name:"CONFIRM",exact:true}).click();
- await own.getByText("Error: FIXTURE_CONTROL_REJECTED",{exact:true}).waitFor();
+ const authorization=own.getByRole("dialog",{name:"Trading authorization"});
+ await authorization.getByRole("alert").getByText("Không thể hoàn tất thao tác điều khiển.").waitFor();
+ await authorization.getByText("Chi tiết lỗi",{exact:true}).click();
+ await authorization.getByText("FIXTURE_CONTROL_REJECTED",{exact:true}).waitFor();
  assert.equal(owner.controls(),1);
  assert.deepEqual(owner.controlRequests(),[{path:"/api/control/arm",method:"POST",body:{confirmation:"ARM",revision:observed.revision}}]);
  await own.getByRole("button",{name:"Close",exact:true}).click();
@@ -301,7 +312,9 @@ try{
  owner.setStrategyEvidence(false);
  await openControls(own);
  await own.getByRole("button",{name:"ARM",exact:true}).click();
- await own.getByText("STRATEGY_CONFIG_PENDING_WORKER_ACK",{exact:true}).waitFor();
+ await authorization.getByRole("alert").waitFor();
+ await authorization.getByText("Chi tiết lỗi",{exact:true}).click();
+ await authorization.getByText("STRATEGY_CONFIG_PENDING_WORKER_ACK",{exact:true}).waitFor();
  await own.getByRole("dialog").getByRole("textbox").fill("ARM");
  assert.equal(await own.getByRole("button",{name:"CONFIRM",exact:true}).isDisabled(),true);
  assert.equal(owner.controls(),1,"Missing evidence must not send a control request");
@@ -309,7 +322,7 @@ try{
  owner.setStrategyEvidence(true);
  if(JSON.parse(readFileSync(resolve(dist,"build-integrity.json"),"utf8")).release_id){
   owner.setRelease("v0.1.0:previous");
-  await own.getByText("RELEASE CHANGED · RELOAD THE PAGE", {exact:false}).waitFor();
+  await own.getByRole("button",{name:"RELOAD",exact:true}).waitFor();
   await openControls(own);
   assert.equal(await own.getByRole("button",{name:"ARM",exact:true}).isDisabled(),true);
   assert.equal(await own.getByRole("button",{name:"KILL",exact:true}).isDisabled(),false);

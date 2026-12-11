@@ -14,6 +14,16 @@ Both routes require the exact `X-Forex-AI-Release` identity of the current seale
 
 Payloads are bounded to 2,048 bytes. Revision and instance fingerprint mismatches return conflicts. Account identity, release and execution integrity are technical boundaries; Owner financial authority is defined in [Strategy Authority](STRATEGY_AUTHORITY.md).
 
+### Operator errors: code and message
+
+JSON error responses keep the stable `error` code and the HTTP status for automation. A separate `message` field gives a short, plain-language description for the operator. For example:
+
+```json
+{"ok":false,"error":"AUTH_TOKEN_MISSING","message":"Không tìm thấy token trong cấu hình."}
+```
+
+The dashboard shows the message first and keeps the code in **Chi tiết lỗi**. Unknown codes use a neutral message. Neither layer reports exception text or credentials as the cause. Workers, journals and automation still use the original reason codes to identify the outcome.
+
 ## Saved, applied and effective states
 
 The UI separates desired, saved, worker-applied, effective and readiness states. Current HTTP `/api/strategy-mode` and `/api/owner/instance-config` require verified worker revision ACK; the mode UI sends `verify_ack:true`. Explicit non-true `verify_ack` is rejected as `WORKER_ACK_REQUIRED` before mutation. Bounded ACK verification defaults to 30 seconds (validated timeout up to 60 seconds for regular mode/config). Timeout/mismatch follows guarded rollback; lifecycle stop operations use the distinct retain-stop rule below. Direct isolated helper opt-outs are not public API authority. After a lost response, re-read saved revision and ACK; do not blindly retry.

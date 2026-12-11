@@ -1,4 +1,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
+import {operatorRequestError} from "./http";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
+import {ownerErrorCode} from "./owner-messages";
 import type {NewsItem,NewsPass1Asset,NewsResponse} from "./types";
 import type {UIConfig} from "./ui-config";
 
@@ -19,7 +22,8 @@ const pct=(v:number|null|undefined)=>v==null?"—":v.toFixed(2);
 
 export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,asset:NewsAsset,meta?:NewsMeteorMeta)=>void;config:UIConfig["news"]}){
  const [items,setItems]=useState<NewsItem[]>([]);
- const [state,setState]=useState<"CONNECTING"|"LIVE"|"UNAVAILABLE">("CONNECTING");
+  const [state,setState]=useState<"CONNECTING"|"LIVE"|"UNAVAILABLE">("CONNECTING");
+  const [loadError,setLoadError]=useState<unknown>(null);
  const initialized=useRef(false);
  const known=useRef(new Set<string>());
  const viewport=useRef<HTMLDivElement|null>(null);
@@ -27,7 +31,7 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
  useEffect(()=>{meteor.current=onMeteor},[onMeteor]);
  const getNews=useCallback(async (signal:AbortSignal)=>{
   const response=await fetch("/api/news",{cache:"no-store",signal});
-  if(!response.ok)throw Error("NEWS_API_UNAVAILABLE");
+   if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status,"NEWS_API_UNAVAILABLE");
   return await response.json() as NewsResponse;
  },[]);
  useEffect(()=>{
@@ -43,8 +47,9 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
     const signature=(item:NewsItem)=>`${item.news_id || item.fingerprint}:${item.status}:${item.relevance.xau}:${item.relevance.btc}:${item.pass1?.xau?.passed}:${item.pass1?.btc?.passed}`;
     const newItems=latest.filter(item=>!known.current.has(signature(item)));
     latest.forEach(item=>known.current.add(signature(item)));
-    setItems(latest);
-    setState("LIVE");
+     setItems(latest);
+     setState("LIVE");
+     setLoadError(null);
     if(initialized.current){
      for(const item of newItems){
       if(item.status!=="REVIEWED")continue;
@@ -74,7 +79,7 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
      }
     }
     initialized.current=true;
-   }catch{if(!disposed)setState("UNAVAILABLE")}
+    }catch(error){if(!disposed){setLoadError(ownerErrorCode(error)?error:"NEWS_API_UNAVAILABLE");setState("UNAVAILABLE");}}
    finally{window.clearTimeout(timeout)}
   };
   void poll();
@@ -101,9 +106,10 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
   return <span className={cls}>{label} {pct(score)}</span>;
  };
  return <section className="lc-panel lc-news-panel" aria-label="D3 analyzed news terminal">
-  <div className="lc-panel-title"><span>04 / NEWS</span><span className="lc-news-head-state">{state==="LIVE"?"● READY":state==="CONNECTING"?"○ CONNECTING":"○ UNAVAILABLE"}</span></div>
-  <div className="lc-news-viewport" ref={viewport} role="log" aria-live="off" aria-relevant="additions">
-   {items.length===0?<div className="lc-news-empty">{state==="UNAVAILABLE"?"NEWS FEED UNAVAILABLE":"AWAITING REVIEWED NEWS"}</div>:
+   <div className="lc-panel-title"><span>04 / NEWS</span><span className="lc-news-head-state">{state==="LIVE"?"● READY":state==="CONNECTING"?"○ CONNECTING":"○ Lỗi tải tin"}</span></div>
+   {loadError ? <OwnerErrorNotice error={loadError} fallback="Không tải được bảng tin."/> : null}
+   <div className="lc-news-viewport" ref={viewport} role="log" aria-live="off" aria-relevant="additions">
+    {items.length===0?(state!=="UNAVAILABLE"&&<div className="lc-news-empty">AWAITING REVIEWED NEWS</div>):
     items.map(item=>{
      const x=item.relevance.xau,b=item.relevance.btc;
      const p1x=item.pass1?.xau,p1b=item.pass1?.btc;
@@ -121,7 +127,7 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
       <span className="lc-news-title">{item.headline}{item.status==="RESEARCH_ONLY"&&item.research_text&&<small style={{display:"block",whiteSpace:"normal"}}>{item.research_text}</small>}</span>
       <span className="lc-news-scores">
        {reviewed?<>{renderPass1Badge("Au","xau",x,p1x,gold)}{renderPass1Badge("₿","btc",b,p1b,cyan)}</>:
-        <span>{item.status==="RESEARCH_ONLY"?"RESEARCH ONLY":item.status==="INGESTED"?"D3 PENDING":"NO AI SCORE"}</span>}
+         <span>{item.status==="RESEARCH_ONLY"?"RESEARCH ONLY":item.status==="INGESTED"?"D3 PENDING":"NO AI SCORE"}</span>}
       </span>
      </div>;
     })

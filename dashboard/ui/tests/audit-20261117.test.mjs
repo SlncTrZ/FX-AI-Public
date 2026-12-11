@@ -27,7 +27,7 @@ for(const currency of ['USC','EUR','JPY',null])test('reset native units '+curren
 test('unavailable ledger cannot render financial zero or empty-history claim',()=>{
  const {EquityCurveAndTrades}=load('EquityCurveAndTrades.tsx',[{trades:[],trade_history:{state:'UNAVAILABLE'},sampled_points:[]}]);
  const rendered=text(EquityCurveAndTrades({currency:'EUR'}));
- assert.match(rendered,/TRADE HISTORY UNAVAILABLE/);
+  assert.match(rendered,/Chưa có lịch sử giao dịch đã xác minh/);
  assert.doesNotMatch(rendered,/\+0\.0 EUR|0 W \/ 0 L|0 trades|Chưa có lệnh nào/);
 });
 test('custom instances receive explicitly type-level ranking, not invented instance stats',()=>{

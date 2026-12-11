@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Direct HTTPS GitHub Release updater for Public (token-free) and Private editions.
-Wing: ops | Topic: scheduled_update | Updated: 2026-12-10 15:40
+Wing: ops | Topic: scheduled_update | Updated: 2026-12-11 10:40
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import httpx
 
+from forex_ai.dashboard.error_messages import describe_error
 from forex_ai.execution.locking import file_lock
 from scripts import ci_release
 from scripts.first_install import cleanup_unpublished_stages
@@ -44,6 +45,80 @@ _TRUSTED_ASSET_HOSTS = frozenset({
     "github-releases.githubusercontent.com",
     "codeload.github.com",
 })
+_SIZING_POLICY_ENV = "FOREX_AI_SIZING_POLICY_PATH"
+_OBSERVATION_POLICY_ENV = "FOREX_AI_OBSERVATION_CONFIG"
+_SCAN_ARCHIVE_POLICY_ENV = "FOREX_AI_SCAN_ARCHIVE_CONFIG"
+# Only source-defined reasons may cross the CLI/audit boundary. An upper-case
+# string from a dependency can also contain credentials or other private data.
+_OPERATOR_REASON_CODES = frozenset({
+    "PACKAGE_RELEASE_PIN_INDEX_MISMATCH",
+    "POSIX_FCNTL_UNAVAILABLE",
+    "RELEASE_ARTIFACT_INTEGRITY_FAILED",
+    "RELEASE_BUNDLE_INCOMPLETE",
+    "RELEASE_BUNDLE_MISSING",
+    "RELEASE_FRONTEND_INTEGRITY_FAILED",
+    "RELEASE_OWNER_MANIFEST_MISMATCH",
+    "RELEASE_PYTHON_PACKAGE_UNAVAILABLE",
+    "SCHEDULED_ACTIVE_BUNDLE_UNVERIFIED",
+    "SCHEDULED_ACTIVE_LOCAL_HOTFIX_REVIEW_REQUIRED",
+    "SCHEDULED_ASSET_DOWNLOAD_FAILED",
+    "SCHEDULED_ASSET_SIZE_MISMATCH",
+    "SCHEDULED_GITHUB_CREDENTIAL_MISSING_OR_INVALID",
+    "SCHEDULED_GITHUB_CREDENTIAL_PERMISSIONS_UNSAFE",
+    "SCHEDULED_RELEASE_ASSETS_INVALID",
+    "SCHEDULED_RELEASE_LOOKUP_FAILED",
+    "SCHEDULED_RELEASE_NOT_STABLE",
+    "SCHEDULED_RELEASE_READBACK_MISMATCH",
+    "SCHEDULED_REMOTE_TAG_LOOKUP_FAILED",
+    "SCHEDULED_STAGING_COLLISION",
+    "SCHEDULED_TAG_NOT_ANNOTATED",
+    "SCHEDULED_UPDATE_BROKER_EXPOSURE",
+    "SCHEDULED_UPDATE_BROKER_UNVERIFIED",
+    "SCHEDULED_UPDATE_CHANNEL_INVALID",
+    "SCHEDULED_UPDATE_DEMO_REQUIRED",
+    "SCHEDULED_UPDATE_JOURNAL_UNAVAILABLE",
+    "SCHEDULED_UPDATE_UNRESOLVED_EXECUTION",
+    "UPDATE_ACTIVE_RELEASE_MISMATCH",
+    "UPDATE_ACTIVE_RELEASE_UNVERIFIED",
+    "UPDATE_ALIAS_BROKEN",
+    "UPDATE_COMPONENTS_OUT_OF_SYNC",
+    "UPDATE_DECISION_INVALID",
+    "UPDATE_DOWNGRADE_REFUSED",
+    "UPDATE_EXISTING_INSTALL_REQUIRED",
+    "UPDATE_IMMUTABLE_TAG_CONFLICT",
+    "UPDATE_RECOVERY_REQUIRED",
+    "UPDATE_SHA_INVALID",
+    "UPDATE_TAG_INVALID",
+    "UPDATE_VENV_UNAVAILABLE",
+    "WINDOWS_MSVCRT_UNAVAILABLE",
+    f"SCHEDULED_POLICY_MISSING:{_SIZING_POLICY_ENV}",
+    f"SCHEDULED_POLICY_MISSING:{_OBSERVATION_POLICY_ENV}",
+    f"SCHEDULED_POLICY_MISSING:{_SCAN_ARCHIVE_POLICY_ENV}",
+})
+_ACTIVATION_WORKER_CODES = frozenset({
+    "RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT",
+    "RELEASE_WORKER_DID_NOT_STOP",
+    "RELEASE_WORKER_IMPORT_PATH_MISMATCH",
+    "RELEASE_WORKER_NOT_RESTARTED",
+    "RELEASE_WORKER_PATH_MISMATCH",
+    "RELEASE_WORKER_PID_MISSING",
+    "RELEASE_WORKER_VENV_MISMATCH",
+})
+_ACTIVATION_RECOVERY_CODES = frozenset({"RELEASE_FENCED_ROLLBACK_FAILED", "RELEASE_ROLLED_BACK"})
+_ACTIVATION_EXACT_CODES = frozenset({
+    "RELEASE_FENCED_PRE_SWITCH_RECOVERY_FAILED",
+    "SCHEDULED_UPDATE_BROKER_EXPOSURE",
+    "SCHEDULED_UPDATE_BROKER_UNVERIFIED",
+    "SCHEDULED_UPDATE_DEMO_REQUIRED",
+    "SCHEDULED_UPDATE_JOURNAL_UNAVAILABLE",
+    "SCHEDULED_UPDATE_UNRESOLVED_EXECUTION",
+})
+
+
+class _ReleaseActivationError(RuntimeError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def load_channel_config(bundle_root: Path | None = None) -> dict[str, Any]:
@@ -304,9 +379,9 @@ def _validate_effective_policies(verified_root: Path, home: Path) -> tuple[Path,
     cfg_root = Path(os.environ.get("FOREX_AI_CONFIG_DIR", home / ".config/forex-ai")).expanduser()
     resolved: list[Path] = []
     for name, loader, env_var in (
-        ("sizing-policy.json", load_sizing_policy, "FOREX_AI_SIZING_POLICY_PATH"),
-        ("observation-worker.json", load_observation_config, "FOREX_AI_OBSERVATION_CONFIG"),
-        ("scan-archive.json", load_archive_settings, "FOREX_AI_SCAN_ARCHIVE_CONFIG"),
+        ("sizing-policy.json", load_sizing_policy, _SIZING_POLICY_ENV),
+        ("observation-worker.json", load_observation_config, _OBSERVATION_POLICY_ENV),
+        ("scan-archive.json", load_archive_settings, _SCAN_ARCHIVE_POLICY_ENV),
     ):
         selected = Path(os.environ.get(env_var, cfg_root / name)).expanduser()
         if os.environ.get(env_var) and not selected.is_file():
@@ -314,6 +389,23 @@ def _validate_effective_policies(verified_root: Path, home: Path) -> tuple[Path,
         loader(selected if selected.exists() else verified_root / "config" / name)
         resolved.append(selected)
     return resolved[0], resolved[1], resolved[2]
+
+
+def _run_release_activation(command: list[str], *, cwd: Path, env: dict[str, str]) -> None:
+    try:
+        subprocess.run(command, cwd=cwd, env=env, check=True, timeout=300, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        # release_bundle.py ends stderr with its SystemExit reason. Keep only
+        # allowlisted codes, never captured diagnostics or unit/detail suffixes.
+        reason_line = (exc.stderr or "").rstrip().rpartition("\n")[2]
+        code, _, detail = reason_line.partition(":")
+        if code in _ACTIVATION_RECOVERY_CODES:
+            cause = detail.partition(":")[0]
+            reason = f"{code}:{cause}" if cause in _ACTIVATION_WORKER_CODES else code
+            raise _ReleaseActivationError(reason) from None
+        if code in _ACTIVATION_WORKER_CODES or reason_line in _ACTIVATION_EXACT_CODES:
+            raise _ReleaseActivationError(code) from None
+        raise
 
 
 def activate_verified_release(
@@ -379,7 +471,7 @@ def activate_verified_release(
             active_py = runtime_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             base_py = subprocess.check_output(
                 [str(active_py), "-I", "-c", "import sys; print(sys._base_executable)"],
-                text=True, timeout=30,
+                stderr=subprocess.PIPE, text=True, timeout=30,
             ).strip()
             venv_args = [base_py, "-m", "venv"] + ([] if os.name == "nt" else ["--copies"]) + [str(staged_venv)]
             subprocess.run(venv_args, check=True, timeout=120, capture_output=True, text=True)
@@ -434,7 +526,7 @@ def activate_verified_release(
                 if Path(f"{uid_dir}/bus").is_socket():
                     activate_env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={uid_dir}/bus")
 
-            subprocess.run(
+            _run_release_activation(
                 [
                     str(active_py), "-B", str(release_dir / "scripts/release_bundle.py"), "activate",
                     "--home", str(home),
@@ -444,7 +536,7 @@ def activate_verified_release(
                     "--release", str(release_dir),
                     "--venv", str(staged_venv),
                 ],
-                cwd=release_dir, env=activate_env, check=True, timeout=300, capture_output=True, text=True,
+                cwd=release_dir, env=activate_env,
             )
         finally:
             if not published and (staging_created or venv_created):
@@ -534,24 +626,46 @@ def run(home: Path, token: str | None = None, *, manual: bool = False) -> dict[s
     return result
 
 
+class _OperatorArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse's default error echoes unrecognized arguments verbatim.
+        code = "SCHEDULED_UPDATE_ARGUMENTS_INVALID"
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{describe_error(code)}\n{code}\n")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _OperatorArgumentParser(description=__doc__)
     parser.add_argument("--manual", action="store_true", help="Owner-triggered immediate update from UI")
     args = parser.parse_args()
-    home = Path(os.environ.get("FOREX_AI_HOME", Path.home())).expanduser()
+    home: Path | None = None
+    code = "SCHEDULED_UPDATE_FAILED"
     try:
+        configured_home = os.environ.get("FOREX_AI_HOME")
+        home = Path(configured_home).expanduser() if configured_home is not None else Path.home()
         output = run(home, manual=args.manual)
         print(json.dumps(output, sort_keys=True))
-    except UpdateBlocked as exc:
-        _record_last_status(home, {"status": "BLOCKED", "reason": str(exc)})
-        raise SystemExit(str(exc)) from None
+        return
+    except _ReleaseActivationError as exc:
+        status = "FAILED"
+        code = exc.reason
     except RuntimeError as exc:
-        code = str(exc) if re.fullmatch(r"[A-Z0-9_:.-]{3,96}", str(exc)) else "SCHEDULED_UPDATE_FAILED"
-        _record_last_status(home, {"status": "BLOCKED", "reason": code})
-        raise SystemExit(code) from None
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        _record_last_status(home, {"status": "FAILED", "reason": "SCHEDULED_UPDATE_FAILED"})
-        raise SystemExit("SCHEDULED_UPDATE_FAILED") from None
+        status = "BLOCKED"
+        if len(exc.args) == 1 and isinstance(exc.args[0], str) and exc.args[0] in _OPERATOR_REASON_CODES:
+            code = exc.args[0]
+    except Exception:  # noqa: BLE001 - operator boundary must not display exception details
+        status = "FAILED"
+
+    if home is not None:
+        _record_last_status(home, {"status": status, "reason": code})
+    recovery, _, cause = code.partition(":")
+    if recovery in _ACTIVATION_RECOVERY_CODES:
+        print(describe_error(recovery), file=sys.stderr)
+        if cause:
+            print(describe_error(cause), file=sys.stderr)
+    else:
+        print(describe_error(code), file=sys.stderr)
+    raise SystemExit(code)
 
 
 if __name__ == "__main__":

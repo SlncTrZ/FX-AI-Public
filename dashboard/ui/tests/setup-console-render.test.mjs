@@ -29,7 +29,9 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_BIN||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/chromium')});
   const page=await browser.newPage({viewport:{width:680,height:900}});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  const calls=[];
+   const calls=[];
+   let rejectBind=false;
+   let failSetupReadback=false;
   const fingerprint='a'.repeat(64);
   const snapshot={
    schema_version:1,
@@ -57,7 +59,8 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   await page.route('**/api/owner/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;
    calls.push({path,method:req.method(),body:req.postDataJSON?.()??null});
-   if(path==='/api/owner/setup')return route.fulfill({json:snapshot});
+    if(path==='/api/owner/setup')return failSetupReadback
+     ?route.fulfill({status:503,json:{error:'READ_UNAVAILABLE'}}):route.fulfill({json:snapshot});
    if(path==='/api/owner/mt5-preview')return route.fulfill({json:{
     status:'PREVIEW_ONLY',fingerprint,identity:{login:1100,server:'Demo',currency:'USD'},equity:'10000',persisted:false,
    }});
@@ -65,7 +68,13 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
     status:'PREVIEW_ONLY',logged_in:true,fingerprint,identity:{login:416681418,server:'Exness-MT5Trial14',currency:'USD'},equity:'10000',persisted:false,
    }}});
    if(path==='/api/owner/settings')return route.fulfill({json:{ok:true,result:{status:'SAVED_RELOAD_REQUIRED',requires_restart:['candidate-scan']}}});
-   if(path==='/api/owner/mt5-bind')return route.fulfill({json:{ok:true,result:{status:'BOUND_LEVEL0_ANCHORED',v0:'10000',currency:'USD'}}});
+    if(path==='/api/owner/mt5-bind')return rejectBind
+     ?route.fulfill({status:409,json:{error:'MT5_ACCOUNT_CHANGED',message:'Tài khoản không còn khớp với lần kiểm tra.'}})
+     :route.fulfill({json:{ok:true,result:{status:'BOUND_LEVEL0_ANCHORED',v0:'10000',currency:'USD'}}});
+    if(path==='/api/owner/mt5-switch'){
+     failSetupReadback=true;
+     return route.fulfill({json:{ok:true,result:{status:'ACCOUNT_SWITCHED_PARTIAL_RESTORE',v0:'10000',currency:'USD',restore_failed_units:['forex-ai-observe.service']}}});
+    }
    return route.fulfill({status:404,json:{error:'NOT_FOUND'}});
   });
   await page.goto(server.resolvedUrls.local[0]+'setup-v2-fixture');
@@ -100,7 +109,7 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
    page.waitForResponse(r=>new URL(r.url()).pathname==='/api/owner/settings'&&r.request().method()==='POST'),
    page.getByRole('button',{name:'SAVE CHANGES'}).click(),
   ]);
-  await page.getByText(/Saved · Reload required/).waitFor();
+   await page.getByText('Đã lưu · cần nạp lại cấu hình.').waitFor();
   const save=calls.find(x=>x.path==='/api/owner/settings');
   assert.equal(save.body.section,'risk');
   assert.equal(save.body.expected_revision,'b'.repeat(64));
@@ -164,10 +173,35 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   assert.equal(calls.filter(x=>x.path==='/api/owner/mt5-bind').length,0);
   await page.getByRole('button',{name:'BIND ACCOUNT'}).click();
   await dialog.getByRole('button',{name:'Confirm Bind & Anchor Level 0'}).click();
-  await page.getByText(/BOUND_LEVEL0_ANCHORED/).waitFor();
+   await page.getByRole('status').filter({hasText:'Đã liên kết MT5 và thiết lập mốc vốn V0 10000 USD'}).waitFor();
   const bind=calls.find(x=>x.path==='/api/owner/mt5-bind');
-  assert.deepEqual(bind.body,{expected_fingerprint:fingerprint,confirmation:'BIND ACCOUNT'});
-  assert.equal(calls.filter(x=>x.path==='/api/owner/mt5-bind').length,1);
+   assert.deepEqual(bind.body,{expected_fingerprint:fingerprint,confirmation:'BIND ACCOUNT'});
+   assert.equal(calls.filter(x=>x.path==='/api/owner/mt5-bind').length,1);
+
+   rejectBind=true;
+   await page.getByRole('button',{name:'CHECK MT5 ACCOUNT'}).click();
+   await page.getByRole('button',{name:'BIND ACCOUNT'}).click();
+   await dialog.getByRole('button',{name:'Confirm Bind & Anchor Level 0'}).click();
+   await dialog.getByRole('alert').filter({hasText:'Tài khoản không còn khớp với lần kiểm tra.'}).waitFor();
+   const bindErrorCode=dialog.getByText('MT5_ACCOUNT_CHANGED',{exact:true});
+   assert.equal(await bindErrorCode.isVisible(),false);
+   const bindErrorDetails=dialog.getByText('Chi tiết lỗi',{exact:true});
+   await dialog.getByRole('button',{name:'Confirm Bind & Anchor Level 0'}).focus();
+   await page.keyboard.press('Tab');
+   assert.equal(await bindErrorDetails.evaluate(el=>document.activeElement===el),true);
+   await page.keyboard.press('Enter');
+   await bindErrorCode.waitFor();
+   await dialog.getByRole('button',{name:'Cancel'}).click();
+
+   await page.getByRole('button',{name:'SWITCH ACCOUNT'}).click();
+   await page.getByRole('button',{name:'Xác nhận SWITCH ACCOUNT'}).click();
+   await page.getByRole('alert').filter({hasText:'Đã đổi tài khoản (V0 10000 USD, DISARMED) nhưng 1 dịch vụ chưa khởi động lại được.'}).waitFor();
+   await page.getByRole('alert').filter({hasText:'Không đọc được trạng thái hiện tại.'}).waitFor();
+   const failedUnit=page.getByText('forex-ai-observe.service',{exact:true});
+   assert.equal(await failedUnit.isVisible(),false);
+   await page.locator('details').filter({has:failedUnit}).locator('summary').click();
+   await failedUnit.waitFor();
+   failSetupReadback=false;
   snapshot.readiness.trading='CONTROL_ARMED_EXECUTION_GATES_UNVERIFIED';
   await page.reload();
   await page.getByRole('region',{name:'First-run setup and settings'}).waitFor();
@@ -187,7 +221,7 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   await page.getByRole('alertdialog',{name:'Yêu cầu DISARM'}).waitFor();
   await page.getByRole('button',{name:'Đã hiểu'}).click();
   assert.equal(calls.filter(x=>x.path==='/api/owner/mt5-login').length,1);
-  assert.equal(calls.filter(x=>x.path==='/api/owner/mt5-bind').length,1);
+   assert.equal(calls.filter(x=>x.path==='/api/owner/mt5-bind').length,2);
   assert.equal(calls.filter(x=>x.path!=='/api/owner/mt5-login').some(x=>JSON.stringify(x.body??{}).includes('password')),false);
   assert.deepEqual(errors,[]);
   await page.goto(server.resolvedUrls.local[0]+'setup-v2-fixture?viewer=1');

@@ -1,4 +1,7 @@
 import {useEffect,useState} from "react";
+import {operatorRequestError} from "./http";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
+import {ownerErrorCode} from "./owner-messages";
 
 type Event = {name:string; currency:string; impact:string|null; starts_at_utc:string; affected_assets:string[]; blackout_start_utc:string|null; blackout_end_utc:string|null};
 type Snapshot = {state:string; updated_at_utc:string|null; coverage_end_utc:string|null; pre_minutes:number|null; post_minutes:number|null; upcoming:Event[]};
@@ -20,7 +23,7 @@ function blackoutRange(start:string|null, end:string|null) {
 const labels:Record<string,string>={FRESH:"Lịch còn hiệu lực",MISSING:"Thiếu lịch",STALE:"Lịch quá hạn",INVALID:"Lịch không hợp lệ",COVERAGE_UNVERIFIED:"Chưa xác minh đủ khoảng thời gian"};
 
 export function EconomicCalendar({summaryOnly=false}:{summaryOnly?:boolean}){
- const [data,setData]=useState<Snapshot|null>(null), [failed,setFailed]=useState(false);
+ const [data,setData]=useState<Snapshot|null>(null), [loadError,setLoadError]=useState<unknown>(null);
  useEffect(()=>{
   let disposed=false, pending=false;
   const load=async()=>{
@@ -28,25 +31,27 @@ export function EconomicCalendar({summaryOnly=false}:{summaryOnly?:boolean}){
    pending=true;
    try{
     const response=await fetch("/api/economic-calendar",{cache:"no-store",signal:AbortSignal.timeout(5000)});
-    if(!response.ok)throw Error("Calendar unavailable");
-    const next=await response.json() as Snapshot;
-    if(!Array.isArray(next.upcoming)||!Object.hasOwn(labels,next.state))throw Error("Invalid calendar response");
-    if(!disposed){setData(next);setFailed(false);}
-   }catch{if(!disposed){setFailed(true);setData(null);}}
+     if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status,"ECONOMIC_CALENDAR_UNAVAILABLE");
+     const next=await response.json() as Snapshot;
+     if(!Array.isArray(next?.upcoming)||!Object.hasOwn(labels,next.state))throw Error("ECONOMIC_CALENDAR_RESPONSE_INVALID");
+     if(!disposed){setData(next);setLoadError(null);}
+    }catch(error){if(!disposed){setLoadError(ownerErrorCode(error)?error:"ECONOMIC_CALENDAR_UNAVAILABLE");setData(null);}}
    finally{pending=false;}
   };
   void load();
   const interval=window.setInterval(()=>void load(),30_000);
   return()=>{disposed=true;window.clearInterval(interval);};
  },[]);
- const label=failed?"Không đọc được trạng thái lịch":data?(labels[data.state]??"Lịch chưa xác minh"):"Đang tải lịch";
- const tone = failed ? "failed" : data ? (data.state === "FRESH" ? "fresh" : "warning") : "loading";
+  const label=data?(labels[data.state]??"Lịch chưa xác minh"):"Đang tải lịch";
+  const tone = loadError ? "failed" : data ? (data.state === "FRESH" ? "fresh" : "warning") : "loading";
 
  return (
   <div className={`lc-calendar-panel${summaryOnly ? " lc-calendar-summary" : ""}`}>
    <header className="lc-calendar-header">
     <div className="lc-calendar-status" role="status" data-tone={tone}>
-     <strong className="lc-calendar-badge">{label}</strong>
+      {loadError ? <OwnerErrorNotice error={loadError} fallback="Không đọc được trạng thái lịch."/> :
+       <strong className="lc-calendar-badge">{label}</strong>}
+      {tone === "warning" && <details><summary>Chi tiết lỗi</summary><code>ECONOMIC_CALENDAR_{data?.state}</code></details>}
      <span className="lc-calendar-updated">
       Cập nhật hợp lệ: <time dateTime={data?.updated_at_utc ?? undefined}>{time(data?.updated_at_utc ?? null)}</time> · GMT+7
      </span>

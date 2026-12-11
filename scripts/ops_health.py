@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from forex_ai.config import load_runtime_config
+from forex_ai.dashboard.error_messages import describe_error
 from forex_ai.runtime.alerts import build_alert, deliver_alert, prune_stale_partials, retain_files, spool_alert
 from forex_ai.runtime.ops import assess_runtime_health
 
@@ -19,14 +20,16 @@ def main() -> int:
         heartbeat_max_age_seconds=int(os.getenv("FOREX_AI_HEARTBEAT_MAX_AGE_SECONDS", "180")),
         min_free_bytes=int(os.getenv("FOREX_AI_MIN_FREE_BYTES", str(512 * 1024 * 1024))),
     )
-    print(json.dumps(asdict(report), sort_keys=True))
+    payload = asdict(report)
+    print(json.dumps(payload, sort_keys=True))
     if report.healthy:
         return 0
+    code = "OPS_HEALTH_FAILED"
     alert = build_alert(
         severity="CRITICAL",
-        code="OPS_HEALTH_FAILED",
+        code=code,
         summary=",".join(report.reasons) or "runtime health failed",
-        context=asdict(report),
+        context={**payload, "human_message": describe_error(code)},
     )
     spool_dir = Path(os.getenv("FOREX_AI_ALERT_SPOOL_DIR", str(cfg.db_path.parent / "alerts"))).expanduser()
     prune_stale_partials(spool_dir, patterns=("*.json.tmp",), min_age_seconds=90 * 60)

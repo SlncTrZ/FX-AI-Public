@@ -1,5 +1,5 @@
 """Tests for Forex-AI Telegram Notification Subsystem.
-Wing: ops | Topic: notifications | Updated: 2026-11-17 14:00
+Wing: ops | Topic: notifications | Updated: 2026-12-11 10:29
 """
 from __future__ import annotations
 
@@ -118,6 +118,17 @@ def test_format_order_close_loss() -> None:
     assert "-$75.50" in msg
     assert "-1.00R" in msg
     assert "Stop Loss (SL)" in msg
+
+
+def test_format_order_close_escapes_html_in_payload_fields() -> None:
+    msg = format_order_close(
+        strategy_name="S1", symbol="EURUSD", side="<tag>", close_price=1.09,
+        net_pnl_usd=5.0, net_pnl_r=1.0, close_reason="<b> & rule", holding_duration="<1m",
+    )
+
+    assert "&lt;TAG&gt;" in msg
+    assert "<code>&lt;b&gt; &amp; rule</code>" in msg
+    assert "<code>&lt;1m</code>" in msg
 
 
 def test_format_level_milestone_upgrade() -> None:
@@ -518,6 +529,26 @@ async def test_worker_process_one_success_archive(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_worker_unsupported_event_sends_safe_notice(tmp_path: Path) -> None:
+    spool_file = tmp_path / "unsupported.json"
+    spool_file.write_text(
+        json.dumps({"event_type": "future<event>", "data": {"error": "private diagnostic"}, "target_chat_id": 99}),
+        encoding="utf-8",
+    )
+    notifier = MagicMock(send_message=AsyncMock(return_value=True))
+    worker = NotificationWorker(notifier, spool_dir=tmp_path)
+
+    assert await worker.process_one(spool_file)
+
+    assert (worker.archive_dir / spool_file.name).is_file()
+    notifier.send_message.assert_awaited_once_with(
+        text="⚠️ Loại thông báo này chưa được hỗ trợ.\nMã lỗi: <code>NOTIFICATION_EVENT_UNSUPPORTED</code>",
+        parse_mode="html",
+        chat_id=99,
+    )
+
+
+@pytest.mark.anyio
 async def test_worker_corrupt_json_moves_to_failed(tmp_path: Path) -> None:
     spool_dir = tmp_path / "spool"
     spool_dir.mkdir(parents=True)
@@ -545,7 +576,7 @@ async def test_worker_process_spool_once_batch(tmp_path: Path) -> None:
     spool_dir = tmp_path / "spool"
     spooler = TelegramSpooler(spool_dir=spool_dir)
 
-    spooler.spool_custom("Msg 1")
+    spooler.spool_custom("**Msg 1**", parse_mode="md")
     spooler.spool_custom("Msg 2")
     spooler.spool_custom("Msg 3")
 
@@ -562,6 +593,7 @@ async def test_worker_process_spool_once_batch(tmp_path: Path) -> None:
     count = await worker.process_spool_once(limit=10)
     assert count == 3
     assert mock_client.send_message.await_count == 3
+    mock_client.send_message.assert_any_await(777, "**Msg 1**", parse_mode="md")
     # All files archived
     assert len(list(spool_dir.glob("*.json"))) == 0
 

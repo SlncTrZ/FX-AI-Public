@@ -1,5 +1,7 @@
 import {useState} from "react";
 import {releaseHeaders} from "./release";
+import {operatorRequestError} from "./http";
+import {OwnerErrorNotice} from "./OwnerErrorNotice";
 import type {StrategyControlItem,StrategyControlsState as State} from "./types";
 
 type Draft={
@@ -40,7 +42,9 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
  strategy:StrategyControlItem;state:State;owner:boolean;onSaved:()=>Promise<void>|void;
 }){
  const [draft,setDraft]=useState<Draft>(()=>initial(strategy));
- const [busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ const [validationError,setValidationError]=useState("");
+ const [error,setError]=useState<{cause:unknown;fallback:string}|null>(null);
  if(!owner)return null;
  const set=(key:keyof Draft)=>(event:{target:{value:string}})=>setDraft({...draft,[key]:event.target.value});
  const field=(key:keyof Draft,label:string,hint:string,type="text",options?:[string,string][],unit?:string)=>
@@ -54,20 +58,20 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
   </label>;
  const positive=(raw:string,label:string)=>{
   const value=Number(raw.replace(",","."));
-  if(!Number.isFinite(value)||value<=0)throw Error("Invalid "+label);
+  if(!Number.isFinite(value)||value<=0)throw Error(`Nhập số lớn hơn 0 cho mục ${label}.`);
   return value;
  };
  const save=async()=>{
   if(busy||!state.revision)return;
-  setError("");setMessage("");
+  setValidationError("");setError(null);setMessage("");
   const profile:Record<string,unknown>={taxonomy:draft.taxonomy||"personal"};
   try{
    profile.sizing_mode=draft.sizing||null;
    if(draft.sizing==="fixed_lot"){
     profile.risk_per_trade_pct=null;
-    profile.fixed_volume=draft.fixed.trim()?positive(draft.fixed,"fixed lot"):null;
+     profile.fixed_volume=draft.fixed.trim()?positive(draft.fixed,"khối lượng cố định"):null;
    }else{
-    profile.risk_per_trade_pct=draft.risk.trim()?positive(draft.risk,"risk %"):null;
+     profile.risk_per_trade_pct=draft.risk.trim()?positive(draft.risk,"tỷ lệ rủi ro mỗi lệnh"):null;
     profile.fixed_volume=null;
    }
    profile.level_policy=draft.level||null;
@@ -75,33 +79,36 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
    profile.allocated_capital_amount=draft.basis==="allocated"&&draft.allocated.trim()?draft.allocated.trim():null;
    if(draft.deriskMode){
     if(draft.deriskMode==="allow_derisk"&&(!draft.deriskAfter.trim()||!draft.deriskFactor.trim()||!draft.deriskMin.trim()))
-     throw Error("Allow De-risk needs after-losses, factor and minimum risk");
+     throw Error("Để tự giảm rủi ro, nhập số lệnh thua, hệ số giảm và tỷ lệ rủi ro tối thiểu.");
     profile.derisk=draft.deriskMode==="allow_derisk"?{
-     mode:"allow_derisk",de_risk_after_losses:positive(draft.deriskAfter,"loss count"),
-     de_risk_factor:positive(draft.deriskFactor,"factor"),min_effective_risk_pct:positive(draft.deriskMin,"minimum risk %"),
+     mode:"allow_derisk",de_risk_after_losses:positive(draft.deriskAfter,"số lệnh thua"),
+     de_risk_factor:positive(draft.deriskFactor,"hệ số giảm"),min_effective_risk_pct:positive(draft.deriskMin,"tỷ lệ rủi ro tối thiểu"),
     }:{mode:"exact_risk"};
    }else profile.derisk=null;
    const caps:Record<string,unknown>={};
-   if(draft.capsOrders.trim())caps.max_active_orders=positive(draft.capsOrders,"max orders");
-   if(draft.capsRisk.trim())caps.max_risk_per_trade_pct=positive(draft.capsRisk,"caps risk %");
-   if(draft.capsTotal.trim())caps.max_total_open_risk_pct=positive(draft.capsTotal,"caps total open risk %");
-   if(draft.capsDaily.trim())caps.daily_loss_limit_pct=positive(draft.capsDaily,"caps daily loss %");
-   if(draft.capsWeekly.trim())caps.weekly_loss_limit_pct=positive(draft.capsWeekly,"caps weekly loss %");
-   if(draft.capsDrawdown.trim())caps.max_drawdown_pct=positive(draft.capsDrawdown,"caps drawdown %");
+   if(draft.capsOrders.trim())caps.max_active_orders=positive(draft.capsOrders,"số lệnh tối đa");
+   if(draft.capsRisk.trim())caps.max_risk_per_trade_pct=positive(draft.capsRisk,"giới hạn rủi ro mỗi lệnh");
+   if(draft.capsTotal.trim())caps.max_total_open_risk_pct=positive(draft.capsTotal,"giới hạn tổng rủi ro lệnh mở");
+   if(draft.capsDaily.trim())caps.daily_loss_limit_pct=positive(draft.capsDaily,"giới hạn lỗ ngày");
+   if(draft.capsWeekly.trim())caps.weekly_loss_limit_pct=positive(draft.capsWeekly,"giới hạn lỗ tuần");
+   if(draft.capsDrawdown.trim())caps.max_drawdown_pct=positive(draft.capsDrawdown,"giới hạn sụt giảm vốn");
    profile.caps=Object.keys(caps).length?caps:null;
-  }catch(cause){setError(cause instanceof Error?cause.message:String(cause));return;}
+  }catch(cause){setValidationError(cause instanceof Error?cause.message:"Kiểm tra lại các giá trị đã nhập.");return;}
   setBusy(true);
+  let saved=false;
   try{
    const response=await fetch("/api/owner/instance-config",{method:"POST",credentials:"same-origin",
     signal:AbortSignal.timeout(35000),
     headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
     body:JSON.stringify({instance_id:strategy.id,instance_fingerprint:strategy.parameters_fingerprint,
      revision:state.revision,operating_profile:profile,verify_ack:true})});
+   if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status);
    const data=await response.json();
-   if(!response.ok)throw Error(String(data?.error??("HTTP "+response.status)));
-   setMessage(data?.result?.ack_verified?"APPLIED · WORKER ACK":"SAVED · PENDING WORKER ACK");
+   if(!data?.ok)throw operatorRequestError(data,response.status);
+   saved=true;
+   setMessage(data.result?.ack_verified?"Đã lưu · tiến trình giao dịch đã xác nhận áp dụng.":"Đã lưu · đang chờ tiến trình giao dịch xác nhận.");
    await onSaved();
-  }catch(cause){setError(cause instanceof Error?cause.message:String(cause));}
+  }catch(cause){setError({cause,fallback:saved?"Đã lưu hồ sơ nhưng không đọc lại được trạng thái.":"Không xác minh được việc lưu hồ sơ vận hành."});}
   finally{setBusy(false);}
  };
  return <div className="lc-profile-editor" role="group" aria-label={"Operating Profile "+strategy.id}>
@@ -122,7 +129,8 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
     {busy?"SAVING…":"SAVE OPERATING PROFILE"}
    </button>
    {message&&<span role="status" className="lc-profile-message">{message}</span>}
-   {error&&<span role="alert" className="lc-control-error">{error}</span>}
+   {validationError&&<span role="alert" className="lc-control-error">{validationError}</span>}
+   {error&&<OwnerErrorNotice error={error.cause} fallback={error.fallback}/>}
   </div>
  </div>;
 }

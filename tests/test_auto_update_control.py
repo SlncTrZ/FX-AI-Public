@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,17 @@ def test_auto_update_route_security_boundaries():
     assert "/api/owner/auto-update" in owner_gateway.OWNER_SETUP_WRITE
     assert "/api/owner/auto-update" in owner_gateway.CONTROL_ROUTES
     assert "/api/owner/auto-update" not in lan_gateway.READ_API
+
+
+def test_dashboard_entrypoint_can_check_release_from_outside_checkout(tmp_path):
+    entrypoint = Path(__file__).resolve().parents[1] / "scripts" / "run_dashboard.py"
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c",
+         "import runpy, sys; runpy.run_path(sys.argv[1]); from scripts.scheduled_update import check_remote_release",
+         str(entrypoint)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_public_edition_works_without_any_token_including_update_now(tmp_path):

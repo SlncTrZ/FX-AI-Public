@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 from forex_ai.dashboard.control import ControlDenied, change_control
+from forex_ai.dashboard.error_messages import describe_error
 
 
 def main() -> int:
@@ -32,6 +34,7 @@ def main() -> int:
         return 0
     except ControlDenied as exc:
         print(json.dumps({"ok": False, "reason": exc.reason}))
+        print(describe_error(exc.reason), file=sys.stderr)
         return 3
 
 

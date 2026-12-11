@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from html import escape
 import http.client
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,14 +24,18 @@ import re
 import secrets
 import socket
 import ssl
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
+# The packaged gateway may be launched directly from a sealed release tree.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from forex_ai.dashboard.error_messages import describe_error, with_error_message
+
 DEFAULT_SOCKET = f"/run/user/{getattr(os, 'getuid', lambda: 1000)()}/forex-ai-dashboard.sock"
 # Loopback defaults mirrored from forex_ai.runtime.local_transport (the
-# single source of truth); this script stays stdlib-only so it runs
-# under the runtime venv without importing the package.
+# single source of truth); the gateway has no trading runtime dependencies.
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_LOOPBACK_PORT = 18765
 TOKEN_FILENAME = "forex-ai-dashboard.token"
@@ -83,6 +88,10 @@ SESSIONS: dict[bytes, tuple[str, float, float, float]] = {}
 LOGIN_FORMS: dict[bytes, tuple[str, float]] = {}
 ATTEMPTS: dict[str, list[float]] = {}
 
+LOGIN_FAILURE = (
+    f"<p>{escape(describe_error('LOGIN_NOT_ACCEPTED'))}</p>"
+    "<details><summary>Chi tiết lỗi</summary><code>LOGIN_NOT_ACCEPTED</code></details>"
+)
 LOGIN_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -98,7 +107,7 @@ LOGIN_PAGE = """<!doctype html>
 <input type="hidden" name="challenge" value="__CHALLENGE__">
 <label>LAN VIEWER ACCOUNT<input name="username" autocomplete="username" required maxlength="64"></label>
 <label>PASSWORD<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>
-<p class="error">__ERROR__</p>
+<div class="error">__ERROR__</div>
 <button type="submit">UNLOCK VIEWER</button>
 </form>
 <p class="notice">Before entering a password, verify this server's self-signed
@@ -310,8 +319,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None) -> None:
         """Never reflect malformed HTTP method/requestline containing a POST body."""
         self.close_connection = True
-        body = json.dumps({"error": "HTTP_REQUEST_REJECTED"}).encode()
-        self.send_body(code, body, "application/json")
+        self.reply(code, {"error": "HTTP_REQUEST_REJECTED"})
 
     def send_body(self, status: int, body: bytes, content_type: str,
                   *, cookie: str | None = None) -> None:
@@ -334,13 +342,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def reply(self, code: int, payload: dict) -> None:
-        self.send_body(code, json.dumps(payload, separators=(",", ":")).encode(),
+        data = with_error_message(code, payload)
+        self.send_body(code, json.dumps(data, separators=(",", ":")).encode(),
                        "application/json")
 
     def html_login(self, *, incorrect: bool = False) -> None:
         nonce = issue_login_form(self.client_address[0])
         page = LOGIN_PAGE.replace("__CHALLENGE__", nonce).replace(
-            "__ERROR__", "LOGIN NOT ACCEPTED" if incorrect else "")
+            "__ERROR__", LOGIN_FAILURE if incorrect else "")
         self.send_body(200 if not incorrect else 401, page.encode(),
                        "text/html; charset=utf-8")
 
@@ -460,10 +469,11 @@ class Handler(BaseHTTPRequestHandler):
             backend.request("GET", self.path, headers=headers)
             response = backend.getresponse()
             mime = response.getheader("Content-Type", "application/octet-stream")
+            streaming_response = is_stream and response.status < 400
             self.send_response(response.status)
             self.send_header("Content-Type", mime)
-            self.send_header("Cache-Control", "no-cache, no-transform" if is_stream else "no-store")
-            if is_stream:
+            self.send_header("Cache-Control", "no-cache, no-transform" if streaming_response else "no-store")
+            if streaming_response:
                 self.send_header("X-Accel-Buffering", "no")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -473,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
                 "default-src 'none'; script-src 'self'; style-src 'self'; "
                 "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
                 "form-action 'none'; frame-ancestors 'none'")
-            if not is_stream:
+            if not streaming_response:
                 size_raw = response.getheader("Content-Length")
                 try:
                     size_int = int(size_raw) if size_raw is not None else -1
@@ -499,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
                         body_bytes = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 self.send_header("Content-Length", str(len(body_bytes)))
             self.end_headers()
-            if is_stream:
+            if streaming_response:
                 self.wfile.flush()
                 while True:
                     line = response.fp.readline()

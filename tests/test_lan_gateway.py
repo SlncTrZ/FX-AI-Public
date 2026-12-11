@@ -198,7 +198,9 @@ def test_opaque_origin_needs_same_origin_fetch_metadata_and_nonce(gateway):
 def test_login_fails_closed_on_invalid_env_password(gateway):
     nonce = get_form(gateway)
     code, headers, body = sign_in(gateway, nonce, password="deliberately-incorrect")
-    assert code == 401 and b"LOGIN NOT ACCEPTED" in body
+    assert code == 401
+    assert "Không đăng nhập được." in body.decode()
+    assert b"<code>LOGIN_NOT_ACCEPTED</code>" in body
     assert "Set-Cookie" not in headers
     nonce = get_form(gateway)
     code, _, _ = sign_in(gateway, nonce, username="invalid-user")

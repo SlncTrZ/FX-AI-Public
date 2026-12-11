@@ -1,5 +1,5 @@
 """Notification Spool Worker — Processes Spooled Telegram Alerts and Dispatches via Telethon.
-Wing: ops | Topic: notifications | Updated: 2026-11-17 14:00
+Wing: ops | Topic: notifications | Updated: 2026-12-11 10:29
 """
 from __future__ import annotations
 
@@ -83,10 +83,8 @@ class NotificationWorker:
             text = str(data.get("message", ""))
             parse_mode = str(data.get("parse_mode", "html"))
         else:
-            # Fallback for unrecognized event
-            logger.warning("Unrecognized event_type '%s', formatting as generic json", event_type)
-            formatted_data = json.dumps(data, ensure_ascii=False, indent=2)
-            text = f"📢 <b>THÔNG BÁO HỆ THỐNG [{event_type.upper()}]</b>\n<pre>{formatted_data}</pre>"
+            logger.warning("Unrecognized notification event (NOTIFICATION_EVENT_UNSUPPORTED)")
+            text = "⚠️ Loại thông báo này chưa được hỗ trợ.\nMã lỗi: <code>NOTIFICATION_EVENT_UNSUPPORTED</code>"
 
         return text, parse_mode
 

@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 from forex_ai import __version__ as PACKAGE_VERSION, release_identity
 from forex_ai.config import load_execution_enabled, load_risk_profile, load_runtime_config
 from forex_ai.dashboard.control import ControlDenied, arm_preflight, change_control
+from forex_ai.dashboard.error_messages import describe_reasons, with_error_message
 from forex_ai.dashboard.graph import read_execution_graph
 from forex_ai.dashboard.owner_controls import (
     apply_instance_config,
@@ -1043,7 +1044,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _json(self, code: int, data: dict):
-        self._send(code, json.dumps(data, ensure_ascii=False, default=str).encode())
+        payload = with_error_message(code, data)
+        self._send(code, json.dumps(payload, ensure_ascii=False, default=str).encode())
 
     def _trusted_host(self) -> bool:
         hosts = self.headers.get_all("Host", [])
@@ -1262,7 +1264,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, execution_switch_status())
             if path.path == "/api/owner/auto-update":
                 from forex_ai.dashboard.auto_update import read_auto_update_status
-                return self._json(200, read_auto_update_status())
+                status = read_auto_update_status()
+                receipt = status.get("last_receipt")
+                if isinstance(receipt, dict) and isinstance(receipt.get("reason"), str) and receipt["reason"]:
+                    status = {**status, "last_receipt": {
+                        **receipt, "reason_details": describe_reasons([receipt["reason"]]),
+                    }}
+                return self._json(200, {**status, "reason_details": describe_reasons(status["blockers"])})
             if path.path == "/api/owner/mt5-preview":
                 return self._json(200, preview_mt5_binding())
             if path.path == "/api/owner/services":
@@ -1345,9 +1353,11 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/api/owner/controls":
                 from forex_ai.dashboard.strategy_controls import read_execution_readiness, read_strategy_controls
                 db_path = load_runtime_config().db_path
+                controls = read_strategy_controls(db_path=db_path)
+                readiness = read_execution_readiness(db_path=db_path)
                 return self._json(200, {
-                    "controls": read_strategy_controls(db_path=db_path),
-                    "readiness": read_execution_readiness(db_path=db_path),
+                    "controls": controls,
+                    "readiness": {**readiness, "reason_details": describe_reasons(readiness["reasons"])},
                     "release": _release_info(),
                 })
             if path.path == "/api/execution-workflow":
@@ -1355,10 +1365,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, read_bound_execution_workflow(load_runtime_config()))
             if path.path == "/api/execution-readiness":
                 from forex_ai.dashboard.strategy_controls import read_execution_readiness
-                return self._json(200, read_execution_readiness(db_path=load_runtime_config().db_path))
+                readiness = read_execution_readiness(db_path=load_runtime_config().db_path)
+                return self._json(200, {**readiness, "reason_details": describe_reasons(readiness["reasons"])})
             if path.path == "/api/preflight":
                 result = arm_preflight()
-                return self._json(200, {"account_type": result.account_type, "ready": result.ready, "reasons":list(result.reasons)})
+                return self._json(200, {
+                    "account_type": result.account_type, "ready": result.ready,
+                    "reasons": list(result.reasons), "reason_details": describe_reasons(result.reasons),
+                })
             if path.path == "/api/portfolio-compliance":
                 return self._json(200, _read_portfolio_compliance(load_runtime_config().db_path))
             return self._json(404, {"error":"NOT_FOUND"})

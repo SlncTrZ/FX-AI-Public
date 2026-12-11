@@ -585,13 +585,14 @@ def main() -> int:
         print(json.dumps({"status":"blocked","reasons":[reason]}))
         return 0  # A deliberate permission denial is not a failed worker process.
     except Exception as exc:
+        error_code = "EXECUTION_WORKER_FAILED"
         log_audit_event(
             cfg.db_path,
             event_type="EXECUTION_RUNNER_BLOCKED",
             source="execution_runner",
-            payload={"error": f"{type(exc).__name__}: {exc}"},
+            payload={"error": error_code, "exception_type": type(exc).__name__},
         )
-        print(json.dumps({"status": "blocked", "reasons": [f"{type(exc).__name__}: {exc}"]}))
+        print(json.dumps({"status": "blocked", "reasons": [error_code]}))
         return 7
     finally:
         if coordinator is not None:

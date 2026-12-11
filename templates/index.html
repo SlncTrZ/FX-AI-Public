@@ -499,15 +499,17 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const data = await resp.json();
+                const data = await resp.json().catch(() => null);
 
-                if (data.status === 'success') {
+                if (resp.ok && data?.status === 'success') {
                     renderDashboard(data.result);
+                } else if (data?.status === 'error' && typeof data.message === 'string' && typeof data.error_code === 'string') {
+                    alert(`${data.message}\nMã lỗi: ${data.error_code}`);
                 } else {
-                    alert('Lỗi: ' + data.message);
+                    alert('Không đọc được phản hồi backtest.\nMã lỗi: BACKTEST_RESPONSE_INVALID');
                 }
-            } catch (err) {
-                alert('Lỗi kết nối máy chủ backtest: ' + err);
+            } catch {
+                alert('Không thể hoàn tất yêu cầu backtest. Hãy thử lại.\nMã lỗi: BACKTEST_CLIENT_FAILED');
             } finally {
                 loader.style.display = 'none';
                 btnText.innerText = 'Chạy Backtest Ngay';

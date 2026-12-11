@@ -206,10 +206,13 @@ def test_control_endpoint_rejects_csrf_without_mutation(site,headers,monkeypatch
 
 def test_invalid_json_never_invokes_control(site,monkeypatch):
     monkeypatch.setattr(server,"change_control",lambda *a,**kw:pytest.fail("mutating control handler invoked"))
-    code,_=_http("/api/control/arm","POST",{
+    code,body=_http("/api/control/arm","POST",{
         "Origin":"http://127.0.0.1:8765","Content-Type":"application/json","X-Forex-AI-Action":"operator-v1"
     },b'{"broken":',site)
     assert code==400
+    payload=json.loads(body)
+    assert payload["error"]=="INVALID_JSON"
+    assert payload["message"] and payload["message"]!=payload["error"]
 
 
 def test_log_scrubber_hides_account_secrets():
