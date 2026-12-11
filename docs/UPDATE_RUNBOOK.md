@@ -85,6 +85,11 @@ As the dedicated FX-AI OS user, `09 / OWNER CONTROLS` (or manual installation in
   drop-ins, source, shell history, browser payloads, or logs. `FOREX_AI_DB_PATH`,
   `FOREX_AI_CONFIG_DIR`, or `FOREX_AI_UPDATE_REPO` may be set in `auto-update.env`.
 
+`PUBLIC_SYNC_TOKEN` is a GitHub Actions secret on the private source repository.
+It lets the publishing workflow write the sanitized snapshot to the public
+repository. It is separate from the Private Full read token and is never
+required on a Public Edition installation.
+
 Default schedule: **Sunday 03:00 Asia/Ho_Chi_Minh (UTC+7)**. To change it per
 host, run `systemctl --user edit fx-ai-auto-update.timer`, using a drop-in like:
 

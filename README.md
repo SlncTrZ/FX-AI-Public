@@ -6,6 +6,15 @@ Hệ thống tách bạch rõ ràng quyền hạn: **Strategy Package** sở h�
 
 ---
 
+## Bản phân phối
+
+| Bản | Kho GitHub | Cập nhật |
+|---|---|---|
+| **Public Edition** | [`SlncTrZ/FX-AI-Public`](https://github.com/SlncTrZ/FX-AI-Public) | Bản công khai gồm 5 gói chiến lược starter; tải GitHub Release không cần token. |
+| **Private Full** | `SlncTrZ/FX-AI` (private) | Kho nguồn và kênh phát hành dành cho người được cấp quyền; updater dùng token đọc repo. |
+
+Public Edition nhận bản đã lọc một chiều từ repo nguồn và có lịch sử Git riêng. Xem [hướng dẫn cập nhật](docs/UPDATE_RUNBOOK.md#scheduled-pull-from-github-linux-demo-opt-in) để bật **AUTO UPDATE** hoặc chạy **UPDATE NOW**.
+
 ## Kiến trúc & Năng lực cốt lõi
 
 - **Lịch kinh tế:** `scan_candidates.py` và `fresh_revalidate` trong `execute_pending.py` chặn ENTRY bằng quy tắc `MACRO_EVENT_BLACKOUT`, mặc định 5 phút trước và 5 phút sau sự kiện (`FOREX_AI_CALENDAR_BLACKOUT_PRE_MINUTES` / `FOREX_AI_CALENDAR_BLACKOUT_POST_MINUTES`). Lịch nằm ngoài journal tài khoản và được kiểm tra mỗi 15 phút. Lịch thiếu, quá hạn hoặc chưa xác minh đủ phạm vi sẽ chặn ENTRY; SHADOW, `missed_setups_v1`, đóng lệnh, đối soát và watchdog không bị ảnh hưởng.
