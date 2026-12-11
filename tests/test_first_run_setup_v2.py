@@ -75,6 +75,37 @@ def test_risk_cas_validation_backup_and_preserves_authorization(fixture_config, 
             config_dir=fixture_config, db_path=tmp_path/"journal.db")
 
 
+def test_risk_cap_save_checks_symbol_override_before_writing(fixture_config, tmp_path):
+    from decimal import Decimal
+
+    from forex_ai.config import load_risk_profile
+
+    risk = fixture_config / "risk.yaml"
+    doc = yaml.safe_load(risk.read_bytes())
+    doc["symbol_overrides"]["XAUUSD"]["max_risk_per_trade_pct"] = "0.8"
+    risk.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    before = risk.read_bytes()
+
+    with pytest.raises(SetupDenied, match="SETTINGS_SYMBOL_OVERRIDE_EXCEEDS_ACCOUNT_CAP"):
+        apply_owner_settings(
+            _settings("risk", _rev(risk), max_risk_per_trade_pct="0.5"),
+            config_dir=fixture_config, db_path=tmp_path / "journal.db",
+        )
+    assert risk.read_bytes() == before
+    assert not list(fixture_config.glob("risk.yaml.bak-*"))
+    assert load_risk_profile(risk, symbol="XAUUSDm").max_risk_per_trade_pct == Decimal("0.8")
+
+    doc["symbol_overrides"]["XAUUSD"]["max_risk_per_trade_pct"] = "0.4"
+    risk.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    result = apply_owner_settings(
+        _settings("risk", _rev(risk), max_risk_per_trade_pct="0.5"),
+        config_dir=fixture_config, db_path=tmp_path / "journal.db",
+    )
+    assert result["status"] == "SAVED_RELOAD_REQUIRED"
+    assert load_risk_profile(risk).max_risk_per_trade_pct == Decimal("0.5")
+    assert load_risk_profile(risk, symbol="XAUUSDm").max_risk_per_trade_pct == Decimal("0.4")
+
+
 @pytest.mark.parametrize("field", ("kill_switch", "initial_deposit_v0", "execution_enabled",
                                    "password", "api_key"))
 def test_settings_cannot_change_authorization_baseline_or_credentials(fixture_config, tmp_path, field):

@@ -9,6 +9,7 @@ from forex_ai.config import PROJECT_ROOT
 from forex_ai.strategy.config import RunMode, StrategyConfigSnapshot, StrategySpec
 from forex_ai.strategy.contracts import StrategyConfig, StrategyVersion
 from forex_ai.strategy.package_manifest import verify_package
+from forex_ai.strategy.package_release import PACKAGE_ROOT, read_reviewed_pin_index
 from forex_ai.strategy.v3.package_loader import RegisteredPackage, load_verified_package
 
 
@@ -71,10 +72,12 @@ def package_spec(
 
 
 def package_snapshot(rel_paths: list[str] | None = None, *, run_mode: RunMode = RunMode.SHADOW) -> StrategyConfigSnapshot:
-    """Build a schema-4 StrategyConfigSnapshot from Strategy Packages."""
-    paths = rel_paths or [
-        str(p.relative_to(PROJECT_ROOT)).replace("\\", "/") for p in all_package_dirs()
-    ]
+    """Build a snapshot from the reviewed catalog unless packages are named explicitly."""
+    paths = rel_paths
+    if paths is None:
+        index = read_reviewed_pin_index(PROJECT_ROOT)
+        assert index is not None
+        paths = [f"{PACKAGE_ROOT}/{relative}" for relative in index.pins]
     strategies = {}
     for rel in paths:
         spec = package_spec(rel, run_mode=run_mode)

@@ -22,13 +22,12 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from forex_ai.config import load_runtime_config
+from forex_ai.config import load_runtime_config, resolve_risk_profile
 from forex_ai.execution.locking import file_lock
-from forex_ai.risk.profile import RiskProfile
 
 UTC = timezone.utc
 RISK_FIELDS = {
-    "max_risk_per_trade_pct": ("decimal", "Strategy-owned reference / legacy", "profile"),
+    "max_risk_per_trade_pct": ("decimal", "Account-wide ceiling per trade, calculated from current equity", "profile"),
     "max_total_open_risk_pct": ("decimal", "Monitor total portfolio risk", "profile"),
     "max_correlated_risk_pct": ("decimal", "Monitor correlated exposure", "profile"),
     "max_active_orders": ("int", "Legacy non-strategy-owned order cap", "profile"),
@@ -332,8 +331,18 @@ def apply_owner_settings(
                 raise SetupDenied("LEVEL_POLICY_INVALID") from exc
         if section == "risk":
             try:
-                RiskProfile.model_validate(doc["profile"])
-            except Exception as exc:
+                resolve_risk_profile(doc)
+                overrides = doc.get("symbol_overrides")
+                if overrides is not None:
+                    if not isinstance(overrides, dict) or any(
+                        not isinstance(symbol, str) or not symbol.strip() for symbol in overrides
+                    ):
+                        raise ValueError("INVALID_SYMBOL_RISK_OVERRIDES")
+                    for symbol in overrides:
+                        resolve_risk_profile(doc, symbol=symbol)
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                if str(exc) == "SYMBOL_OVERRIDE_EXCEEDS_ACCOUNT_CAP":
+                    raise SetupDenied("SETTINGS_SYMBOL_OVERRIDE_EXCEEDS_ACCOUNT_CAP") from exc
                 raise SetupDenied("SETTINGS_RISK_PROFILE_INVALID") from exc
         if section == "decision":
             calls = doc.get("invocation") or {}

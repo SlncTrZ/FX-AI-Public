@@ -179,7 +179,9 @@ def record_financial_policy_applied(db_path: Path, snapshot, *, worker: str,
                                     canonical_symbol: str, outcome, now: datetime) -> None:
     """Attest the policy resolved by a worker for its current bound broker account."""
     from forex_ai.risk.account_guard import account_fingerprint, account_matches
-    from forex_ai.risk.capital_profile import CapitalProfileError, resolve_instance_capital_policy
+    from forex_ai.risk.capital_profile import (
+        CapitalProfileError, blocking_capital_policy_violations, resolve_instance_capital_policy,
+    )
 
     if worker not in WORKERS:
         raise ValueError("UNKNOWN_STRATEGY_WORKER")
@@ -217,7 +219,7 @@ def record_financial_policy_applied(db_path: Path, snapshot, *, worker: str,
             try:
                 policy = resolve_instance_capital_policy(config, snapshot.operating_profile_for(sid),
                     account_fingerprint=account.identity_fingerprint, risk_profile=profile)
-                if not policy.violations:
+                if not blocking_capital_policy_violations(policy.violations):
                     evidence = {**payload, "effective_fingerprint": policy.fingerprint}
             except (CapitalProfileError, ValueError, TypeError):
                 pass
@@ -382,7 +384,9 @@ def _capital_profile_projection(config, op_raw, *, account_context, account_reas
         return {**out,"reason":"CAPITAL_SYMBOL_MAPPING_UNAVAILABLE"}
     canonical=config.symbols[0]
     broker,captured=account_context["mappings"][canonical]
-    from forex_ai.risk.capital_profile import resolve_instance_capital_policy,CapitalProfileError
+    from forex_ai.risk.capital_profile import (
+        CapitalProfileError, blocking_capital_policy_violations, resolve_instance_capital_policy,
+    )
     try:
         risk_profile=load_risk_profile(symbol=broker,canonical_symbol=canonical)
         eff=resolve_instance_capital_policy(config,op_raw,
@@ -392,7 +396,7 @@ def _capital_profile_projection(config, op_raw, *, account_context, account_reas
     expected = {"revision": revision, "account_fingerprint": account_context["account_fingerprint"],
                 "broker_symbol": broker, "risk_profile_fingerprint": risk_profile.fingerprint,
                 "effective_fingerprint": eff.fingerprint}
-    confirmed = acknowledged and not eff.violations and all(
+    confirmed = acknowledged and not blocking_capital_policy_violations(eff.violations) and all(
         _financial_receipt_matches(financial_receipts.get(worker), expected, now=now) for worker in WORKERS)
     status = "FINANCIAL_ACKNOWLEDGED" if confirmed else "CONFIG_ACKNOWLEDGED" if acknowledged else "SAVED_PREVIEW"
     return {**out,"status":status,"financial_acknowledged":confirmed,

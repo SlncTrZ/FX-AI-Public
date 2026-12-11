@@ -181,6 +181,7 @@ _MESSAGES = {
     "SETTINGS_MODEL_INVALID": "Tên mô hình không hợp lệ.",
     "SETTINGS_RECIPIENT_INVALID": "Người nhận thông báo không hợp lệ.",
     "SETTINGS_RISK_PROFILE_INVALID": "Cấu hình rủi ro không hợp lệ. Kiểm tra giới hạn trước khi lưu.",
+    "SETTINGS_SYMBOL_OVERRIDE_EXCEEDS_ACCOUNT_CAP": "Giới hạn rủi ro riêng của một mã vượt giới hạn tài khoản mới. Hãy giảm giới hạn riêng trước khi lưu.",
     "SETTINGS_DECISION_BUDGET_INVALID": "Ngân sách quyết định không hợp lệ. Kiểm tra giới hạn trước khi lưu.",
     "SETTINGS_CONFIG_TOO_LARGE": "Cài đặt vượt kích thước cho phép.",
     "SETTINGS_CREDENTIAL_KEY_PRESENT": "Thông tin xác thực phải được lưu qua trường xác thực chuyên dụng.",

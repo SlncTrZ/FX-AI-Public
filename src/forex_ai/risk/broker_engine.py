@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_FLOOR
 from typing import Any, Callable, Mapping
 
 from forex_ai.mt5.contracts import AccountSnapshot, BrokerPosition, SafetySnapshot, SymbolContract, TickSnapshot
+from forex_ai.risk.capital_profile import blocking_capital_policy_violations
 from forex_ai.risk.profile import RiskProfile
 from forex_ai.risk.price_normalization import normalize_executable_prices
 from forex_ai.risk.sizing_policy import load_sizing_policy
@@ -16,8 +17,6 @@ from forex_ai.risk.tiered_compound import TieredCompoundRiskEngine, resolve_leve
 
 D = Decimal
 
-# Instance/global cap overruns are handled by size-down, not by denial.
-_CAP_SIZING_VIOLATIONS = frozenset({"RISK_EXCEEDS_PER_TRADE_CAP", "RISK_EXCEEDS_TOTAL_OPEN_CAP"})
 # Provenance of the lifetime high-water mark used by the drawdown gate.
 LIFETIME_HWM_STATUSES = frozenset({
     "VERIFIED_SINCE_CHECKPOINT", "RECONCILED_NOT_CHECKPOINTED", "UNAVAILABLE",
@@ -404,12 +403,9 @@ class BrokerAwareRiskEngine:
         reasons: list[str] = []
         if candidate.capital_policy_error:
             reasons.append(candidate.capital_policy_error)
-        if effective_capital_policy is not None and getattr(effective_capital_policy, "violations", None):
-            for violation in effective_capital_policy.violations:
-                # Cap overruns are sizing bounds (SSOT-02 size-down), not denials.
-                if str(violation) in _CAP_SIZING_VIOLATIONS:
-                    continue
-                reasons.append(str(violation))
+        if effective_capital_policy is not None:
+            violations = getattr(effective_capital_policy, "violations", None) or ()
+            reasons.extend(blocking_capital_policy_violations(map(str, violations)))
 
         p = self.profile
         # Explicit sizing selects a sizing path; it never grants financial immunity.

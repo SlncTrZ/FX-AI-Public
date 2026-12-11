@@ -23,11 +23,17 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 _HUNDRED = Decimal("100")
+_CAP_SIZING_VIOLATIONS = frozenset({"RISK_EXCEEDS_PER_TRADE_CAP", "RISK_EXCEEDS_TOTAL_OPEN_CAP"})
+
+
+def blocking_capital_policy_violations(violations: Iterable[str]) -> tuple[str, ...]:
+    """Nominal risk above a cap is bounded during sizing; other violations block."""
+    return tuple(reason for reason in violations if reason not in _CAP_SIZING_VIOLATIONS)
 
 # Only these strategy parameter keys are financial inputs an Owner profile may
 # edit. Every other parameter (indicators, SL/TP geometry, exit logic) must stay

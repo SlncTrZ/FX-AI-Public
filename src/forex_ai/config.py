@@ -5,9 +5,12 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from forex_ai.risk.profile import RiskProfile
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRADING_SYMBOLS = ("XAUUSD", "EURUSD")
@@ -145,11 +148,20 @@ def load_risk_config(path: Path | None = None) -> dict[str, Any]:
     return _load_yaml(resolve_config_path("risk.yaml", path=path))
 
 
-def load_risk_profile(path: Path | None = None, symbol: str | None = None, *, canonical_symbol: str | None = None):
+def load_risk_profile(path: Path | None = None, symbol: str | None = None, *,
+                      canonical_symbol: str | None = None) -> RiskProfile:
     """Load the explicit V1 RiskProfile; no live-capable defaults are invented."""
+    return resolve_risk_profile(
+        _load_yaml(resolve_config_path("risk.yaml", path=path)),
+        symbol=symbol, canonical_symbol=canonical_symbol,
+    )
+
+
+def resolve_risk_profile(raw: dict[str, Any], *, symbol: str | None = None,
+                         canonical_symbol: str | None = None) -> RiskProfile:
+    """Validate a risk document using the worker's account and symbol rules."""
     from forex_ai.risk.profile import RiskProfile
 
-    raw = _load_yaml(resolve_config_path("risk.yaml", path=path))
     profile = raw.get("profile")
     if not isinstance(profile, dict):
         raise ValueError("risk profile is missing; execution remains disarmed")
@@ -157,12 +169,17 @@ def load_risk_profile(path: Path | None = None, symbol: str | None = None, *, ca
     if symbol:
         from decimal import Decimal
         from forex_ai.risk.portfolio_arbiter import normalize_symbol
-        configured = raw.get("symbol_overrides") or {}
+        configured = raw.get("symbol_overrides", {})
+        if configured is None:
+            configured = {}
         if not isinstance(configured, dict):
             raise ValueError("INVALID_SYMBOL_RISK_OVERRIDES")
         canonical = normalize_symbol(canonical_symbol or symbol)
-        overrides = dict(configured.get(canonical) or {})
-        overrides.update(configured.get(symbol) or {})
+        canonical_overrides = configured.get(canonical)
+        symbol_overrides = configured.get(symbol)
+        if any(value is not None and not isinstance(value, dict) for value in (canonical_overrides, symbol_overrides)):
+            raise ValueError("INVALID_SYMBOL_RISK_OVERRIDES")
+        overrides = {**(canonical_overrides or {}), **(symbol_overrides or {})}
         account_fields = {"max_total_open_risk_pct", "max_total_open_risk_amount", "max_active_orders",
             "daily_loss_limit_pct", "daily_loss_limit_amount", "weekly_loss_limit_pct", "weekly_loss_limit_amount",
             "max_drawdown_pct", "max_drawdown_amount", "max_correlated_risk_pct", "enabled", "kill_switch",
