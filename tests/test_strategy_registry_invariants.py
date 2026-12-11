@@ -9,15 +9,17 @@ from forex_ai.integration.engine import (
 )
 from forex_ai.strategy.config import RunMode, StrategyConfigSnapshot, StrategySpec
 from forex_ai.strategy.contracts import StrategyConfig, StrategyVersion
+from forex_ai.strategy.package_release import PACKAGE_ROOT, read_reviewed_pin_index
 from forex_ai.strategy.v3.registry import REGISTRY, StrategyRegistryError
-from tests.package_fixture import all_package_dirs, load_package, package_snapshot
+from tests.package_fixture import load_package, package_snapshot
 
 
-def test_all_packages_have_tested_bindings(monkeypatch):
+def test_reviewed_packages_have_production_bindings(monkeypatch):
+    index = read_reviewed_pin_index(PROJECT_ROOT)
+    assert index is not None
     packages = {}
-    for pkg_dir in all_package_dirs():
-        rel = str(pkg_dir.relative_to(PROJECT_ROOT)).replace("\\", "/")
-        pkg = load_package(rel)
+    for relative in index.pins:
+        pkg = load_package(f"{PACKAGE_ROOT}/{relative}")
         packages[pkg.descriptor.strategy_id] = pkg
 
     monkeypatch.setattr(REGISTRY, "ensure_loaded", lambda _root=None: None)
