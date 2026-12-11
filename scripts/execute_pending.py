@@ -38,7 +38,7 @@ from forex_ai.journal.db import initialize, log_audit_event
 from forex_ai.journal.integration_repository import latest_approved_risk_result, load_candidate
 from forex_ai.learning.steward_agent import cold_streak_directives, eligible_configs, load_active_steward_advisory
 from forex_ai.mt5.client import MT5Client
-from forex_ai.risk.account_guard import account_matches, assert_account_matches
+from forex_ai.risk.account_guard import AccountBindingError, account_matches, assert_account_matches
 from forex_ai.risk.broker_engine import effective_risk_profile, BrokerAwareRiskEngine
 from forex_ai.runtime.market_schedule import new_entries_allowed
 from forex_ai.runtime.resilience import MT5ResyncCoordinator
@@ -586,6 +586,11 @@ def main() -> int:
         return 0  # A deliberate permission denial is not a failed worker process.
     except Exception as exc:
         error_code = "EXECUTION_WORKER_FAILED"
+        if isinstance(exc, AccountBindingError) and exc.reason in {
+            "ACCOUNT_BINDING_INVALID", "ACCOUNT_BINDING_MISSING",
+            "ACCOUNT_IDENTITY_MISMATCH", "ACCOUNT_IDENTITY_UNAVAILABLE",
+        }:
+            error_code = exc.reason
         log_audit_event(
             cfg.db_path,
             event_type="EXECUTION_RUNNER_BLOCKED",

@@ -84,7 +84,7 @@ try{
  await detail.waitFor();
  const text=await detail.textContent();
  assert.match(text,/SAVE OPERATING PROFILE/);
- assert.match(text,/STATUS · (PINNED_PACKAGE|BUILT_IN_EXEMPT|NOT PROVIDED|CERTIFIED_FOR_CONTROLLED_USE)/);
+  assert.match(text,/Trạng thái · Gói đã xác minh phiên bản/);
  assert.doesNotMatch(text,/PF: N\/A/);
  evidence.checks.push("owner sees Operating Profile editor and evidence-backed certificate status");
 

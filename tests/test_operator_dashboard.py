@@ -210,7 +210,7 @@ def test_invalid_json_never_invokes_control(site,monkeypatch):
         "Origin":"http://127.0.0.1:8765","Content-Type":"application/json","X-Forex-AI-Action":"operator-v1"
     },b'{"broken":',site)
     assert code==400
-    payload=json.loads(body)
+    payload=json.loads(body.split(b"\r\n\r\n",1)[1])
     assert payload["error"]=="INVALID_JSON"
     assert payload["message"] and payload["message"]!=payload["error"]
 
