@@ -6,8 +6,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
-import sys
-from pathlib import Path
 
 from forex_ai.dashboard.execution_workflow import read_execution_workflow
 from forex_ai.journal.db import initialize, session
@@ -85,12 +83,15 @@ def test_unit_path_preflight_detects_existing_worker_failure_without_mutation(tm
     home=tmp_path/"home";home.mkdir()
     unit=home/"forex-ai-missed-quotes.service"
     script=home/"run_missed_quote_worker.py";script.write_text("print('no run')\n")
+    python=home/"bin/python"
+    python.parent.mkdir()
+    python.touch()
     # Actual production bug: WorkingDirectory points at a nonexistent tree.
     # Systemd units are POSIX; use slash paths even with WindowsPath fixtures.
     unit.write_text(
         f"[Service]\nWorkingDirectory={(home/'apps/current').as_posix()}\n"
         "ExecStart=/usr/bin/env FOREX_AI_EXECUTION_ENABLED=0 "
-        f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"\n',
+        f'"{python.as_posix()}" "{script.as_posix()}"\n',
         encoding="utf-8",
     )
     before=(unit.read_bytes(),journal.read_bytes())

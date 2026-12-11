@@ -1,9 +1,11 @@
 """Broker-inert regression tests for safe default runtime selection."""
+import json
 from pathlib import Path
 
 import pytest
 
 from forex_ai import config
+from forex_ai.strategy.config import load_strategy_snapshot
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,8 +99,15 @@ def test_strategy_bindings_are_byte_identical():
         data = (ROOT / "config" / name).read_bytes().replace(b"\r\n", b"\n")
         return hashlib.sha256(data).hexdigest()
 
-    assert digest("strategy.yaml") == STRATEGY_YAML_SHA256
-    assert digest("strategy.last-good.yaml") == STRATEGY_YAML_SHA256
+    active = digest("strategy.yaml")
+    assert digest("strategy.last-good.yaml") == active
+    channel = json.loads((ROOT / "config/update-channel.json").read_text(encoding="utf-8"))
+    if channel["edition"] == "public":
+        strategies = load_strategy_snapshot(ROOT / "config/strategy.yaml", allow_last_good=False).strategies
+        assert len(strategies) == 5
+        assert all(spec.run_mode.value == "shadow" for spec in strategies.values())
+    else:
+        assert active == STRATEGY_YAML_SHA256
 
 
 def test_fresh_scratch_journal_control_defaults_to_disarm_and_kill(tmp_path):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,12 @@ def test_engine_has_no_v1_or_v2_imports_and_evaluators_are_package_backed():
             assert not node.module.startswith("forex_ai.strategy.v1")
             assert not node.module.startswith("forex_ai.strategy.v2")
     evaluators = dict(engine_mod.strategy_evaluators())
-    assert len(evaluators) >= 15
+    channel = json.loads((PROJECT_ROOT / "config/update-channel.json").read_text(encoding="utf-8"))
+    if channel["edition"] == "public":
+        assert len(evaluators) == 5
+        assert set(evaluators) == {spec.config.version.strategy_id for spec in bundled_strategy_snapshot().strategies.values()}
+    else:
+        assert len(evaluators) >= 15
     assert all(callable(fn) for fn in evaluators.values())
 
 
