@@ -320,7 +320,7 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
        <p>Hồ sơ vốn · {(s.capital_profile?.taxonomy||"original").toUpperCase()} · {PROFILE_STATES.get(s.capital_profile?.status??"UNAVAILABLE")}{s.capital_profile?.sizing_mode?" · SIZING: "+s.capital_profile.sizing_mode.toUpperCase():""}{s.capital_profile?.risk_per_trade_pct!=null?" · Rủi ro: "+s.capital_profile.risk_per_trade_pct+"%":""}</p>
        {s.capital_profile?.status==="UNAVAILABLE"&&<>
         <OwnerErrorNotice error={s.capital_profile.reason} fallback="Chưa đủ dữ liệu tài khoản để xác minh hồ sơ vốn."/>
-        {s.capital_profile.operating_profile?.risk_per_trade_pct!=null&&<p>Rủi ro đã lưu: {s.capital_profile.operating_profile.risk_per_trade_pct}%</p>}
+         {!s.capital_profile.owner_sizing_budget&&s.capital_profile.operating_profile?.risk_per_trade_pct!=null&&<p>Rủi ro đã lưu: {s.capital_profile.operating_profile.risk_per_trade_pct}%</p>}
        </>}
       {s.parameters&&typeof s.parameters==="object"&&<>
        {s.editable_financial_keys&&s.editable_financial_keys.length>0&&<p className="lc-editable-keys">FINANCIAL INPUTS · {s.editable_financial_keys.join(", ")}</p>}

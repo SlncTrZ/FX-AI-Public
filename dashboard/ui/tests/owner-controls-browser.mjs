@@ -27,14 +27,6 @@ try{
   throw Error("MODE_NOT_APPLIED: "+id+" != "+value);
  };
  const profileOf=async id=>(await (await page.request.get(base+"/fixture/profile?instance="+encodeURIComponent(id))).json()).operating_profile;
- const waitProfile=async(id,predicate)=>{
-  for(let i=0;i<120;i++){
-   const profile=await profileOf(id);
-   if(profile&&predicate(profile))return profile;
-   await new Promise(ok=>setTimeout(ok,250));
-  }
-  throw Error("PROFILE_NOT_APPLIED: "+id);
- };
  page.on("pageerror",e=>evidence.errors.push(e.message));
  await page.goto(base);
  await page.waitForFunction(()=>document.querySelectorAll(".lc-pulse-cell").length>=112,null,{timeout:15000});
@@ -83,29 +75,22 @@ try{
  const detail=first.locator(".lc-strategy-detail");
  await detail.waitFor();
  const text=await detail.textContent();
- assert.match(text,/SAVE OPERATING PROFILE/);
+ assert.match(text,/Risk tính lot lấy từ Max Risk\/Trade/);
   assert.match(text,/Trạng thái · Gói đã xác minh phiên bản/);
  assert.doesNotMatch(text,/PF: N\/A/);
- evidence.checks.push("owner sees Operating Profile editor and evidence-backed certificate status");
+ evidence.checks.push("owner sees the account sizing authority and evidence-backed package status");
 
  const capsBefore=(await profileOf(id)).caps;
  for(const key of ["max_active_orders","max_risk_per_trade_pct","max_total_open_risk_pct",
   "daily_loss_limit_pct","weekly_loss_limit_pct","max_drawdown_pct"])
   assert.ok(capsBefore[key]!=null,"fixture must seed all six caps: "+key);
- await detail.locator('input[aria-label="Risk per trade"]').fill("1.5");
- const saving=detail.getByRole("button",{name:"SAVE OPERATING PROFILE"}).click();
- const profileAfter=await waitProfile(id,p=>String(p.risk_per_trade_pct)==="1.5");
- const capsAfter=profileAfter.caps;
- for(const key of ["max_active_orders","max_risk_per_trade_pct","max_total_open_risk_pct",
-  "daily_loss_limit_pct","weekly_loss_limit_pct","max_drawdown_pct"])
-  assert.equal(Number(capsAfter[key]),Number(capsBefore[key]),"hidden cap changed: "+key);
- await page.request.get(base+"/fixture/ack");
- await saving;
+ assert.equal(await detail.locator('input[aria-label="Risk per trade"]').count(),0);
+ assert.equal(await detail.getByRole("button",{name:"SAVE OPERATING PROFILE"}).count(),0);
  const strategies=await (await page.request.get(base+"/api/strategies")).json();
  const saved=strategies.strategies.find(s=>s.id===id);
  assert.equal(Number(saved?.capital_profile?.operating_profile?.caps?.max_active_orders),Number(capsBefore.max_active_orders));
- assert.equal(Number(saved?.capital_profile?.operating_profile?.risk_per_trade_pct),1.5);
- evidence.checks.push("profile save changes risk per trade and preserves hidden caps after worker ACK");
+ assert.equal(saved?.capital_profile?.owner_sizing_budget,true);
+ evidence.checks.push("account-controlled sizing hides the obsolete instance input and preserves stored caps");
  await page.screenshot({path:out+"/owner-controls.png"});
  assert.deepEqual(evidence.errors,[]);
  writeFileSync(out+"/evidence.json",JSON.stringify(evidence,null,2));

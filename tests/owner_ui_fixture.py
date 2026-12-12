@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, parse_qs
 from forex_ai.dashboard import server as api
 from forex_ai.dashboard.market_projection import read_research_events
 from forex_ai.dashboard.strategy_controls import record_strategy_applied, record_terminal_readiness
-from forex_ai.journal.db import initialize, log_audit_event
+from forex_ai.journal.db import initialize, log_audit_event, session
 from forex_ai.journal.integration_repository import TradingControlState, save_trading_control, load_trading_control
 from forex_ai.strategy.config import load_strategy_snapshot, bundled_strategy_snapshot
 
@@ -52,6 +52,22 @@ def main():
     active.write_text(yaml.safe_dump(raw))
     os.environ.update(FOREX_AI_DB_PATH=str(db),FOREX_AI_STRATEGY_CONFIG=str(active),FOREX_AI_EXECUTION_ENABLED="true")
     initialize(db)
+    from forex_ai.mt5.contracts import canonical_fingerprint
+    from forex_ai.risk.account_guard import bind_account
+    fixture_account = {"login": 991, "server": "Offline-Owner", "currency": "USD"}
+    bind_account(fixture_account, path=root / "account_fingerprint")
+    from forex_ai.risk import account_guard
+    account_guard.DEFAULT_FINGERPRINT_PATH = root / "account_fingerprint"
+
+    def seed_capital_evidence():
+        at = datetime.now(UTC).isoformat()
+        with session(db) as con:
+            con.execute("INSERT INTO accounts(timestamp,login,server,currency,balance,equity,raw_json) VALUES(?,?,?,?,?,?,?)",
+                (at, fixture_account["login"], fixture_account["server"], fixture_account["currency"], 1000, 1000, "{}"))
+            con.execute("INSERT INTO runtime_heartbeats(timestamp_utc,health_state,reason,payload_json) VALUES(?,'HEALTHY','SYNC_COMPLETE',?)",
+                (at, json.dumps({"symbols": {"XAUUSD": "XAUUSDm", "BTCUSD": "BTCUSDm", "EURUSD": "EURUSDm"},
+                 "account_identity_fingerprint": canonical_fingerprint(fixture_account),
+                 "account_captured_at_utc": at, "account_currency": "USD"})))
     save_trading_control(db,TradingControlState(armed=True,kill_switch=False,reason="ISOLATED_BROWSER_FIXTURE"))
     def load_active_snapshot():
         # Owner controls hold a crash marker while YAML+audit commit; a probe may
@@ -68,6 +84,7 @@ def main():
         raise last
 
     def ack():
+        seed_capital_evidence()
         snapshot = load_active_snapshot()
         for worker in ("candidate_scanner","execution_worker"):
             record_strategy_applied(db,snapshot,worker=worker)

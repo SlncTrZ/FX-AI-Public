@@ -221,7 +221,8 @@ export interface StrategyCapitalProfile {
    caps?: { max_active_orders?: number | string | null; max_risk_per_trade_pct?: number | string | null; max_total_open_risk_pct?: number | string | null; daily_loss_limit_pct?: number | string | null; weekly_loss_limit_pct?: number | string | null; max_drawdown_pct?: number | string | null } | null;
    revision?: number | null;
   } | null;
- risk_per_trade_pct?: number | null;
+  risk_per_trade_pct?: number | null;
+  owner_sizing_budget?: boolean;
  sizing_mode?: string;
  capital_basis?: string;
  min_lot_floor?: string;

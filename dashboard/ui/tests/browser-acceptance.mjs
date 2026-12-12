@@ -299,7 +299,8 @@ try{
  assert.equal(observed.revision,strategyRevision);
  assert.equal(observed.applied_revision,observed.revision);
  assert.equal(observed.applied,true);assert.equal(observed.compatible,true);
- await own.getByRole("dialog").getByRole("textbox").fill("ARM");
+ assert.equal(await own.getByRole("dialog").getByRole("textbox").count(),0);
+ assert.equal(owner.controls(),0,"Opening the dialog must not send a control request");
  await own.getByRole("button",{name:"CONFIRM",exact:true}).click();
  const authorization=own.getByRole("dialog",{name:"Trading authorization"});
  await authorization.getByRole("alert").getByText("Không thể hoàn tất thao tác điều khiển.").waitFor();
@@ -308,14 +309,13 @@ try{
  assert.equal(owner.controls(),1);
  assert.deepEqual(owner.controlRequests(),[{path:"/api/control/arm",method:"POST",body:{confirmation:"ARM",revision:observed.revision}}]);
  await own.getByRole("button",{name:"Close",exact:true}).click();
- // Missing strategy evidence must fail closed even with exact operator confirmation.
+ // Missing strategy evidence must still disable the confirmation button.
  owner.setStrategyEvidence(false);
  await openControls(own);
  await own.getByRole("button",{name:"ARM",exact:true}).click();
  await authorization.getByRole("alert").waitFor();
  await authorization.getByText("Chi tiết lỗi",{exact:true}).click();
  await authorization.getByText("STRATEGY_CONFIG_PENDING_WORKER_ACK",{exact:true}).waitFor();
- await own.getByRole("dialog").getByRole("textbox").fill("ARM");
  assert.equal(await own.getByRole("button",{name:"CONFIRM",exact:true}).isDisabled(),true);
  assert.equal(owner.controls(),1,"Missing evidence must not send a control request");
  await own.getByRole("button",{name:"Close",exact:true}).click();

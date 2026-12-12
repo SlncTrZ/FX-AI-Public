@@ -74,6 +74,12 @@ function collectReasons(details: Record<string, unknown>): string[] {
 }
 
 function describeReason(code: string, details: Record<string, unknown>): string | null {
+ if (code === "INCONSISTENT_OFFSET_SAMPLES") {
+  return "Chưa xác minh được đồng hồ broker: các mẫu tick lệch giờ không nhất quán.";
+ }
+ if (code === "MARKET_CLOSED_OR_STATIC_TICKS" || code === "INSUFFICIENT_UPDATING_TICKS") {
+  return "Chưa đủ tick đang cập nhật để xác minh đồng hồ broker.";
+ }
  if (code.startsWith("SYMBOL_MAPPING_UNRESOLVED:")) {
   const base = code.slice("SYMBOL_MAPPING_UNRESOLVED:".length) || "mã giao dịch";
   if (base.toUpperCase() === "XAUUSD") return "Chưa chọn được mã vàng của broker; bỏ qua lượt xử lý này.";

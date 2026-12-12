@@ -28,6 +28,7 @@ from typing import Any, Iterable, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 _HUNDRED = Decimal("100")
+OWNER_SIZING_BUDGET_FACTOR = Decimal("0.95")
 _CAP_SIZING_VIOLATIONS = frozenset({"RISK_EXCEEDS_PER_TRADE_CAP", "RISK_EXCEEDS_TOTAL_OPEN_CAP"})
 
 
@@ -385,6 +386,7 @@ class EffectiveCapitalPolicy:
     violations: tuple[str, ...] = ()
     account_fingerprint: str = field(default="")
     declared_caps: InstanceCaps = field(default_factory=InstanceCaps)
+    owner_sizing_budget: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
@@ -431,6 +433,8 @@ class EffectiveCapitalPolicy:
         }
         if self.declared_caps.max_total_open_risk_pct is not None or self.declared_caps.max_active_orders is not None:
             payload["declared_caps"] = self.declared_caps.as_dict()
+        if self.owner_sizing_budget:
+            payload["owner_sizing_budget_factor"] = str(OWNER_SIZING_BUDGET_FACTOR)
         return _digest(payload)
 
 
@@ -462,6 +466,7 @@ def resolve_effective_policy(
     original: OriginalPresetProfile,
     operating: OperatingProfile | None,
     limits: GlobalLimits,
+    use_owner_sizing_budget: bool = False,
 ) -> EffectiveCapitalPolicy:
     """Merge Original + Operating + global limits with downward-only caps.
 
@@ -498,6 +503,17 @@ def resolve_effective_policy(
         caps_values[name] = _pick(getattr(operating_caps, name), getattr(original_caps, name),
                                   f"caps.{name}", provenance)
 
+    owner_sizing_budget = (
+        use_owner_sizing_budget and limits.max_risk_per_trade_pct is not None
+        and sizing_mode in (SizingMode.RISK_BUDGET, SizingMode.TIERED_COMPOUND)
+    )
+    if owner_sizing_budget:
+        sizing_mode = SizingMode.RISK_BUDGET
+        risk_pct = limits.max_risk_per_trade_pct
+        level_policy = LevelPolicy.OFF
+        for name in ("sizing_mode", "risk_per_trade_pct", "level_policy"):
+            provenance[name] = "owner_account_budget"
+
     if sizing_mode is SizingMode.FIXED_LOT and risk_pct is not None:
         raise CapitalProfileError("FIXED_LOT_FORBIDS_RISK_PCT")
     if sizing_mode not in (SizingMode.FIXED_LOT, None) and fixed_volume is not None:
@@ -508,7 +524,7 @@ def resolve_effective_policy(
         raise CapitalProfileError("LEVEL_POLICY_REQUIRES_RISK_BUDGET")
     if capital_basis is CapitalBasis.ALLOCATED and allocated is None:
         raise CapitalProfileError("ALLOCATED_CAPITAL_AMOUNT_REQUIRED")
-    if (risk_pct is not None and derisk is not None
+    if (not owner_sizing_budget and risk_pct is not None and derisk is not None
             and derisk.mode is DeRiskMode.ALLOW_DERISK
             and derisk.min_effective_risk_pct is not None
             and risk_pct < derisk.min_effective_risk_pct):
@@ -579,6 +595,7 @@ def resolve_effective_policy(
         global_limits_fingerprint=limits.fingerprint,
         violations=tuple(violations),
         declared_caps=declared_caps,
+        owner_sizing_budget=owner_sizing_budget,
     )
 
 
@@ -819,4 +836,5 @@ def resolve_instance_capital_policy(
         max_drawdown_pct=risk_profile.max_drawdown_pct,
         max_active_orders=risk_profile.max_active_orders,
     )
-    return resolve_effective_policy(original=original, operating=operating, limits=limits)
+    return resolve_effective_policy(original=original, operating=operating, limits=limits,
+                                    use_owner_sizing_budget=True)

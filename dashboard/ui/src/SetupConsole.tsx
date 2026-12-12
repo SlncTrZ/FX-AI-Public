@@ -86,7 +86,7 @@ function normalize(key:string,value:string|boolean):string|number|boolean {
 }
 type FieldPresentation={label:string;help:string;unit?:string};
 const FIELD_PRESENTATION:Record<string,FieldPresentation>={
- max_risk_per_trade_pct:{label:"Max Risk/Trade (%)",help:"Account-wide ceiling per trade, based on current equity. Strategy limits can be lower.",unit:"%"},
+ max_risk_per_trade_pct:{label:"Max Risk/Trade (%)",help:"Ngân sách mỗi lệnh theo equity. Sizing theo phần trăm dùng tối đa 95% ngân sách để chừa dự phòng.",unit:"%"},
  max_total_open_risk_pct:{label:"Max Open Risk (%)",help:"Reference limit for the total risk of open positions.",unit:"%"},
  max_correlated_risk_pct:{label:"Max Correlated Risk (%)",help:"Reference limit for positions exposed to similar market moves.",unit:"%"},
  max_active_orders:{label:"Max Active Orders",help:"Reference order limit. Strategy-specific limits still apply."},

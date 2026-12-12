@@ -148,6 +148,28 @@ def test_account_switch_and_cross_worker_propagation(tmp_path: Path, monkeypatch
     assert broker_utc_offset_seconds() == 0
 
 
+def test_weekend_clock_probe_ignores_static_symbol_without_ignoring_active_conflict(tmp_path):
+    start = 1_764_864_000_000
+    for conflict, expected in ((False, "VERIFIED"), (True, "UNVERIFIED")):
+        symbols = ("XAUUSDc", "BTCUSDc", "EURUSDc")
+        now = iter([start + i * 10 for i in range(10)])
+        ticks = {
+            "XAUUSDc": iter([start - 26_000_000] * 3),
+            "BTCUSDc": iter([start, start + 30, start + 60]),
+            "EURUSDc": iter([start + 3_600_000 + i * 30 if conflict else start - 25_000_000
+                            for i in range(3)]),
+        }
+        state = probe_and_sync_broker_clock(
+            lambda symbol: {"time_msc": next(ticks[symbol])}, symbols=symbols,
+            account_fingerprint="fixture", server="Broker", interval_seconds=0,
+            now_ms_fn=lambda: next(now), path=tmp_path / "broker-clock.json",
+        )
+        assert state.status == expected
+        if conflict:
+            assert state.reason == "INCONSISTENT_OFFSET_SAMPLES"
+        else:
+            assert state.offset_seconds == 0 and state.sample_count == 3
+
 def test_sync_coordinator_preserves_account_for_gmt2_auto_calibration(tmp_path: Path, monkeypatch):
     """Regression: GMT+2 first sync fails with CLOCK_DRIFT_FUTURE_TICK before broker-clock.json exists.
 

@@ -291,7 +291,7 @@ def probe_and_sync_broker_clock(
 ) -> BrokerClockState:
     """Sample live raw MT5 ticks over multiple rounds, verify offset, and persist."""
     clock_ms = now_ms_fn or (lambda: int(time.time() * 1000))
-    samples: list[TickClockSample] = []
+    samples_by_symbol: dict[str, list[TickClockSample]] = {}
     for r in range(max(1, rounds)):
         if r > 0 and interval_seconds > 0:
             sleep_fn(interval_seconds)
@@ -304,7 +304,32 @@ def probe_and_sync_broker_clock(
             if t_msc is None and raw.get("time") is not None:
                 t_msc = int(raw["time"]) * 1000
             if t_msc is not None and int(t_msc) > 0:
-                samples.append(TickClockSample(symbol=str(sym), broker_time_ms=int(t_msc), observed_utc_ms=observed))
+                samples_by_symbol.setdefault(sym, []).append(
+                    TickClockSample(symbol=str(sym), broker_time_ms=int(t_msc), observed_utc_ms=observed)
+                )
+    # A closed symbol can return Friday's quote alongside an active weekend feed.
+    # Use only streams that advance during this probe; conflicting active streams
+    # still go through the same spread check and cannot verify an offset.
+    advancing = [stream for stream in samples_by_symbol.values()
+                 if len({sample.broker_time_ms for sample in stream}) > 1]
+    samples = [sample for stream in advancing for sample in stream]
+    if not samples:
+        # Keep the existing static/insufficient distinction without letting
+        # different stale timestamps across symbols appear to be movement.
+        samples = max(samples_by_symbol.values(), key=len, default=[])
+    if any(a.broker_time_ms > b.broker_time_ms for stream in advancing for a, b in zip(stream, stream[1:])):
+        state = BrokerClockState(
+            account_fingerprint=account_fingerprint,
+            server=server,
+            status="UNVERIFIED",
+            offset_seconds=None,
+            sample_count=len(samples),
+            distinct_tick_times=len({sample.broker_time_ms for sample in samples}),
+            verified_at_utc=datetime.fromtimestamp(clock_ms() / 1000.0, timezone.utc).isoformat(),
+            reason="INCONSISTENT_OFFSET_SAMPLES",
+        )
+        save_broker_clock_state(state, path=path)
+        return state
     state = verify_broker_clock_samples(
         samples,
         account_fingerprint=account_fingerprint,

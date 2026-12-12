@@ -40,8 +40,9 @@ test("build fingerprint exactly binds package lock and React source",()=>{
 
 test("market presentation preserves the owner authorization protocol",()=>{
  const source=fs.readFileSync(path.join(root,"src/LiveCockpit.tsx"),"utf8");
- for(const text of ["X-Forex-AI-Action","CONTROL_NOT_ACKNOWLEDGED","capabilityScope","disabled={ !ownerControls }".replaceAll(" ",""),"confirmation:confirm"])
+ for(const text of ["X-Forex-AI-Action","CONTROL_NOT_ACKNOWLEDGED","capabilityScope","disabled={ !ownerControls }".replaceAll(" ",""),"confirmation:expect","confirmation: \"RESET SESSION\""])
   assert.ok(source.includes(text),text);
+ assert.doesNotMatch(source,/EXACT CONFIRMATION|Nhập chính xác/);
  assert.match(source,/SYSTEM DEGRADED/);
   assert.match(source,/status\?\.health\.reasons\.map\(reason\s*=>\s*<OwnerErrorNotice\b[^>]*error=\{reason\}/);
 });

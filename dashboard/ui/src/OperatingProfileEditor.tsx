@@ -46,6 +46,10 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
  const [validationError,setValidationError]=useState("");
  const [error,setError]=useState<{cause:unknown;fallback:string}|null>(null);
  if(!owner)return null;
+ if(strategy.capital_profile?.owner_sizing_budget)return <div className="lc-profile-editor" role="group" aria-label={"Operating Profile "+strategy.id}>
+  <strong>OPERATING PROFILE</strong>
+  <p>Risk tính lot lấy từ Max Risk/Trade ở cấu hình tài khoản.</p>
+ </div>;
  const set=(key:keyof Draft)=>(event:{target:{value:string}})=>setDraft({...draft,[key]:event.target.value});
  const field=(key:keyof Draft,label:string,hint:string,type="text",options?:[string,string][],unit?:string)=>
   <label className="lc-profile-field">
@@ -71,7 +75,7 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
     profile.risk_per_trade_pct=null;
      profile.fixed_volume=draft.fixed.trim()?positive(draft.fixed,"khối lượng cố định"):null;
    }else{
-     profile.risk_per_trade_pct=draft.risk.trim()?positive(draft.risk,"tỷ lệ rủi ro mỗi lệnh"):null;
+      profile.risk_per_trade_pct=draft.risk.trim()?positive(draft.risk,"tỷ lệ rủi ro mỗi lệnh"):null;
     profile.fixed_volume=null;
    }
    profile.level_policy=draft.level||null;
@@ -120,7 +124,7 @@ export function OperatingProfileEditor({strategy,state,owner,onSaved}:{
   <fieldset className="lc-profile-section">
    <legend>Position sizing</legend>
    <div className="lc-profile-grid">
-    {field("risk","Risk per trade","Percent of capital risked on one entry","number",undefined,"%")}
+     {field("risk","Risk per trade","Percent of capital risked on one entry","number",undefined,"%")}
    </div>
   </fieldset>
 

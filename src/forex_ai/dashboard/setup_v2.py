@@ -27,7 +27,7 @@ from forex_ai.execution.locking import file_lock
 
 UTC = timezone.utc
 RISK_FIELDS = {
-    "max_risk_per_trade_pct": ("decimal", "Account-wide ceiling per trade, calculated from current equity", "profile"),
+    "max_risk_per_trade_pct": ("decimal", "Account equity budget per trade; percentage sizing leaves 5% headroom", "profile"),
     "max_total_open_risk_pct": ("decimal", "Monitor total portfolio risk", "profile"),
     "max_correlated_risk_pct": ("decimal", "Monitor correlated exposure", "profile"),
     "max_active_orders": ("int", "Legacy non-strategy-owned order cap", "profile"),

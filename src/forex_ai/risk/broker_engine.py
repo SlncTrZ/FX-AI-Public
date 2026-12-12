@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_FLOOR
 from typing import Any, Callable, Mapping
 
 from forex_ai.mt5.contracts import AccountSnapshot, BrokerPosition, SafetySnapshot, SymbolContract, TickSnapshot
-from forex_ai.risk.capital_profile import blocking_capital_policy_violations
+from forex_ai.risk.capital_profile import OWNER_SIZING_BUDGET_FACTOR, blocking_capital_policy_violations
 from forex_ai.risk.profile import RiskProfile
 from forex_ai.risk.price_normalization import normalize_executable_prices
 from forex_ai.risk.sizing_policy import load_sizing_policy
@@ -751,6 +751,11 @@ class BrokerAwareRiskEngine:
             if instance_cap is not None:
                 hard_trade_caps.append(self._pct_amount(basis_equity, instance_cap))
         hard_trade_budget = min(hard_trade_caps) if hard_trade_caps else None
+        owner_sizing_budget = bool(getattr(effective_capital_policy, "owner_sizing_budget", False))
+        if owner_sizing_budget and hard_trade_budget is not None:
+            # Leave headroom for model error without rounding money to a currency-specific grid.
+            hard_trade_budget *= OWNER_SIZING_BUDGET_FACTOR
+            per_trade_budget = min(per_trade_budget, hard_trade_budget)
         sizing_budget = per_trade_budget
         is_fixed_lot = (eff_sizing_mode == "fixed_lot" if effective_capital_policy is not None
                         else strategy_owned and candidate.sizing_mode == "fixed_lot")

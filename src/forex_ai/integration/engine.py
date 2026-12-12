@@ -446,6 +446,7 @@ class DecisionOrchestrator:
                     calc_profit=calc_profit, calc_margin=calc_margin)
                 shadow_min_lot_only = (
                     not result.approved
+                    and not getattr(risk_input.effective_capital_policy, "owner_sizing_budget", False)
                     and bool(result.reason_codes)
                     and set(result.reason_codes) <= {"MIN_VOLUME_EXCEEDS_RISK", "PER_TRADE_RISK_LIMIT"}
                     and float(contract.volume_min) > 0
@@ -706,6 +707,9 @@ class DecisionOrchestrator:
                 eff_allocated_capital = None
 
             sizing_values = self.missed_tracker.sizing_context
+            owner_sizing_budget = bool(getattr(eff_policy, "owner_sizing_budget", False))
+            owner_cash_cap = profile.max_risk_per_trade_amount
+            owner_account_pct = profile.max_risk_per_trade_pct
             if sizing_values is not None and policy_error is None:
                 values, calculator = sizing_values
                 updated_values = {
@@ -715,9 +719,16 @@ class DecisionOrchestrator:
                     "proposed_risk_pct": eff_risk_pct,
                     "level_policy": eff_level_policy,
                     "max_risk_per_trade_pct": eff_max_risk_pct,
+                    "owner_sizing_budget": owner_sizing_budget,
+                    "owner_account_ceiling": None,
                 }
                 if eff_fixed_lot is not None:
                     updated_values["fixed_lot"] = eff_fixed_lot
+                if owner_sizing_budget and owner_account_pct is not None:
+                    account_ceiling = Decimal(str(account.equity)) * owner_account_pct / Decimal("100")
+                    updated_values["owner_account_ceiling"] = (
+                        min(account_ceiling, owner_cash_cap) if owner_cash_cap is not None else account_ceiling
+                    )
                 if eff_capital_basis == "balance":
                     updated_values["equity"] = Decimal(str(account.balance))
                 elif eff_capital_basis == "allocated" and eff_allocated_capital is not None:
@@ -750,6 +761,10 @@ class DecisionOrchestrator:
             if eff_policy is not None:
                 missed_metadata["operating_profile_fingerprint"] = eff_policy.operating_fingerprint
                 missed_metadata["effective_policy_fingerprint"] = eff_policy.fingerprint
+                missed_metadata["owner_sizing_budget"] = owner_sizing_budget
+                if owner_sizing_budget:
+                    missed_metadata["owner_account_cap_pct"] = str(owner_account_pct)
+                    missed_metadata["owner_cash_cap"] = str(owner_cash_cap) if owner_cash_cap is not None else None
             if policy_error is not None:
                 missed_metadata["capital_policy_error"] = policy_error
                 missed_metadata.setdefault("simulation_unavailable_reason", policy_error)

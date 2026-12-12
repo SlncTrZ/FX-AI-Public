@@ -60,11 +60,8 @@ def _market(symbol: str = "EURUSD") -> MarketSnapshot:
     )
 
 
-def test_operating_profile_override_parity_between_live_and_shadow(tmp_path):
-    """Strategy preset proposes 1%, Owner operating_profile overrides to 0.3%.
-
-    Both Live BrokerAwareRiskEngine and Shadow MissedSetupTracker must size with 0.3% risk.
-    """
+def test_owner_budget_parity_between_live_and_shadow(tmp_path):
+    """Both paths use the account budget despite a legacy 0.3% instance input."""
     from tests.execution_fixture import certified_test_config
 
     db = tmp_path / "journal.db"
@@ -114,13 +111,15 @@ def test_operating_profile_override_parity_between_live_and_shadow(tmp_path):
 
     assert decision.risk_result is not None
     assert decision.risk_result.approved
-    assert decision.risk_result.effective_risk_pct == D("0.3")
+    assert decision.risk_result.effective_risk_pct == D("1")
+    assert decision.risk_result.risk_budget == D("95")
 
     candidate = decision.strategy_result.candidate
     assert candidate is not None
     missed = load_missed_setup(db, candidate.candidate_id, orchestrator.missed_tracker.policy_hash)
     assert missed is not None
-    assert missed.payload["proposed_risk_pct"] == "0.3"
+    assert missed.payload["proposed_risk_pct"] == "1"
+    assert missed.payload["owner_sizing_budget"] is True
     assert missed.payload["sizing_mode"] == "risk_budget"
     assert missed.payload["level_policy"] == "off"
     assert missed.payload["max_risk_per_trade_pct"] == "1"
@@ -129,7 +128,8 @@ def test_operating_profile_override_parity_between_live_and_shadow(tmp_path):
 
     sizing = missed.payload["sizing"]
     assert sizing["feasible"] is True
-    assert D(sizing["effective_risk_pct"]) == decision.risk_result.effective_risk_pct == D("0.3")
+    assert D(sizing["effective_risk_pct"]) == decision.risk_result.effective_risk_pct == D("1")
+    assert D(sizing["risk_budget"]) == D("95")
     assert D(sizing["final_volume"]) == decision.risk_result.normalized_volume
 
 

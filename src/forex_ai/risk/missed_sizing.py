@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from forex_ai.risk.sizing_policy import SizingPolicy, load_sizing_policy
 from forex_ai.risk.tiered_compound import TieredCompoundRiskEngine
+from forex_ai.risk.capital_profile import OWNER_SIZING_BUDGET_FACTOR
 
 D = Decimal
 
@@ -62,6 +63,8 @@ class MissedSizingInput:
     sizing_mode: str | None = None
     proposed_risk_pct: Decimal | None = None
     level_policy: str | None = None
+    owner_sizing_budget: bool = False
+    owner_account_ceiling: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -225,6 +228,14 @@ def calculate_missed_sizing(
         effective_risk_pct = min(effective_risk_pct, cap)
         hard_budget = input_data.equity * (cap / D("100"))
     risk_budget = input_data.equity * (effective_risk_pct / D("100"))
+    if input_data.owner_sizing_budget and hard_budget is not None:
+        account_ceiling = input_data.owner_account_ceiling
+        if account_ceiling is not None:
+            if not account_ceiling.is_finite() or account_ceiling <= 0:
+                return _make_infeasible_result(input_data, "INVALID_NUMERIC_VALUE", policy_fp, contract_fp)
+            hard_budget = min(hard_budget, account_ceiling)
+        hard_budget *= OWNER_SIZING_BUDGET_FACTOR
+        risk_budget = min(risk_budget, hard_budget)
 
     # Compute loss per lot
     if calc_profit is not None:

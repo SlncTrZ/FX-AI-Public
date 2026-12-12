@@ -202,9 +202,9 @@ function TickStreamChart({watch,liveBySymbol}:{watch:Record<string,Watch>;liveBy
  </div>;
 }
 function ControlDialog({action,onClose,onComplete}:{action:Control|null;onClose:()=>void;onComplete:()=>void}){
-  const [expect,setExpect]=useState(""),[confirm,setConfirm]=useState(""),[error,setError]=useState<Error|string|{code:string;humanMessage?:string}>(""),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
+   const [expect,setExpect]=useState(""),[error,setError]=useState<Error|string|{code:string;humanMessage?:string}>(""),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
  const [revision,setRevision]=useState<string|null>(null);
- useEffect(()=>{let disposed=false;setConfirm("");setError("");setReady(false);setRevision(null);
+ useEffect(()=>{let disposed=false;setExpect("");setError("");setReady(false);setRevision(null);
   if(!action)return;
    if(action==="arm"){void assertCurrentRelease().then(()=>Promise.all([fetchData<{account_type:string;ready:boolean;reasons:string[];reason_details?:ReasonDetail[]}>("/api/preflight"),fetchData<{revision:string;applied:boolean;compatible:boolean}>("/api/strategies")])).then(([v,s])=>{
    if(disposed)return;
@@ -216,22 +216,21 @@ function ControlDialog({action,onClose,onComplete}:{action:Control|null;onClose:
   return()=>{disposed=true};
  },[action]);
  if(!action)return null;
- const submit=async()=>{if(!ready||busy||confirm!==expect)return;setBusy(true);
-  try{const response=await fetch("/api/control/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},body:JSON.stringify({confirmation:confirm,...(action==="arm"?{revision:revision}:{})})});
+ const submit=async()=>{if(!ready||busy||!expect)return;setBusy(true);
+  try{const response=await fetch("/api/control/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},body:JSON.stringify({confirmation:expect,...(action==="arm"?{revision:revision}:{})})});
    const res=await response.json();if(!response.ok||res?.ok!==true||!res?.result)throw operatorRequestError(res,response.status,"CONTROL_NOT_ACKNOWLEDGED");onComplete();onClose();
   }catch(e){setError(e instanceof Error?e:"CONTROL_NOT_ACKNOWLEDGED")}finally{setBusy(false)}};
  return <div className="lc-overlay" role="presentation"><section className="lc-dialog" role="dialog" aria-modal="true" aria-label="Trading authorization">
   <div className="lc-panel-title">OWNER AUTHORIZATION <button onClick={onClose} aria-label="Close"><X size={16}/></button></div>
-  <h2>{action.toUpperCase()}</h2><p>{action==="unkill"?<>Type <strong>CLEAR KILL</strong> to clear KILL (KILL=0) while staying DISARMED. Journal, baseline, maintenance and execution switch remain untouched; no orders are sent.</>:<>Type <strong>{expect||"CHECKING BROKER…"}</strong> to confirm. This action changes the persisted trading control only. No orders are sent by the browser.</>}</p>
-  <input value={confirm} onChange={e=>setConfirm(e.target.value)} spellCheck={false} placeholder="EXACT CONFIRMATION" />
+  <h2>{action.toUpperCase()}</h2><p>{action==="unkill"?"Gỡ KILL và giữ DISARM.":action==="arm"?"Bật quyền mở lệnh khi các kiểm tra broker và chiến lược đã đạt.":"Chặn mở lệnh mới; giữ bảo vệ cho các vị thế đang mở."}</p>
   {error&&<OwnerErrorNotice error={error} fallback="Không thể hoàn tất thao tác điều khiển."/>}
-  <button disabled={!ready||confirm!==expect||busy} onClick={()=>void submit()}>{busy?"VERIFYING…":"CONFIRM"}</button>
+  <button disabled={!ready||!expect||busy} onClick={()=>void submit()}>{busy?"VERIFYING…":"CONFIRM"}</button>
  </section></div>;
 }
 
 function ConfigDialog({onClose, onResetComplete, status, readiness, owner, config, initialTab = "strategies"}: {onClose:()=>void; onResetComplete:()=>void; status:any; readiness:any; owner:boolean; config:ReturnType<typeof useUIConfig>["config"]; initialTab?: "strategies"|"equity"|"reset"|"calendar"|"setup"}){
  const [tab, setTab] = useState<"strategies"|"equity"|"reset"|"calendar"|"setup">(initialTab);
- const [confirmText, setConfirmText] = useState("");
+ const [confirmResetFor, setConfirmResetFor] = useState<string|null>(null);
  const [busy, setBusy] = useState(false);
  const [error, setError] = useState<Error|string>("");
  const [success, setSuccess] = useState("");
@@ -256,10 +255,12 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
   return()=>{document.removeEventListener("keydown",keydown);if(opener?.isConnected)opener.focus();};
  },[]);
  const identityKey=JSON.stringify(status?.account?.identity??null);
- useEffect(()=>{setConfirmText("");setSuccess("")},[identityKey]);
+ useEffect(()=>{setConfirmResetFor(null);setSuccess("")},[identityKey]);
+ useEffect(()=>{if(tab!=="reset")setConfirmResetFor(null)},[tab]);
 
  const submitReset = async () => {
-  if (confirmText !== "RESET SESSION" || busy) return;
+  if (tab !== "reset" || confirmResetFor !== identityKey || busy) return;
+  setConfirmResetFor(null);
   setBusy(true);
   setError("");
   try {
@@ -269,7 +270,7 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
    const response = await fetch("/api/control/reset_session", {
     method: "POST",
     headers: {"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
-    body: JSON.stringify({confirmation: confirmText, request_id: resetRequestId, expected_account: account})
+    body: JSON.stringify({confirmation: "RESET SESSION", request_id: resetRequestId, expected_account: account})
    });
    const res = await response.json();
    if (!response.ok || res?.ok !== true || !res?.result?.session_id) throw operatorRequestError(res,response.status,"RESET_FAILED");
@@ -326,11 +327,12 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
       <li>Bảo toàn nguyên vẹn 100% dữ liệu audit log, deals broker và kiểm soát rủi ro an toàn.</li>
      </ul>
     </div>
-    <p style={{fontSize:"11px",color:"#e8f4f7",marginBottom:"8px"}}>Nhập chính xác <strong>RESET SESSION</strong> để xác nhận:</p>
-    <div style={{display:"flex",gap:"10px",alignItems:"center",maxWidth:"520px"}}>
-     <input value={confirmText} onChange={e=>setConfirmText(e.target.value)} spellCheck={false} placeholder="RESET SESSION" style={{flex:1,padding:"9px 12px",background:"#091017",border:"1px solid rgba(0,242,254,0.3)",color:"#fff",borderRadius:"4px",fontFamily:"monospace"}}/>
-     <button disabled={confirmText !== "RESET SESSION" || busy} className="danger" onClick={()=>void submitReset()} style={{padding:"9px 16px",fontSize:"11px",fontWeight:700,borderRadius:"4px",cursor:"pointer"}}>{busy ? "PROCESSING…" : "CONFIRM RESET BASE"}</button>
-    </div>
+    <button type="button" disabled={busy||!status?.account?.identity} className="danger" onClick={()=>setConfirmResetFor(identityKey)}>{busy?"PROCESSING…":"RESET BASE"}</button>
+    {confirmResetFor===identityKey&&<div className="lc-overlay" role="presentation"><section className="lc-dialog" role="alertdialog" aria-modal="true" aria-label="Xác nhận đặt lại mốc vốn">
+     <p>Đặt lại phiên và mốc vốn cho tài khoản đang hiển thị?</p>
+     <button type="button" onClick={()=>setConfirmResetFor(null)}>Hủy</button>
+     <button type="button" className="danger" onClick={()=>void submitReset()}>CONFIRM RESET BASE</button>
+    </section></div>}
     {error&&<OwnerErrorNotice error={error} fallback="Không thể đặt lại phiên giao dịch."/>}
     {success && <p style={{color:"#10e5b8",fontWeight:600,fontSize:"12px",marginTop:"10px"}}>{success}</p>}
    </div>

@@ -129,6 +129,16 @@ class BrokerMissedValuation:
         if payload.get("max_risk_per_trade_pct") is not None:
             cap_candidates.append(Decimal(str(payload["max_risk_per_trade_pct"])))
         effective_cap = min(cap_candidates) if cap_candidates else None
+        owner_sizing_budget = payload.get("owner_sizing_budget") is True
+        owner_account_ceiling = None
+        if owner_sizing_budget:
+            owner_pct = Decimal(str(payload["owner_account_cap_pct"]))
+            if profile.max_risk_per_trade_pct is not None:
+                owner_pct = min(owner_pct, profile.max_risk_per_trade_pct)
+            owner_account_ceiling = equity * owner_pct / Decimal("100")
+            for cash_cap in (payload.get("owner_cash_cap"), profile.max_risk_per_trade_amount):
+                if cash_cap is not None:
+                    owner_account_ceiling = min(owner_account_ceiling, Decimal(str(cash_cap)))
         allow_min_lot = payload.get("allow_forced_min_lot")
         allow_forced_min_lot = True if allow_min_lot is None else bool(allow_min_lot)
         basis_equity = equity
@@ -153,6 +163,7 @@ class BrokerMissedValuation:
             proposed_risk_pct=Decimal(str(payload["proposed_risk_pct"])) if payload.get("proposed_risk_pct") is not None else None,
             fixed_lot=Decimal(str(payload["fixed_lot"])) if payload.get("fixed_lot") is not None else None,
             level_policy=payload.get("level_policy"),
+            owner_sizing_budget=owner_sizing_budget, owner_account_ceiling=owner_account_ceiling,
         ), calc_profit=self.profit).to_evidence_dict()
         self._account(setup)
         verified_at = datetime.now(UTC)

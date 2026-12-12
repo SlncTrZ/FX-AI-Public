@@ -147,13 +147,12 @@ function useLiveData(){
 }
 type Action="arm"|"disarm"|"kill";
 function ControlModal({action,close,updated}:{action:Action|null;close:()=>void;updated:()=>void}){
- const [confirmation,setConfirmation]=useState("");
  const [expected,setExpected]=useState("");
  const [error,setError]=useState<LegacyError|null>(null);
  const [blockedReasons,setBlockedReasons]=useState<string[]|null>(null);
  const [busy,setBusy]=useState(false);
  const [ready,setReady]=useState(false);
- useEffect(()=>{setConfirmation("");setExpected("");setError(null);setBlockedReasons(null);setReady(false);
+ useEffect(()=>{setExpected("");setError(null);setBlockedReasons(null);setReady(false);
     if(!action)return;
     let disposed=false;
     if(action==="arm"){assertCurrentRelease().then(()=>fetchJson<{ready:boolean;account_type:string;reasons:string[]}>("/api/preflight")).then(x=>{
@@ -164,8 +163,8 @@ function ControlModal({action,close,updated}:{action:Action|null;close:()=>void;
     return()=>{disposed=true;};
  },[action]);
  if(!action)return null;
-  const handleSubmit=async()=>{if(confirmation!==expected||!ready||busy)return;setBusy(true);setError(null);try{
-   const body:Record<string,unknown>={confirmation};
+  const handleSubmit=async()=>{if(!expected||!ready||busy)return;setBusy(true);setError(null);try{
+   const body:Record<string,unknown>={confirmation:expected};
    const result=await fetch("/api/control/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},body:JSON.stringify(body)});
     if(!result.ok)throw operatorRequestError(await result.json().catch(()=>null),result.status,"CONTROL_DENIED");
     const payload=await result.json();
@@ -176,13 +175,11 @@ function ControlModal({action,close,updated}:{action:Action|null;close:()=>void;
    <div className="flex justify-between items-center"><div className="section-eyebrow">OPERATOR AUTHORIZATION // GUARDRAILS</div><button className="icon-btn" onClick={close} aria-label="Close"><X size={15}/></button></div>
    <h2 className="modal-heading">{action==="arm"?"AUTHORIZE TRADING":action==="disarm"?"DISARM EXECUTION":"EMERGENCY KILL SWITCH"}</h2>
    <p className="muted-copy">{action==="arm"?"ARM remains active until you DISARM or KILL. Fresh broker/risk preflight is revalidated at submission.":action==="kill"?"New entries are blocked. This does not close existing positions. An offline reset is required.":"Stop new entries; preserve any existing emergency safety lock."}</p>
-   <div className="control-guide">Type <strong>{expected||"CHECKING…"}</strong> to confirm. No action is sent before explicit confirmation.</div>
-   <input className="confirmation-input" value={confirmation} onChange={e=>setConfirmation(e.target.value)} placeholder="EXACT CONFIRMATION" spellCheck={false}/>
     {blockedReasons&&<div className="error-line"><p role="alert">Chưa đủ điều kiện để bật giao dịch.</p>
      {blockedReasons.map((reason,index)=><ConditionDetails key={index} reason={reason} fallback="Một điều kiện bật giao dịch chưa được đáp ứng."/>)}
     </div>}
     {error&&<div className="error-line"><OwnerErrorNotice error={error.cause} fallback={error.fallback}/></div>}
-   <div className="flex justify-end gap-3 mt-5"><button className="flat-btn" onClick={close}>CANCEL</button><button className={`flat-btn ${action==="kill"?"danger-btn":"primary-btn"}`} disabled={busy||!ready||confirmation!==expected} onClick={()=>void handleSubmit()}>{busy?"VERIFYING…":"CONFIRM CONTROL"}</button></div>
+   <div className="flex justify-end gap-3 mt-5"><button className="flat-btn" onClick={close}>CANCEL</button><button className={`flat-btn ${action==="kill"?"danger-btn":"primary-btn"}`} disabled={busy||!ready||!expected} onClick={()=>void handleSubmit()}>{busy?"VERIFYING…":"CONFIRM CONTROL"}</button></div>
  </div></div>;
 }
 export function CommandCenter(){
