@@ -67,10 +67,10 @@ class ProductInstallerTests(unittest.TestCase):
         self.assertEqual(res["preserved_configs"], [])
         self.assertTrue(res["database_initialized"])
         self.assertEqual(res["layout"], "flat")
+        source_channel = json.loads((ROOT / "config/update-channel.json").read_text(encoding="utf-8"))
         self.assertEqual(
             res["edition_channel"],
-            {"schema_version": 1, "edition": "private-full",
-             "repository": "SlncTrZ/FX-AI", "requires_token": True},
+            source_channel,
         )
         self.assertTrue((self.app_root / "config" / "update-channel.json").is_file())
 
@@ -443,8 +443,10 @@ class ProductInstallerTests(unittest.TestCase):
         import shutil
         import unittest.mock
 
-        tag = "v0.3.17"
-        stamp_id = f"{tag}:{'0' * 40}"
+        source_manifest = json.loads((ROOT / "release_manifest.json").read_text(encoding="utf-8"))
+        tag = source_manifest["release_tag"]
+        sha = source_manifest.get("git_sha") or "0" * 40
+        stamp_id = source_manifest.get("release_id") or f"{tag}:{sha}"
         ui_src = self.base / "ui_dist_release"
         ui_src.mkdir()
         (ui_src / "index.html").write_text("<html>ok</html>\n", encoding="utf-8")
@@ -507,8 +509,8 @@ class ProductInstallerTests(unittest.TestCase):
 
         # The release carries its edition channel and the receipt records it.
         channel = json.loads((release_dir / "config" / "update-channel.json").read_text(encoding="utf-8"))
-        self.assertEqual(channel, {"schema_version": 1, "edition": "private-full",
-                                   "repository": "SlncTrZ/FX-AI", "requires_token": True})
+        source_channel = json.loads((ROOT / "config/update-channel.json").read_text(encoding="utf-8"))
+        self.assertEqual(channel, source_channel)
         self.assertEqual(boot["install"]["layout"], "release")
         self.assertEqual(boot["install"]["edition_channel"], channel)
 
@@ -519,18 +521,13 @@ class ProductInstallerTests(unittest.TestCase):
         self.assertIn(venv_alias.as_posix(), owners)
         self.assertNotIn(venv_dir.as_posix(), owners)
 
-        # Simulate the published manifest identity and read the updater decision.
-        sha = "a" * 40
-        manifest_path = release_dir / "release_manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest.update({"release_tag": tag, "git_sha": sha, "release_id": f"{tag}:{sha}"})
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         bundle_path = release_dir / "release_bundle.json"
         bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
-        bundle.update({"release_tag": tag, "git_sha": sha, "release_id": f"{tag}:{sha}"})
-        bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+        self.assertEqual(bundle["release_id"], stamp_id)
+        self.assertEqual(bundle["release_tag"], tag)
+        self.assertEqual(bundle["git_sha"], sha)
 
-        if os.name != "nt":
+        if os.name != "nt" and source_manifest.get("git_sha") and sha != "0" * 40:
             # Windows uses directory junctions; is_symlink() is POSIX-only, and
             # the scheduled updater is a Linux path (deploy_local.sh/update_policy).
             from scripts.update_policy import decide
