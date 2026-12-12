@@ -278,7 +278,7 @@ try{
  await ownControls.getByText("AUTH_TOKEN_MISSING",{exact:true}).waitFor();
  owner.setAutoUpdateFailure(false);
  await updateNowBtn.click();
- await ownControls.getByText("Đang dùng bản mới nhất (v0.3.14).",{exact:true}).waitFor();
+ await ownControls.getByText("Không có bản mới hơn (v0.3.14).",{exact:true}).waitFor();
  await ownControls.getByRole("button",{name:"SYSTEM DIAGNOSTICS"}).click();
  await ownControls.getByText("Lịch quá hạn",{exact:true}).waitFor();
  await ownControls.getByText("GRAPH PROVENANCE").waitFor();

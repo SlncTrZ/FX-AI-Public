@@ -362,10 +362,26 @@ def test_switch_mt5_account_stop_restore_rollback_and_idempotency(tmp_path: Path
     )
     second = switch_mt5_account_from_owner(
         {"expected_fingerprint": new_fp, "confirmation": "SWITCH ACCOUNT", "request_id": "req-idem-12345"},
-        client=_FlatClient(), db_path=db, binding_path=binding, config_dir=tmp_path,
+        client=object(), db_path=db, binding_path=binding, config_dir=tmp_path,
         stop_units=counted_stop, restore_units=restore_cb,
     )
     assert first == second
+    assert stop_count[0] == 1
+
+    for changed in ({"expected_fingerprint": old_fp}, {"symbol_mapping": {"XAUUSD": "XAUUSDm"}}):
+        with pytest.raises(SetupDenied, match="MT5_SWITCH_REQUEST_CONFLICT"):
+            switch_mt5_account_from_owner(
+                {"expected_fingerprint": new_fp, "confirmation": "SWITCH ACCOUNT",
+                 "request_id": "req-idem-12345", **changed},
+                client=object(), db_path=db, binding_path=binding, config_dir=tmp_path,
+                stop_units=counted_stop, restore_units=restore_cb,
+            )
+    with pytest.raises(SetupDenied, match="MT5_SWITCH_OUTCOME_UNVERIFIED"):
+        switch_mt5_account_from_owner(
+            {"expected_fingerprint": new_fp, "confirmation": "SWITCH ACCOUNT", "request_id": "req-v0-missing"},
+            client=object(), db_path=db, binding_path=binding, config_dir=tmp_path,
+            stop_units=counted_stop, restore_units=restore_cb,
+        )
     assert stop_count[0] == 1
 
 

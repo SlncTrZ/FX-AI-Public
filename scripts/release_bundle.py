@@ -31,6 +31,32 @@ EXTERNAL = "forex-ai-kronos.service"
 GATEWAYS = {OWNER, "forex-ai-lan-gateway.service"}
 ENTRY = "forex-ai-execute-pending.service"
 DIRECTORIES = ("scripts", "src", "config", "deploy")
+# Explicit updater-lane signals. Both lanes that can be triggered without an
+# operator watching (scheduled timer and UI UPDATE NOW) must prove the same
+# broker binding, flat inventory and drained journal after the fence. The
+# historical direct supervised coordinator sets neither and keeps its path.
+SCHEDULED_UPDATE_ENV = "FOREX_AI_SCHEDULED_UPDATE"
+MANUAL_UPDATE_ENV = "FOREX_AI_MANUAL_UPDATE"
+
+
+def update_lane(*, rollback: bool, resume: bool) -> str:
+    """Return the explicit cutover lane: ``supervised``, ``scheduled`` or ``manual``.
+
+    Rollback and resume always keep the historical supervised recovery path.
+    The scheduled (demo-only) and manual lanes must never be enabled together:
+    an ambiguous signal fails closed instead of silently choosing one.
+    """
+    if rollback or resume:
+        return "supervised"
+    scheduled = os.environ.get(SCHEDULED_UPDATE_ENV) == "1"
+    manual = os.environ.get(MANUAL_UPDATE_ENV) == "1"
+    if scheduled and manual:
+        raise RuntimeError("RELEASE_UPDATE_MODE_AMBIGUOUS")
+    if scheduled:
+        return "scheduled"
+    if manual:
+        return "manual"
+    return "supervised"
 
 
 def atomic_json(path: Path, value: dict) -> None:
@@ -1079,6 +1105,12 @@ class Runtime:
         from release_account_preflight import verify_scheduled_preflight
         verify_scheduled_preflight(self.db)
 
+    def verify_manual_preflight(self) -> None:
+        # Import only on the manual updater path; the direct supervised
+        # coordinator never imports the updater preflight.
+        from release_account_preflight import verify_manual_update_preflight
+        verify_manual_update_preflight(self.db)
+
     def change(self, paths: dict | None, *, rollback: bool, resume: bool = False,
                local_hotfix: bool = False) -> dict | None:
         if local_hotfix and (rollback or resume):
@@ -1114,12 +1146,14 @@ class Runtime:
                     paths = previous
             assert paths is not None
             bundle = verify_artifacts(Path(paths["core"]), Path(paths["venv"]))
-            scheduled = os.environ.get("FOREX_AI_SCHEDULED_UPDATE") == "1" and not (rollback or resume)
-            if scheduled:
+            lane = update_lane(rollback=rollback, resume=resume)
+            if lane == "scheduled":
                 predecessor = verify_artifacts(Path(old["core"]), Path(old["venv"]))
                 if local_hotfix or predecessor.get("local_hotfix") is not None:
                     raise RuntimeError("SCHEDULED_ACTIVE_LOCAL_HOTFIX_REVIEW_REQUIRED")
                 self.verify_scheduled_preflight()
+            elif lane == "manual":
+                self.verify_manual_preflight()
             package_upgrade = self.check_package_configs(paths, old, rollback_receipt=rollback_receipt)
             persist_reverse = bool(package_upgrade and package_upgrade.get("upgraded"))
             old_bundle = (verify_artifacts(Path(old["core"]), Path(old["venv"]))["bundle_fingerprint"]
@@ -1168,9 +1202,13 @@ class Runtime:
             switched = resume
             try:
                 self.drain(timers)
-                if scheduled:
+                if lane == "scheduled":
                     # Do not use the pre-fence broker snapshot as flat evidence.
                     self.verify_scheduled_preflight()
+                elif lane == "manual":
+                    # The UI lane repeats the same post-fence proof before any
+                    # alias moves: binding, flat inventory and drained journal.
+                    self.verify_manual_preflight()
                 # Owner writes are fenced by the durable cutover marker; wait
                 # for any previously in-flight CAS and recheck actual refs.
                 if persist_reverse and rollback_receipt is None and not record.get("package_upgrade_backup"):

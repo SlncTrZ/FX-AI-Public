@@ -15,6 +15,10 @@ import {ExecutionWorkflow} from "./ExecutionWorkflow";
 import {SystemLogs} from "./SystemLogs";
 import {EconomicCalendar} from "./EconomicCalendar";
 import {beginResetOperation,completeResetOperation} from "./reset-operation";
+import {resolveEntryControlState} from "./control-state";
+import {describeLastReceipt,describeUpdateOperation,expireUpdateOperation,resolveUpdateOperation,startUpdateOperation} from "./update-operation";
+import type {UpdateOperation} from "./update-operation";
+import {useDialogFocus} from "./dialog-focus";
 import {assertCurrentRelease, releaseHeaders, useReleaseCheck} from "./release";
 import {ownerErrorCode,ownerMessage} from "./owner-messages";
 import {OwnerErrorNotice} from "./OwnerErrorNotice";
@@ -201,7 +205,7 @@ function TickStreamChart({watch,liveBySymbol}:{watch:Record<string,Watch>;liveBy
   </div>
  </div>;
 }
-function ControlDialog({action,onClose,onComplete}:{action:Control|null;onClose:()=>void;onComplete:()=>void}){
+export function ControlDialog({action,onClose,onComplete}:{action:Control|null;onClose:()=>void;onComplete:()=>void}){
    const [expect,setExpect]=useState(""),[error,setError]=useState<Error|string|{code:string;humanMessage?:string}>(""),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
  const [revision,setRevision]=useState<string|null>(null);
  useEffect(()=>{let disposed=false;setExpect("");setError("");setReady(false);setRevision(null);
@@ -215,16 +219,26 @@ function ControlDialog({action,onClose,onComplete}:{action:Control|null;onClose:
   else{setExpect(action==="kill"?"EMERGENCY STOP":action==="unkill"?"CLEAR KILL":"DISARM");setReady(true)}
   return()=>{disposed=true};
  },[action]);
+ const dialogRef=useDialogFocus<HTMLElement>({open:Boolean(action),onClose,busy});
  if(!action)return null;
  const submit=async()=>{if(!ready||busy||!expect)return;setBusy(true);
   try{const response=await fetch("/api/control/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},body:JSON.stringify({confirmation:expect,...(action==="arm"?{revision:revision}:{})})});
    const res=await response.json();if(!response.ok||res?.ok!==true||!res?.result)throw operatorRequestError(res,response.status,"CONTROL_NOT_ACKNOWLEDGED");onComplete();onClose();
   }catch(e){setError(e instanceof Error?e:"CONTROL_NOT_ACKNOWLEDGED")}finally{setBusy(false)}};
- return <div className="lc-overlay" role="presentation"><section className="lc-dialog" role="dialog" aria-modal="true" aria-label="Trading authorization">
+ return <div className="lc-overlay" role="presentation"><section ref={dialogRef} tabIndex={-1} className="lc-dialog" role="dialog" aria-modal="true" aria-label="Trading authorization">
   <div className="lc-panel-title">OWNER AUTHORIZATION <button onClick={onClose} aria-label="Close"><X size={16}/></button></div>
   <h2>{action.toUpperCase()}</h2><p>{action==="unkill"?"Gỡ KILL và giữ DISARM.":action==="arm"?"Bật quyền mở lệnh khi các kiểm tra broker và chiến lược đã đạt.":"Chặn mở lệnh mới; giữ bảo vệ cho các vị thế đang mở."}</p>
   {error&&<OwnerErrorNotice error={error} fallback="Không thể hoàn tất thao tác điều khiển."/>}
   <button disabled={!ready||!expect||busy} onClick={()=>void submit()}>{busy?"VERIFYING…":"CONFIRM"}</button>
+ </section></div>;
+}
+
+function ResetConfirmDialog({onCancel,onConfirm,busy}:{onCancel:()=>void;onConfirm:()=>void;busy:boolean}){
+ const dialogRef=useDialogFocus<HTMLElement>({open:true,onClose:onCancel,busy});
+ return <div className="lc-overlay" role="presentation"><section ref={dialogRef} tabIndex={-1} className="lc-dialog" role="alertdialog" aria-modal="true" aria-label="Xác nhận đặt lại mốc vốn">
+  <p>Đặt lại phiên và mốc vốn cho tài khoản đang hiển thị?</p>
+  <button type="button" onClick={onCancel}>Hủy</button>
+  <button type="button" className="danger" onClick={onConfirm}>CONFIRM RESET BASE</button>
  </section></div>;
 }
 
@@ -234,26 +248,7 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
  const [busy, setBusy] = useState(false);
  const [error, setError] = useState<Error|string>("");
  const [success, setSuccess] = useState("");
- const dialogRef=useRef<HTMLElement>(null);
- const closeRef=useRef(onClose);closeRef.current=onClose;
- const busyRef=useRef(busy);busyRef.current=busy;
- useEffect(()=>{
-  const opener=document.activeElement as HTMLElement|null;
-  const dialog=dialogRef.current;
-  const focusable=()=>Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]')??[]).filter(el=>el.getClientRects().length>0);
-  (focusable()[0]??dialog)?.focus();
-  const keydown=(e:KeyboardEvent)=>{
-   if(e.key==="Escape"&&!busyRef.current){e.preventDefault();closeRef.current();}
-   if(e.key==="Tab"){
-    const items=focusable(),first=items[0],last=items[items.length-1];
-    if(!first){e.preventDefault();dialog?.focus();}
-    else if(e.shiftKey&&(document.activeElement===first||!dialog?.contains(document.activeElement))){e.preventDefault();last.focus();}
-    else if(!e.shiftKey&&(document.activeElement===last||!dialog?.contains(document.activeElement))){e.preventDefault();first.focus();}
-   }
-  };
-  document.addEventListener("keydown",keydown);
-  return()=>{document.removeEventListener("keydown",keydown);if(opener?.isConnected)opener.focus();};
- },[]);
+ const dialogRef=useDialogFocus<HTMLElement>({open:true,onClose,busy});
  const identityKey=JSON.stringify(status?.account?.identity??null);
  useEffect(()=>{setConfirmResetFor(null);setSuccess("")},[identityKey]);
  useEffect(()=>{if(tab!=="reset")setConfirmResetFor(null)},[tab]);
@@ -328,11 +323,7 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
      </ul>
     </div>
     <button type="button" disabled={busy||!status?.account?.identity} className="danger" onClick={()=>setConfirmResetFor(identityKey)}>{busy?"PROCESSING…":"RESET BASE"}</button>
-    {confirmResetFor===identityKey&&<div className="lc-overlay" role="presentation"><section className="lc-dialog" role="alertdialog" aria-modal="true" aria-label="Xác nhận đặt lại mốc vốn">
-     <p>Đặt lại phiên và mốc vốn cho tài khoản đang hiển thị?</p>
-     <button type="button" onClick={()=>setConfirmResetFor(null)}>Hủy</button>
-     <button type="button" className="danger" onClick={()=>void submitReset()}>CONFIRM RESET BASE</button>
-    </section></div>}
+    {confirmResetFor===identityKey&&<ResetConfirmDialog onCancel={()=>setConfirmResetFor(null)} onConfirm={()=>void submitReset()} busy={busy}/>}
     {error&&<OwnerErrorNotice error={error} fallback="Không thể đặt lại phiên giao dịch."/>}
     {success && <p style={{color:"#10e5b8",fontWeight:600,fontSize:"12px",marginTop:"10px"}}>{success}</p>}
    </div>
@@ -340,33 +331,61 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
  </section></div>;
 }
 
+type DiagnosticFeed={state:"loading"|"ready"|"error";data?:any;error?:unknown};
+
 function SystemDiagnostics({status,readiness}:{status:LiveStatus|null;readiness:any}){
- const [detailData,setDetailData]=useState<any>(null);
+ const [graph,setGraph]=useState<DiagnosticFeed>({state:"loading"});
+ const [orders,setOrders]=useState<DiagnosticFeed>({state:"loading"});
  useEffect(()=>{
   let active=true;
-  void Promise.all([fetchData<any>("/api/graph?limit=55"),fetchData<any>("/api/orders")])
-   .then(([graph,orders])=>{if(active)setDetailData({graph,orders});})
-    .catch(error=>{if(active)setDetailData({error});});
+  // Independent feeds: one failing GET must not erase the other feed.
+  void fetchData<any>("/api/graph?limit=55")
+   .then(data=>{if(active)setGraph({state:"ready",data});})
+   .catch(error=>{if(active)setGraph({state:"error",error});});
+  void fetchData<any>("/api/orders")
+   .then(data=>{if(active)setOrders({state:"ready",data});})
+   .catch(error=>{if(active)setOrders({state:"error",error});});
   return()=>{active=false;};
  },[]);
+ const reasons=Array.isArray(readiness?.reasons)?readiness.reasons as string[]:[];
+ const orderRows:any[]=orders.state==="ready"&&Array.isArray(orders.data?.orders)?orders.data.orders:[];
+ const graphNodes=graph.state==="ready"?graph.data?.summary?.visible_nodes:undefined;
+ const graphEdges=graph.state==="ready"?graph.data?.summary?.visible_edges:undefined;
  return <div style={{padding:"16px",background:"#070c12"}}>
      <EconomicCalendar summaryOnly/>
       {status?.health.reasons.map(reason=><OwnerErrorNotice key={reason} error={reason} fallback="Cần kiểm tra trạng thái hệ thống."/>)}
-      {detailData?.error&&<OwnerErrorNotice error={detailData.error} fallback="Không tải được thông tin chẩn đoán."/>}
      <div className="lc-detail-grid">
      <div style={{background:"#0a111a",padding:"12px",borderRadius:"6px",border:"1px solid rgba(0,242,254,0.15)"}}>
       <h3 style={{fontSize:"11px",color:"#00f2fe",margin:"0 0 6px"}}>GRAPH PROVENANCE</h3>
-      <p style={{fontSize:"10px",color:"#7d98a8",margin:"0 0 8px"}}>Nodes: {detailData?.graph?.summary?.visible_nodes??"—"} · Edges: {detailData?.graph?.summary?.visible_edges??"—"}</p>
-      <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px"}}>{JSON.stringify(detailData?.graph?.summary||{},null,2)}</pre>
+      {graph.state==="loading"&&<p role="status" style={{fontSize:"10px",color:"#7d98a8",margin:"0"}}>Đang tải graph provenance…</p>}
+      {graph.state==="error"&&<OwnerErrorNotice error={graph.error} fallback="Không tải được graph provenance."/>}
+      {graph.state==="ready"&&<>
+       <p style={{fontSize:"10px",color:"#7d98a8",margin:"0 0 8px"}}>Nodes: {graphNodes??"SUMMARY UNAVAILABLE"} · Edges: {graphEdges??"SUMMARY UNAVAILABLE"}</p>
+       {graphNodes===0&&<p role="status" style={{fontSize:"10px",color:"#7d98a8",margin:"0 0 8px"}}>NO GRAPH NODES OBSERVED</p>}
+       {graph.data?.summary==null&&<p role="status" style={{fontSize:"10px",color:"#7d98a8",margin:"0 0 8px"}}>GRAPH SUMMARY NOT PROVIDED (feed loaded)</p>}
+       <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px"}}>{JSON.stringify(graph.data?.summary||{},null,2)}</pre>
+      </>}
      </div>
      <div style={{background:"#0a111a",padding:"12px",borderRadius:"6px",border:"1px solid rgba(0,242,254,0.15)"}}>
       <h3 style={{fontSize:"11px",color:"#00f2fe",margin:"0 0 6px"}}>EXECUTION READINESS</h3>
-       <p>{readiness?.permission_ready?"Đã đủ quyền giao dịch":describeStatusReason(readiness?.reasons?.[0],readiness?.reason_details,"Chưa xác minh được quyền giao dịch.")}</p>
+       {!readiness
+        ?<p role="status">Chưa tải được execution readiness.</p>
+        :<div role="status">
+          <p>{readiness.permission_ready?"Đã đủ quyền giao dịch":describeStatusReason(reasons[0],readiness.reason_details,"Chưa xác minh được quyền giao dịch.")}</p>
+          {reasons.length>1&&<ul style={{margin:"6px 0 0",paddingLeft:"16px",fontSize:"10px",lineHeight:1.5}}>
+           {reasons.slice(1).map(code=><li key={code}><code>{code}</code> — {describeStatusReason(code,readiness?.reason_details,"Chưa xác minh được lý do này.")}</li>)}
+          </ul>}
+          {reasons.length===0&&!readiness.permission_ready&&<p style={{fontSize:"10px",color:"#7d98a8"}}>Không có reason code; trạng thái chưa xác minh.</p>}
+         </div>}
        <details><summary>Chi tiết kỹ thuật</summary>
         <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px",maxHeight:"140px"}}>{JSON.stringify(readiness,null,2)}</pre>
        </details>
       <h3 style={{fontSize:"11px",color:"#00f2fe",margin:"10px 0 6px"}}>RECENT ORDER INTENTS</h3>
-      <pre style={{background:"#05090e",padding:"8px",borderRadius:"4px",maxHeight:"140px"}}>{JSON.stringify((detailData?.orders?.orders||[]).slice(0,10).map((o:any)=>({symbol:o.symbol,state:o.state,side:o.side,updated:o.updated_at_utc})),null,2)}</pre>
+      {orders.state==="loading"&&<p role="status" style={{fontSize:"10px",color:"#7d98a8",margin:"0"}}>Đang tải order intents…</p>}
+      {orders.state==="error"&&<OwnerErrorNotice error={orders.error} fallback="Không tải được order intents; graph provenance vẫn độc lập."/>}
+      {orders.state==="ready"&&(orderRows.length===0
+       ?<p role="status" style={{fontSize:"10px",color:"#7d98a8",margin:"0"}}>NO ORDER INTENTS OBSERVED</p>
+       :<pre style={{background:"#05090e",padding:"8px",borderRadius:"4px",maxHeight:"140px"}}>{JSON.stringify(orderRows.slice(0,10).map((o:any)=>({symbol:o.symbol,state:o.state,side:o.side,updated:o.updated_at_utc})),null,2)}</pre>)}
      </div>
     </div>
    </div>;
@@ -391,54 +410,76 @@ type AutoUpdateState={
  unit_provisioned:boolean;
 };
 
-function OwnerControlsModal({
+export function OwnerControlsModal({
 onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControls,releaseError,readiness,status,setAction,onOpenConfig,
 }:{
  onClose:()=>void;controlScope:string;entryOk:boolean;killActive:boolean;armAllowed:boolean;emergencyAllowed:boolean;ownerControls:boolean;releaseError:string;readiness:any;status:LiveStatus|null;setAction:(a:Control)=>void;onOpenConfig:()=>void;
 }){
- const dialogRef=useRef<HTMLDivElement>(null);
+ const dialogRef=useDialogFocus<HTMLDivElement>({open:true,onClose});
  const [view,setView]=useState<"controls"|"logs"|"diagnostics">("controls");
  const [autoUpdate,setAutoUpdate]=useState<AutoUpdateState|null>(null);
  const [autoUpdateBusy,setAutoUpdateBusy]=useState(false);
  const [updateNowBusy,setUpdateNowBusy]=useState(false);
  const [autoUpdateNotice,setAutoUpdateNotice]=useState("");
   const [autoUpdateError,setAutoUpdateError]=useState<Error|string|{code:string;humanMessage?:string}>("");
+ const [updateOperation,setUpdateOperation]=useState<UpdateOperation|null>(null);
+ const updateOperationRef=useRef<UpdateOperation|null>(null);updateOperationRef.current=updateOperation;
+ const entry=resolveEntryControlState({connected:status!=null,control:status?.control,readiness});
+ const persistedArmed=status?.control.armed===true;
  const logsOpen=view==="logs";
- useEffect(()=>{
-  dialogRef.current?.focus();
-  const handleKey=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();onClose();}};
-  window.addEventListener("keydown",handleKey);
-  return()=>window.removeEventListener("keydown",handleKey);
- },[onClose]);
  useEffect(()=>{
   if(!ownerControls)return;
   let cancelled=false;
-  const load=()=>fetchData<AutoUpdateState>("/api/owner/auto-update").then(v=>{
-   if(!cancelled){
-    setAutoUpdate(v);
-    if(!v.updating_now&&v.last_receipt?.status==="UPDATED"&&v.last_receipt.release_id){
-     setAutoUpdateError("");
-     setAutoUpdateNotice(`Đã cập nhật lên ${v.last_receipt.release_id.split(":")[0]}.`);
-    }else if(!v.updating_now&&v.last_receipt?.status==="NO_NEW_RELEASE"&&v.last_receipt.tag){
-     setAutoUpdateError("");
-     setAutoUpdateNotice(`Đang dùng bản mới nhất (${v.last_receipt.tag}).`);
-    }else if(!v.updating_now&&(v.last_receipt?.status==="BLOCKED"||v.last_receipt?.status==="FAILED")){
-     setAutoUpdateNotice("");
-     const code=v.last_receipt.reason||"SCHEDULED_UPDATE_FAILED";
-     setAutoUpdateError({code,humanMessage:v.last_receipt.reason_details?.find(detail=>detail.code===code)?.message});
+  const apply=(v:AutoUpdateState)=>{
+   if(cancelled)return;
+   setAutoUpdate(v);
+   const operation=updateOperationRef.current;
+   if(operation?.phase==="running"){
+    const resolved=resolveUpdateOperation(operation,v);
+    if(resolved.phase!==operation.phase||resolved.detail!==operation.detail){
+     updateOperationRef.current=resolved;
+     setUpdateOperation(resolved);
     }
+    const message=describeUpdateOperation(resolved);
+    if(resolved.phase==="failed"||resolved.phase==="unverified"){
+     setAutoUpdateNotice("");
+     setAutoUpdateError({code:resolved.phase==="failed"?(resolved.detail||"SCHEDULED_UPDATE_FAILED"):"UPDATE_OUTCOME_UNVERIFIED",humanMessage:message});
+    }else{
+     setAutoUpdateError("");
+     setAutoUpdateNotice(message);
+    }
+   }else if(!operation&&!v.updating_now){
+    // A historical receipt is shown as history only; it never becomes this click's result.
+    const history=describeLastReceipt(v.last_receipt);
+    if(history)setAutoUpdateNotice(history);
    }
-  }).catch(error=>{
-   if(!cancelled&&!autoUpdate?.updating_now){
-    setAutoUpdate(null);
-    setAutoUpdateError(error instanceof Error?error:"AUTO_UPDATE_STATUS_UNAVAILABLE");
+  };
+  const load=()=>fetchData<AutoUpdateState>("/api/owner/auto-update").then(apply).catch(error=>{
+   if(cancelled)return;
+   const current=updateOperationRef.current;
+   if(current?.phase==="running"){
+    // A transport failure is not evidence, but it must not extend this request's
+    // observation window either: expire at the deadline instead of polling forever.
+    const expired=expireUpdateOperation(current);
+    if(expired.phase!=="running"){
+     updateOperationRef.current=expired;
+     setUpdateOperation(expired);
+     setAutoUpdateNotice("");
+     setAutoUpdateError({code:"UPDATE_OUTCOME_UNVERIFIED",humanMessage:describeUpdateOperation(expired)});
+     return;
+    }
+    setAutoUpdateNotice("Mất kết nối tạm thời khi đang chờ kết quả cập nhật; vẫn đang thử lại…");
+    return;
    }
+   setAutoUpdate(null);
+   setAutoUpdateError(error instanceof Error?error:"AUTO_UPDATE_STATUS_UNAVAILABLE");
   });
   void load();
-  if(!autoUpdate?.updating_now)return()=>{cancelled=true;};
+  const shouldPoll=Boolean(autoUpdate?.updating_now)||updateOperationRef.current?.phase==="running";
+  if(!shouldPoll)return()=>{cancelled=true;};
   const timer=window.setInterval(()=>void load(),2500);
   return()=>{cancelled=true;window.clearInterval(timer);};
- },[ownerControls,autoUpdate?.updating_now]);
+ },[ownerControls,autoUpdate?.updating_now,updateOperation?.phase]);
  const toggleAutoUpdate=async()=>{
   if(!ownerControls||autoUpdateBusy||updateNowBusy)return;
   const desired=!Boolean(autoUpdate?.enabled);
@@ -475,14 +516,18 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
    });
    const res=await response.json().catch(()=>({}));
    if(!response.ok||res?.ok!==true||!res?.result)throw operatorRequestError(res,response.status,"UPDATE_NOW_FAILED");
-   const next=res.result as AutoUpdateState & {status?:string;latest_tag?:string;target_tag?:string};
+   const next=res.result as AutoUpdateState & {status?:string;latest_tag?:string;target_tag?:string;started_after_utc?:string};
    setAutoUpdate(next);
-   if(next.status==="UP_TO_DATE"){
-    const tag=next.latest_tag||next.active_tag;
-    setAutoUpdateNotice(tag?`Đang dùng bản mới nhất (${tag}).`:"Đang dùng bản mới nhất.");
-   }else if(next.status==="UPDATE_STARTED"){
-    const tag=next.target_tag||next.latest_tag;
-    setAutoUpdateNotice(tag?`Đang cập nhật lên ${tag}…`:"Đang cập nhật…");
+   const operation=startUpdateOperation(next);
+   updateOperationRef.current=operation;
+   setUpdateOperation(operation);
+   const message=describeUpdateOperation(operation);
+   if(operation.phase==="failed"||operation.phase==="unverified"){
+    setAutoUpdateNotice("");
+    setAutoUpdateError({code:operation.detail||"UPDATE_OUTCOME_UNVERIFIED",humanMessage:message});
+   }else{
+    setAutoUpdateError("");
+    setAutoUpdateNotice(message);
    }
   }catch(e){
    setAutoUpdateError(e instanceof Error?e:"UPDATE_NOW_FAILED");
@@ -490,12 +535,14 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
    setUpdateNowBusy(false);
   }
  };
- const updatingNow=Boolean(autoUpdate?.updating_now);
+ const updatingNow=Boolean(autoUpdate?.updating_now)||updateOperation?.phase==="running";
  const updateBlocker=autoUpdate?.blockers?.[0];
  const autoUpdateSummary=!ownerControls
   ?"Owner access required"
-  :autoUpdateNotice
-   ?autoUpdateNotice
+  :updateOperation
+   ?describeUpdateOperation(updateOperation)
+   :autoUpdateNotice
+    ?autoUpdateNotice
    :!autoUpdate
      ?"Chưa đọc được trạng thái cập nhật."
     :updatingNow
@@ -509,13 +556,13 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
    <section ref={dialogRef} tabIndex={-1} className={"lc-dialog lc-owner-controls-dialog"+(view==="controls"?"":` is-${view}`)} role="dialog" aria-modal="true" aria-label="09 / OWNER CONTROLS">
    <div className="lc-panel-title">
     <span>09 / OWNER CONTROLS</span>
-    <span>{controlScope==="VIEWER"?"LAN VIEW ONLY":controlScope!=="OWNER"?"SCOPE UNVERIFIED":entryOk?"ARMED":"DISARMED"}</span>
+    <span title={entry.detail} data-entry-state={entry.state}>{controlScope==="VIEWER"?"LAN VIEW ONLY":controlScope!=="OWNER"?"SCOPE UNVERIFIED":entry.label}</span>
     <button type="button" onClick={onClose} aria-label="Close"><X size={16}/></button>
    </div>
    <div style={{padding:"16px 20px"}}>
     <div className="lc-control-row" style={{marginBottom:"16px"}}>
-     <button disabled={!armAllowed||entryOk} aria-pressed={entryOk} onClick={()=>{onClose();setAction("arm");}}><ShieldCheck size={14}/> ARM</button>
-     <button disabled={!emergencyAllowed} aria-pressed={!entryOk} onClick={()=>{onClose();setAction("disarm");}}><ShieldOff size={14}/> DISARM</button>
+     <button disabled={!armAllowed||persistedArmed} aria-pressed={persistedArmed} onClick={()=>{onClose();setAction("arm");}}><ShieldCheck size={14}/> ARM</button>
+     <button disabled={!emergencyAllowed} aria-pressed={!persistedArmed} onClick={()=>{onClose();setAction("disarm");}}><ShieldOff size={14}/> DISARM</button>
      <button disabled={!emergencyAllowed||killActive} aria-pressed={killActive} className="danger" onClick={()=>{onClose();setAction("kill");}}><AlertTriangle size={14}/> KILL</button>
      {killActive&&<button disabled={!emergencyAllowed} onClick={()=>{onClose();setAction("unkill");}}><ShieldOff size={14}/> UNKILL</button>}
      <button disabled={!ownerControls} onClick={()=>{onClose();onOpenConfig();}}><Settings size={14}/> CONFIG</button>
@@ -523,6 +570,10 @@ onClose,controlScope,entryOk,killActive,armAllowed,emergencyAllowed,ownerControl
      <button aria-pressed={view==="diagnostics"} onClick={()=>setView(view==="diagnostics"?"controls":"diagnostics")}><Activity size={14}/> SYSTEM DIAGNOSTICS</button>
     </div>
     {logsOpen ? <SystemLogs/> : view==="diagnostics" ? <SystemDiagnostics status={status} readiness={readiness}/> : <>
+      <div className={"lc-readiness "+(entry.canOpenOrders?"is-ready":"is-blocked")} role="status" data-entry-state={entry.state} title={entry.detail}>
+       <b>ENTRY CONTROL</b>
+       <span>{entry.label} · {entry.canOpenOrders?"có thể mở lệnh khi tín hiệu đạt":entry.detail}</span>
+      </div>
       <div className={"lc-readiness "+(readiness?.permission_ready?"is-ready":"is-blocked")} role="status" title={ownerErrorCode(readiness?.reasons?.[0])}>
       <b>EXECUTION</b>
        <span>{readiness?.permission_ready?"Đã đủ quyền giao dịch":describeStatusReason(readiness?.reasons?.[0],readiness?.reason_details,readiness?"Chưa đủ điều kiện gửi lệnh.":"Chưa xác minh được quyền giao dịch.")}</span>

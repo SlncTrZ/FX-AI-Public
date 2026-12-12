@@ -2,9 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+@dataclass(frozen=True)
+class PortfolioRiskLimits:
+    total_budget: Decimal
+    correlated_budget: Decimal
+    enforce_total: bool
+    enforce_correlated: bool
 
 
 class RiskProfile(BaseModel):
@@ -85,6 +94,18 @@ class RiskProfile(BaseModel):
             from forex_ai.risk.sizing_policy import load_sizing_policy
             payload["sizing_policy_fingerprint"] = load_sizing_policy().fingerprint
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    def portfolio_risk_limits(self, equity: Decimal) -> PortfolioRiskLimits:
+        """Apply the same retained compatibility caps at scan and dispatch."""
+        total = equity * self.max_total_open_risk_pct / 100
+        if self.max_total_open_risk_amount is not None:
+            total = min(total, self.max_total_open_risk_amount)
+        return PortfolioRiskLimits(
+            total_budget=total,
+            correlated_budget=min(total, equity * self.max_correlated_risk_pct / 100),
+            enforce_total=self.max_total_open_risk_pct < 100 or self.max_total_open_risk_amount is not None,
+            enforce_correlated=self.max_correlated_risk_pct < 100,
+        )
 
     @property
     def fingerprint(self) -> str:

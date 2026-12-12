@@ -1188,10 +1188,8 @@ class DecisionOrchestrator:
             ]
             equity_val = Decimal(str(account.equity))
             effective_eq = equity_val if (equity_val.is_finite() and equity_val > 0) else Decimal("1")
-            total_risk_cap = effective_eq * profile.max_total_open_risk_pct / Decimal("100")
-            if profile.max_total_open_risk_amount is not None:
-                total_risk_cap = min(total_risk_cap, profile.max_total_open_risk_amount)
-            corr_risk_cap = min(total_risk_cap, effective_eq * profile.max_correlated_risk_pct / Decimal("100"))
+            limits = profile.portfolio_risk_limits(effective_eq)
+            total_risk_cap, corr_risk_cap = limits.total_budget, limits.correlated_budget
             per_trade_cap = (effective_eq * profile.max_risk_per_trade_pct / Decimal("100")
                              if profile.max_risk_per_trade_pct is not None else None)
             if profile.max_risk_per_trade_amount is not None:
@@ -1214,8 +1212,7 @@ class DecisionOrchestrator:
                 else UnknownCorrelationPolicy.CONSERVATIVE
             )
 
-            has_total_cap = (profile.max_total_open_risk_pct < Decimal("100")) or (profile.max_total_open_risk_amount is not None)
-            has_corr_cap = profile.max_correlated_risk_pct < Decimal("100")
+            has_total_cap, has_corr_cap = limits.enforce_total, limits.enforce_correlated
             arb_policy = PortfolioArbiterPolicy(
                 max_active_orders=profile.max_active_orders,
                 max_total_open_risk_amount=total_risk_cap,

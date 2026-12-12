@@ -79,25 +79,28 @@ def verify_scheduled_preflight(db: Path) -> None:
 
 
 def verify_manual_update_preflight(db: Path) -> None:
-    """Owner-triggered UPDATE NOW preflight: drained journal and zero open exposure."""
-    armed = _verify_drained_journal(db)
+    """Owner-triggered UPDATE NOW preflight: drained journal, bound account and zero exposure.
+
+    The manual lane must prove the same broker binding, flat inventory and
+    drained journal as the scheduled lane. There is no implicit offline
+    exception: a disconnected broker, missing account identity or absent owner
+    binding fails closed. An offline update needs a separately documented Owner
+    decision (the direct supervised coordinator), never a silent pass here.
+    """
+    _verify_drained_journal(db)
     try:
         cfg = load_runtime_config()
         if cfg.db_path.resolve() != db.resolve():
             raise ValueError("journal mismatch")
         client = MT5Client(cfg)
         try:
-            connected = bool(client.connect())
-            if not connected:
-                if armed:
-                    raise ValueError("armed broker unavailable")
-                return
+            if not client.connect():
+                raise ValueError("broker unavailable")
             account = client.account_info()
-            if not account:
-                if armed:
-                    raise ValueError("armed account unavailable")
-                return
+            if not account or not account_matches(account):
+                raise ValueError("binding unavailable")
             positions, pending = client.positions(), client.active_orders()
+            # Do not accept an inventory spanning a broker account switch.
             after = client.account_info()
             if not after or any(account.get(key) != after.get(key) for key in ("login", "server", "currency", "trade_mode")):
                 raise ValueError("broker account changed")

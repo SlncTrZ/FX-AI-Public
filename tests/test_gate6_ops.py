@@ -56,6 +56,22 @@ def test_health_fails_closed_on_stale_heartbeat_low_disk_and_unknown_intent(tmp_
     assert set(report.reasons) >= {"LOW_DISK_SPACE", "HEARTBEAT_STALE", "UNRESOLVED_EXECUTION_INTENTS"}
 
 
+def test_health_rejects_future_heartbeat_and_recovers_on_current_sample(tmp_path, monkeypatch):
+    path = _db(tmp_path)
+    monkeypatch.setattr(ops.shutil, "disk_usage", lambda _: SimpleNamespace(free=10**12))
+    _heartbeat(path, when=NOW + timedelta(hours=6))
+
+    report = ops.assess_runtime_health(path, now_utc=NOW, include_integrity_check=False)
+    assert not report.healthy and not report.trading_ready
+    assert report.latest_heartbeat_age_seconds is None
+    assert "HEARTBEAT_IN_FUTURE" in report.reasons
+
+    _heartbeat(path, when=NOW + timedelta(seconds=5))
+    report = ops.assess_runtime_health(path, now_utc=NOW, include_integrity_check=False)
+    assert report.trading_ready
+    assert report.latest_heartbeat_age_seconds == 0
+
+
 def test_health_reports_unprotected_external_position_ticket(tmp_path, monkeypatch):
     path = _db(tmp_path)
     _heartbeat(path)

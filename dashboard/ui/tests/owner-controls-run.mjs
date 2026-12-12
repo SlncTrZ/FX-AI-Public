@@ -1,12 +1,16 @@
 // Boot the disposable real-backend fixture, then run owner acceptance twice
 // (owner + authenticated viewer). Loopback only; no product configuration changes.
 import {spawn} from "node:child_process";
-import {existsSync,mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {copyFileSync,existsSync,mkdtempSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 const ui=resolve(import.meta.dirname,"..");
 const root=resolve(ui,"../..");
 const dir=mkdtempSync(join(tmpdir(),"forex-owner-browser-"));
+const verifiedRoot=process.env.FOREX_UI_VERIFIED_ROOT;
+const expectedRelease=process.env.FOREX_UI_EXPECT_RELEASE_ID;
+if(Boolean(verifiedRoot)!==Boolean(expectedRelease))throw Error("FIXTURE_RELEASE_INPUTS_REQUIRED");
+if(verifiedRoot)copyFileSync(join(verifiedRoot,"release_bundle.json"),join(dir,"release_bundle.json"));
 const sleep=ms=>new Promise(ok=>setTimeout(ok,ms));
 const fixture=spawn(process.env.PYTHON||"python",["-B","tests/owner_ui_fixture.py",dir],{
  cwd:root,env:{...process.env,PYTHONPATH:join(root,"src")},stdio:"inherit"});
@@ -18,7 +22,7 @@ if(!existsSync(portFile)){
 }
 const base="http://127.0.0.1:"+readFileSync(portFile,"utf8").trim();
 const run=async env=>{
- for(let attempt=0;attempt<2;attempt++){
+ for(let attempt=0;attempt<(expectedRelease?1:2);attempt++){
   const code=await new Promise(ok=>{
    const child=spawn(process.execPath,[join(import.meta.dirname,"owner-controls-browser.mjs")],{
     cwd:ui,stdio:"inherit",env:{...process.env,FOREX_UI_FIXTURE_URL:base,...env}});

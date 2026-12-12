@@ -367,6 +367,7 @@ def apply_auto_update(
         reload_proc = run_cmd(["systemctl", "--user", "daemon-reload"], timeout)
         if getattr(reload_proc, "returncode", 1) != 0:
             raise SetupDenied("AUTO_UPDATE_DAEMON_RELOAD_FAILED", 503)
+        started_after = datetime.now(UTC).isoformat()
         start_proc = run_cmd(["systemctl", "--user", "start", "--no-block", MANUAL_UPDATE_SERVICE], timeout)
         if getattr(start_proc, "returncode", 1) != 0:
             raise SetupDenied("AUTO_UPDATE_START_FAILED", 503)
@@ -391,6 +392,7 @@ def apply_auto_update(
             "status": "UPDATE_STARTED",
             "latest_tag": latest_tag,
             "target_tag": latest_tag,
+            "started_after_utc": started_after,
             "update_available": True,
             **after_now,
             "updating_now": True,

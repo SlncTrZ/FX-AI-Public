@@ -10,7 +10,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import type {ExecutionReadinessPayload,PortfolioComplianceResponse,StrategyControlItem,StrategyControlsState as State,StrategyPackageCatalog} from "./types";
 import type {UIConfig} from "./ui-config";
 type Strategy=StrategyControlItem & {latest_candidate_risk?:null|{at:string;symbol:string;risk_approved:boolean|null;risk_reasons:string[];result:"RISK_APPROVED"|"RISK_BLOCKED"|"RISK_NOT_EVALUATED"}};
-type Rank={strategy_id:string;instance_id?:string;rank:number|null;net_pnl:number|null;closed:number;wins:number;losses:number;pending:number;excluded:number;shadow_orders?:number;shadow_wr?:number|null;shadow_closed?:number;shadow_signals?:number};
+type Rank={strategy_id:string;instance_id?:string;rank:number|null;net_pnl:number|null;closed:number;wins:number;losses:number;pending:number;excluded:number;shadow_net_unavailable?:number;shadow_orders?:number;shadow_wr?:number|null;shadow_closed?:number;shadow_signals?:number};
 type Ranking={aggregation_scope?:string;source:string;as_of:string;next_update_at:string;currency:string|null;status:string;window_seconds:number;history_scope?:string;effective_start_at?:string|null;session_started_at?:string|null;strategies:Rank[];instances?:Rank[]};
 type LifecycleAction="add"|"pause"|"resume"|"remove"|"retire"|"upgrade"|"uninstall";
 type PackageRow=StrategyPackageCatalog["packages"][number];
@@ -312,9 +312,10 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
      </div></div>
     {open&&<div className="lc-strategy-detail" id={"strategy-detail-"+s.id}>
      <p>{strategyName} · MODE: {truth.effectiveMode}</p>
-     <p>INSTANCE PnL: {instanceStats?(instanceStats.net_pnl!=null&&ranking?.currency?instanceStats.net_pnl.toFixed(2)+" "+ranking.currency:"NO CLOSED OUTCOMES"):"UNAVAILABLE"}
+      <p>INSTANCE PnL: {instanceStats?(instanceStats.net_pnl!=null&&ranking?.currency?instanceStats.net_pnl.toFixed(2)+" "+ranking.currency:instanceStats.shadow_net_unavailable?"UNAVAILABLE":"NO CLOSED OUTCOMES"):"UNAVAILABLE"}
       {" · WR: "}{instanceStats?.shadow_wr!=null?instanceStats.shadow_wr.toFixed(1)+"%":"N/A"}
-      {" · Entries: "}{instanceStats?(instanceStats.shadow_signals??instanceStats.shadow_orders??"N/A"):"UNAVAILABLE"}{instanceStats&&" (simulated)"}</p>
+       {" · Entries: "}{instanceStats?(instanceStats.shadow_signals??instanceStats.shadow_orders??"N/A"):"UNAVAILABLE"}{instanceStats&&" (simulated)"}</p>
+      {!!instanceStats?.shadow_net_unavailable&&<p>{instanceStats.shadow_net_unavailable} kết quả Shadow chưa đủ bằng chứng PnL ròng.</p>}
      {owner&&<OperatingProfileEditor strategy={s} state={state!} owner={owner} onSaved={refresh}/>}
      <div className="lc-strategy-profile-block">
        <p>Hồ sơ vốn · {(s.capital_profile?.taxonomy||"original").toUpperCase()} · {PROFILE_STATES.get(s.capital_profile?.status??"UNAVAILABLE")}{s.capital_profile?.sizing_mode?" · SIZING: "+s.capital_profile.sizing_mode.toUpperCase():""}{s.capital_profile?.risk_per_trade_pct!=null?" · Rủi ro: "+s.capital_profile.risk_per_trade_pct+"%":""}</p>

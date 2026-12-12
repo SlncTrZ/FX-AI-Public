@@ -66,9 +66,10 @@ RECIPIENT = re.compile(r"-?[0-9]{1,20}")
 
 
 class SetupDenied(ValueError):
-    def __init__(self, reason: str, status: int = 400):
+    def __init__(self, reason: str, status: int = 400, *, details: dict[str, Any] | None = None):
         super().__init__(reason)
         self.reason, self.status = reason, status
+        self.details = details or {}
 
 
 def _root(config_dir: Path | None = None) -> Path:
@@ -845,8 +846,15 @@ def _default_stop_writer_units() -> tuple[str, ...]:
                     still_active.append(unit)
             if still_active:
                 raise RuntimeError(f"SYSTEMD_WRITERS_STILL_ACTIVE:{','.join(still_active)}")
-        except Exception:
-            _default_restore_writer_units(restore)
+        except Exception as exc:
+            try:
+                failed = _default_restore_writer_units(restore)
+            except (OSError, subprocess.SubprocessError):
+                failed = list(restore)
+            if failed:
+                raise SetupDenied("SWITCH_STOP_WRITERS_FAILED", 503, details={
+                    "restore_failed_units": failed,
+                }) from exc
             raise
     return restore
 
@@ -877,21 +885,34 @@ def _default_restore_writer_units(units: tuple[str, ...]) -> list[str]:
 
 
 def _read_switch_requests(path: Path) -> dict[str, dict[str, Any]]:
-    if not path.is_file() or path.is_symlink():
-        return {}
     try:
+        if path.is_symlink():
+            raise ValueError("Switch receipt cannot be a symlink")
         data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {str(k): v for k, v in data.items() if isinstance(v, dict)}
-    except Exception:
+        if not isinstance(data, dict) or any(not isinstance(v, dict) for v in data.values()):
+            raise ValueError("Invalid switch receipt store")
+        return data
+    except FileNotFoundError:
         return {}
-    return {}
+    except (OSError, ValueError) as exc:
+        raise SetupDenied("MT5_SWITCH_RECEIPTS_UNAVAILABLE", 503) from exc
 
 
 def _write_switch_requests(path: Path, records: dict[str, dict[str, Any]]) -> None:
-    keys = list(records.keys())[-20:]
-    trimmed = {k: records[k] for k in keys}
-    path.write_text(json.dumps(trimmed, sort_keys=True), encoding="utf-8")
+    temp = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                prefix=".switch-receipts-", delete=False) as handle:
+            temp = Path(handle.name)
+            json.dump(records, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except OSError as exc:
+        raise SetupDenied("MT5_SWITCH_RECEIPTS_UNAVAILABLE", 503) from exc
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def switch_mt5_account_from_owner(
@@ -948,6 +969,37 @@ def switch_mt5_account_from_owner(
 
     stop_fn = stop_units if stop_units is not None else _default_stop_writer_units
     restore_fn = restore_units if restore_units is not None else _default_restore_writer_units
+    idempotency_path = target_binding.with_name("account-switch-requests.json")
+    switch_lock = target_binding.with_name(target_binding.name + ".setup.lock")
+    expected_fingerprint = request["expected_fingerprint"]
+    request_digest = hashlib.sha256(json.dumps(
+        (expected_fingerprint, validated_sym_map or {}), sort_keys=True, separators=(",", ":"),
+    ).encode()).hexdigest()
+
+    def prior_receipt() -> dict | None:
+        if req_id is None:
+            return None
+        prior = _read_switch_requests(idempotency_path).get(req_id)
+        if prior is None:
+            return None
+        stored_digest = prior.get("request_digest")
+        if stored_digest is not None:
+            if stored_digest != request_digest:
+                raise SetupDenied("MT5_SWITCH_REQUEST_CONFLICT", 409)
+            result = prior.get("result")
+            if not isinstance(result, dict) or result.get("fingerprint") != expected_fingerprint:
+                raise SetupDenied("MT5_SWITCH_OUTCOME_UNVERIFIED", 409)
+            return result
+        # Receipts written before request signatures can prove the account, not its mapping.
+        if prior.get("fingerprint") != expected_fingerprint or validated_sym_map:
+            raise SetupDenied("MT5_SWITCH_REQUEST_CONFLICT", 409)
+        return prior
+
+    if req_id is not None:
+        with file_lock(switch_lock, exclusive=True, timeout_seconds=5):
+            prior = prior_receipt()
+            if prior is not None:
+                return prior
 
     conn = client
     own_conn = False
@@ -973,12 +1025,10 @@ def switch_mt5_account_from_owner(
         if positions or orders:
             raise SetupDenied("SWITCH_REQUIRES_FLAT_ACCOUNT", 409)
 
-        idempotency_path = target_binding.with_name("account-switch-requests.json")
-        with file_lock(target_binding.with_name(target_binding.name + ".setup.lock"), exclusive=True, timeout_seconds=5):
-            if req_id is not None:
-                prior = _read_switch_requests(idempotency_path).get(req_id)
-                if prior is not None:
-                    return prior
+        with file_lock(switch_lock, exclusive=True, timeout_seconds=5):
+            prior = prior_receipt()
+            if prior is not None:
+                return prior
 
             if target_db.is_file():
                 try:
@@ -999,6 +1049,8 @@ def switch_mt5_account_from_owner(
 
             try:
                 stopped_units = stop_fn()
+            except SetupDenied:
+                raise
             except Exception as exc:
                 raise SetupDenied("SWITCH_STOP_WRITERS_FAILED", 503) from exc
 
@@ -1041,6 +1093,12 @@ def switch_mt5_account_from_owner(
                                 raise RuntimeError("BACKUP_QUICK_CHECK_FAILED")
                     except Exception as exc:
                         raise SetupDenied("SWITCH_BACKUP_FAILED", 500) from exc
+
+                if req_id is not None:
+                    records = _read_switch_requests(idempotency_path)
+                    # An interrupted destructive switch is not safe to repeat blindly.
+                    records[req_id] = {"request_digest": request_digest, "result": None}
+                    _write_switch_requests(idempotency_path, records)
 
                 try:
                     # Remove old DB and WAL/SHM/journal files only AFTER verified backup succeeds.
@@ -1134,7 +1192,7 @@ def switch_mt5_account_from_owner(
             result["restore_failed_units"] = restore_failed
             if req_id is not None:
                 records = _read_switch_requests(idempotency_path)
-                records[req_id] = result
+                records[req_id] = {"request_digest": request_digest, "result": result}
                 _write_switch_requests(idempotency_path, records)
             return result
     finally:

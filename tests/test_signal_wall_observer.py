@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import sys
 import types
 
+import pytest
+
 # Observer tests use a fake client; the production MT5 transport is never opened.
 # CI environments without optional rpyc may still import the script under test.
 try:
@@ -104,7 +106,8 @@ def test_account_map_selects_between_gold_variants(tmp_path, monkeypatch):
     assert set(audit_by_symbol(db)) == {"XAUUSD247m", "BTCUSDm"}
 
 
-def test_both_walls_written_before_slow_xau_d3_research(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_both_walls_written_before_slow_xau_d3_research(tmp_path, monkeypatch, provider_fails):
     db=tmp_path/"observations.db"
     initialize(db)
     clock=prepare(monkeypatch)
@@ -121,6 +124,8 @@ def test_both_walls_written_before_slow_xau_d3_research(tmp_path, monkeypatch):
         reviewed.append((wall["symbol"], now_utc))
         if wall["symbol"]=="XAUUSDm":
             clock.forward(90)
+            if provider_fails:
+                raise TimeoutError("fixture research provider timed out")
         return {"status":"REVIEWED"}
 
     monkeypatch.setattr(observer, "observe_review", delayed_review)

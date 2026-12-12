@@ -66,6 +66,13 @@ class ProductInstallerTests(unittest.TestCase):
         self.assertEqual(len(res["installed_configs"]), 14)
         self.assertEqual(res["preserved_configs"], [])
         self.assertTrue(res["database_initialized"])
+        self.assertEqual(res["layout"], "flat")
+        self.assertEqual(
+            res["edition_channel"],
+            {"schema_version": 1, "edition": "private-full",
+             "repository": "SlncTrZ/FX-AI", "requires_token": True},
+        )
+        self.assertTrue((self.app_root / "config" / "update-channel.json").is_file())
 
         # Layout check
         for sub in ("config", "data", "logs", "units"):
@@ -270,6 +277,7 @@ class ProductInstallerTests(unittest.TestCase):
             )
             self.assertEqual(boot["failed_components"], [])
             self.assertEqual(boot["unready_components"], ["systemd"])
+            self.assertEqual(boot["layout"], "flat")
             if os.name != "nt":
                 # POSIX stages the units into the systemd user dir; on Windows
                 # there is no systemd user dir (Task Scheduler + receipt).
@@ -310,6 +318,228 @@ class ProductInstallerTests(unittest.TestCase):
             self.assertEqual(ver["layers"]["safe_controls"], "OK")
 
 
+
+    def test_bootstrap_flat_preserves_explicit_runtime_venv(self):
+        """Flat bootstrap installs with the caller's venv even if the receipt omits it."""
+        import unittest.mock
+
+        captured = {}
+
+        def fake_venv(*, source_root, runtime_venv, wheel_path=None, base_python=None):
+            # Older/simplified callers may return only runtime_python.
+            return {"status": "VENV_READY", "runtime_python": str(self.python), "created": False}
+
+        def fake_install(*, source_root, app_root, runtime_venv, **kwargs):
+            captured["runtime_venv"] = runtime_venv
+            return {"status": "INSTALLED"}
+
+        with (
+            unittest.mock.patch.object(self.installer, "provision_venv", fake_venv),
+            unittest.mock.patch.object(self.installer, "install", fake_install),
+        ):
+            boot = self.installer.bootstrap(
+                source_root=ROOT, app_root=self.base / "flat_app",
+                runtime_venv=self.venv,
+                with_mt5=False, with_telethon=False, with_systemd=False,
+            )
+        self.assertEqual(boot["layout"], "flat")
+        self.assertEqual(captured["runtime_venv"], self.venv)
+
+    def test_failed_fresh_release_keeps_existing_aliases(self):
+        """A failed seal never switches Core/Owner/Monitor or leaves the venv alias moved."""
+        import shutil
+        import unittest.mock
+
+        home = self.base / "failhome"
+        runtime_root = home / "apps" / "forex-ai"
+        old_release = home / "old_release"
+        old_release.mkdir(parents=True)
+        old_venv = home / "old_venv"
+        old_venv.mkdir()
+        for name in ("forex-ai", "forex-ai-owner", "forex-ai-monitor"):
+            alias = runtime_root.with_name(name) / "current"
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            self.installer._atomic_symlink(old_release, alias)
+        venv_alias = home / ".venvs" / "forex-ai-runtime"
+        self.installer._atomic_symlink(old_venv, venv_alias)
+
+        # A UI stamp that cannot match the manifest release id makes seal fail.
+        ui_src = home / "bad_ui"
+        ui_src.mkdir()
+        (ui_src / "index.html").write_text("<html>bad</html>\n", encoding="utf-8")
+        (ui_src / "build-integrity.json").write_text(
+            json.dumps({"release_id": "v9.9.9:" + "b" * 40}) + "\n", encoding="utf-8")
+        (ui_src / "assets").mkdir(parents=True, exist_ok=True)
+        (ui_src / "assets" / "index.js").write_text("bad", encoding="utf-8")
+
+        def fake_venv(*, source_root, runtime_venv, wheel_path=None, base_python=None):
+            target = Path(runtime_venv)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.venv, target)
+            return {"status": "VENV_READY", "runtime_venv": str(target),
+                    "runtime_python": str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+                    "created": True, "verified_packages": {}}
+
+        with (
+            unittest.mock.patch.object(self.installer, "provision_venv", fake_venv),
+            self.assertRaisesRegex(RuntimeError, "RELEASE_FRONTEND_BUILD_ID_MISMATCH"),
+        ):
+            self.installer.bootstrap(
+                source_root=ROOT, app_root=runtime_root, runtime_venv=venv_alias,
+                prebuilt_ui_dir=ui_src, config_dir=home / "cfg", data_dir=home / "data",
+                with_mt5=False, with_telethon=False, with_systemd=False,
+                release_layout=True,
+            )
+
+        for name in ("forex-ai", "forex-ai-owner", "forex-ai-monitor"):
+            self.assertEqual((runtime_root.with_name(name) / "current").resolve(),
+                             old_release.resolve())
+        self.assertEqual(venv_alias.resolve(), old_venv.resolve())
+
+    def test_release_layout_rejects_traversal_and_self_links(self):
+        """AI-OPS-03: release ids and the venv alias can never escape or self-link."""
+        from forex_ai.versioning import _TAG
+
+        self.assertEqual(self.installer._RELEASE_TAG.pattern, _TAG.pattern)
+
+        source = self.base / "layout_source"
+        (source / "config").mkdir(parents=True)
+        manifest = source / "release_manifest.json"
+        runtime_root = self.base / "layout_home" / "apps" / "forex-ai"
+        good_alias = self.base / "layout_home" / ".venvs" / "forex-ai-runtime"
+
+        def resolve(alias=good_alias):
+            return self.installer.resolve_release_layout(
+                runtime_root=runtime_root, source_root=source, venv_alias=alias)
+
+        # A traversal tag is rejected even when the commit SHA is well formed.
+        manifest.write_text(json.dumps({"release_tag": "../evil", "git_sha": "a" * 40}))
+        with self.assertRaisesRegex(ValueError, "RELEASE_LAYOUT_MANIFEST_INVALID"):
+            resolve()
+        # A sanitized fallback still rejects traversal segments and hidden names.
+        manifest.write_text(json.dumps({"release_id": "../../escape"}))
+        with self.assertRaisesRegex(ValueError, "RELEASE_LAYOUT_MANIFEST_INVALID"):
+            resolve()
+
+        manifest.write_text(json.dumps({"release_tag": "v0.3.17", "git_sha": "a" * 40}))
+        resolved = resolve()
+        self.assertEqual(resolved["release_id"], "v0.3.17-aaaaaaaaaaaa")
+        self.assertEqual(resolved["release_dir"], runtime_root / "releases" / "v0.3.17-aaaaaaaaaaaa")
+        self.assertEqual(resolved["venv_dir"], runtime_root / "venvs" / "v0.3.17-aaaaaaaaaaaa")
+
+        for bad_alias in (
+            source / "venv",                       # inside the source tree
+            runtime_root / "venvs" / "current",    # inside the product root
+            runtime_root / "releases" / "nested",
+            runtime_root / "current",              # a Core/Owner/Monitor alias
+            runtime_root,                          # the product root itself
+        ):
+            with self.subTest(alias=bad_alias), \
+                    self.assertRaisesRegex(ValueError, "RELEASE_LAYOUT_VENV_ALIAS_INVALID"):
+                resolve(alias=bad_alias)
+
+    def test_bootstrap_release_layout_matches_updater_contract(self):
+        """AI-OPS-03: fresh install lays out the aliases/venv/channel the updater switches."""
+        import shutil
+        import unittest.mock
+
+        tag = "v0.3.17"
+        stamp_id = f"{tag}:{'0' * 40}"
+        ui_src = self.base / "ui_dist_release"
+        ui_src.mkdir()
+        (ui_src / "index.html").write_text("<html>ok</html>\n", encoding="utf-8")
+        (ui_src / "build-integrity.json").write_text(
+            json.dumps({"release_id": stamp_id}) + "\n", encoding="utf-8")
+        (ui_src / "assets").mkdir(parents=True, exist_ok=True)
+        (ui_src / "assets" / "index.js").write_bytes(f'console.log("{stamp_id}");'.encode())
+
+        runtime_root = self.base / "home" / "apps" / "forex-ai"
+        venv_alias = self.base / "home" / ".venvs" / "forex-ai-runtime"
+        cfg_dir = self.base / "user_config_release"
+        dt_dir = self.base / "user_data_release"
+
+        def fake_venv(*, source_root, runtime_venv, wheel_path=None, base_python=None):
+            target = Path(runtime_venv)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.venv, target)
+            return {
+                "status": "VENV_READY",
+                "runtime_venv": str(target),
+                "runtime_python": str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+                "created": True,
+                "verified_packages": {},
+            }
+
+        with unittest.mock.patch.object(self.installer, "provision_venv", fake_venv):
+            boot = self.installer.bootstrap(
+                source_root=ROOT,
+                app_root=runtime_root,
+                runtime_venv=venv_alias,
+                prebuilt_ui_dir=ui_src,
+                config_dir=cfg_dir,
+                data_dir=dt_dir,
+                with_mt5=False,
+                with_telethon=False,
+                with_systemd=False,
+                release_layout=True,
+            )
+
+        self.assertEqual(boot["status"], "INSTALLED")
+        self.assertEqual(boot["layout"], "release")
+        release_dir = Path(boot["release_dir"])
+        venv_dir = self.base / "home" / "apps" / "forex-ai" / "venvs" / boot["release_id"]
+        self.assertEqual(release_dir, runtime_root / "releases" / boot["release_id"])
+        self.assertEqual(Path(boot["venv_target"]), venv_dir)
+
+        # Core/Owner/Monitor current aliases all point at the installed release.
+        for alias in (runtime_root / "current",
+                      runtime_root.with_name("forex-ai-owner") / "current",
+                      runtime_root.with_name("forex-ai-monitor") / "current"):
+            self.assertTrue(self.installer._is_alias_link(alias), alias)
+            self.assertEqual(alias.resolve(), release_dir.resolve())
+
+        # The stable managed-venv alias is what the updater switches in place.
+        self.assertTrue(self.installer._is_alias_link(venv_alias))
+        self.assertEqual(venv_alias.resolve(), venv_dir.resolve())
+        self.assertEqual(Path(boot["venv"]["runtime_venv"]), venv_alias)
+        self.assertEqual(Path(boot["venv"]["runtime_python"]),
+                         venv_alias / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+
+        # The release carries its edition channel and the receipt records it.
+        channel = json.loads((release_dir / "config" / "update-channel.json").read_text(encoding="utf-8"))
+        self.assertEqual(channel, {"schema_version": 1, "edition": "private-full",
+                                   "repository": "SlncTrZ/FX-AI", "requires_token": True})
+        self.assertEqual(boot["install"]["layout"], "release")
+        self.assertEqual(boot["install"]["edition_channel"], channel)
+
+        # Units pin the stable aliases, not a versioned staging path.
+        owner_alias = runtime_root.with_name("forex-ai-owner") / "current"
+        owners = (release_dir / "units" / "forex-ai-owner-gateway.service").read_text(encoding="utf-8")
+        self.assertIn(str(owner_alias), owners)
+        self.assertIn(venv_alias.as_posix(), owners)
+        self.assertNotIn(venv_dir.as_posix(), owners)
+
+        # Simulate the published manifest identity and read the updater decision.
+        sha = "a" * 40
+        manifest_path = release_dir / "release_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest.update({"release_tag": tag, "git_sha": sha, "release_id": f"{tag}:{sha}"})
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        bundle_path = release_dir / "release_bundle.json"
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        bundle.update({"release_tag": tag, "git_sha": sha, "release_id": f"{tag}:{sha}"})
+        bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+
+        if os.name != "nt":
+            # Windows uses directory junctions; is_symlink() is POSIX-only, and
+            # the scheduled updater is a Linux path (deploy_local.sh/update_policy).
+            from scripts.update_policy import decide
+
+            self.assertEqual(
+                decide(home=self.base, runtime_root=runtime_root, runtime_venv=venv_alias,
+                       target_tag=tag, target_sha=sha),
+                "ALREADY_CURRENT",
+            )
 
     def test_bootstrap_status_taxonomy(self):
         """PLAT-M06: bootstrap receipts distinguish OPERATIONAL / INSTALLED / PARTIAL."""

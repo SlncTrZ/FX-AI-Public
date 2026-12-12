@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -167,6 +168,7 @@ def test_public_edition_works_without_any_token_including_update_now(tmp_path):
     )
     assert started["status"] == "UPDATE_STARTED"
     assert started["target_tag"] == "v0.3.15"
+    assert datetime.fromisoformat(started["started_after_utc"]) <= datetime.fromisoformat(started["observed_at"])
     assert started["updating_now"] is True
     assert (home / ".config/systemd/user" / MANUAL_UPDATE_SERVICE).is_file()
     assert ["systemctl", "--user", "start", "--no-block", MANUAL_UPDATE_SERVICE] in ctl.calls

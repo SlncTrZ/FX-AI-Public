@@ -8,16 +8,21 @@ After explicit installation approval, from the selected source root:
 PYTHONPATH="$PWD/src" python3.12 scripts/first_install.py bootstrap \
   --source-root "$PWD" \
   --app-root "$HOME/apps/forex-ai" \
-  --runtime-venv "$HOME/apps/forex-ai/venv"
+  --runtime-venv "$HOME/.venvs/forex-ai-runtime" \
+  --release-layout
 ```
+
+`--release-layout` installs the layout the updater and release cutover operate on. `--app-root` is the product runtime root: the release tree lands in `$HOME/apps/forex-ai/releases/<release-id>`, its managed venv in `$HOME/apps/forex-ai/venvs/<release-id>`, and `--runtime-venv` (`$HOME/.venvs/forex-ai-runtime`) is the stable venv alias. The Core/Owner/Monitor `current` aliases (`$HOME/apps/forex-ai/current`, `$HOME/apps/forex-ai-owner/current`, `$HOME/apps/forex-ai-monitor/current`) point at that release, so later releases use the [Update Runbook](UPDATE_RUNBOOK.md) rather than a second bootstrap. The edition channel `config/update-channel.json` is seeded from the installed artifact and recorded in the install receipt: a Public artifact stays token-free, a Private Full artifact keeps `requires_token: true`; an existing operator copy is never overwritten.
+
+Omitting `--release-layout` keeps the direct/flat layout (one `--app-root` tree with the caller-supplied venv) for the Windows sandbox and development. `bootstrap` still creates the legacy external aliases (`$HOME/forex-ai/current`, `$HOME/forex-ai-owner/current`, `$HOME/forex-ai-monitor/current`) pointing at the flat tree, but there are no `releases/` or `venvs/` roots and the layout is not updater-compatible; `--app-root` must not overlap `--source-root`.
 
 Verify the same paths using the installer's `verify` operation; use [first-run setup](FIRST_RUN_SETUP_V2.md) for Owner Console navigation and dated evidence. Bind and check intended account/server/currency via the Owner controls. Existing operator config must not be overwritten; no implicit ARM, DISARM, KILL, live activation or migration. Inspect actual scope, certificate, package and release gates first. For an existing installation use [Update Runbook](UPDATE_RUNBOOK.md), not a second bootstrap procedure.
 
 ## Installer operations
 
 - **`stage`**: Inert staging of seed configs and the two allowlisted unit templates into a disposable directory. Requires an existing managed venv and `--disposable`; runs no pip, database, or systemd step. Writes `staging-receipt.json`.
-- **`bootstrap`**: Full fresh install — provisions the isolated venv and hash-locked dependencies, installs the `fx-ai` package, lays out the app tree, seeds configs and the empty `news.env` (never overwriting operator files), initializes the database (Schema v17), syncs the UI bundle, starts the MT5 container, checks the Telegram alert notifier, and enables the safe systemd user workers/timers (including the `forex-ai-macro-pass1` Pass 1 worker). Execution units stay disabled. Exit codes: 0 `OPERATIONAL`, 2 `INSTALLED`, 3 `PARTIAL`.
-- **`install`**: Idempotent layout, seed configs, UI sync, database initialization, and unit templates against an existing managed venv (it validates the venv; it does not create it or install dependencies — that is `bootstrap`). `--app-root` must not overlap `--source-root`.
+- **`bootstrap`**: Full fresh install — provisions the isolated venv and hash-locked dependencies, installs the `fx-ai` package, lays out the app tree, seeds configs (including the empty `news.env` and the artifact's `update-channel.json`, never overwriting operator files), initializes the database (Schema v17), syncs the UI bundle, starts the MT5 container, checks the Telegram alert notifier, and enables the safe systemd user workers/timers (including the `forex-ai-macro-pass1` Pass 1 worker). Execution units stay disabled. With `--release-layout` it also creates the versioned release/venv roots and the Core/Owner/Monitor + venv aliases the updater switches. Exit codes: 0 `OPERATIONAL`, 2 `INSTALLED`, 3 `PARTIAL`.
+- **`install`**: Idempotent layout, seed configs, UI sync, database initialization, and unit templates against an existing managed venv (it validates the venv; it does not create it or install dependencies — that is `bootstrap`). The layout (`release` under `releases/` or `flat`) and the seeded edition channel are recorded in `install-receipt.json`. `--app-root` must not overlap `--source-root`.
 - **`verify`**: Post-install health audit (base state, safe controls, MT5 port, Telegram alert notifier, dashboard socket, UI-API probes). Exit 0 `VERIFIED`, else 2 `DEGRADED`.
 - **`status`**: Inspects installed state, configuration completeness, and safety controls (`armed`, `kill_switch`, `mode`) from the journal.
 - **`recover`**: Restores missing seed config files without overwriting operator data. It does not roll back releases; release rollback is the coordinated cutover path in [Update Runbook](UPDATE_RUNBOOK.md).

@@ -55,8 +55,32 @@ try{
  assert.equal(await page.locator(".lc-strategy-card").count(),expectedCards,
   "one owner card per configured instance");
  const id="xauusd_m30_keylevel_breakout";
- const first=page.locator(`[data-strategy-id="${id}"]`);
- await first.waitFor();
+  const first=page.locator(`[data-strategy-id="${id}"]`);
+  await first.waitFor();
+  const expectedRelease=process.env.FOREX_UI_EXPECT_RELEASE_ID;
+  if(expectedRelease){
+   const release=await (await page.request.get(base+"/api/release")).json();
+   assert.equal(release.release_id,expectedRelease);
+   assert.match(release.bundle_fingerprint,/^[a-f0-9]{64}$/);
+   const stamp=await (await page.request.get(base+"/fixture/ui-stamp")).json();
+   assert.equal(stamp.release_id,expectedRelease);
+   await page.locator(".lc-logo").getByText(`LIVE TRADING COCKPIT · ${expectedRelease.split(":")[0]}`,{exact:true}).waitFor();
+   const probe=async releaseId=>page.request.post(base+"/api/strategy-mode",{
+    headers:{"Origin":base,"X-Forex-AI-Action":"operator-v1","X-Forex-AI-Release":releaseId},data:{}});
+   const wrong=await probe("unexpected-release");
+   assert.equal(wrong.status(),409);
+   assert.equal((await wrong.json()).error,"RELEASE_MISMATCH_RELOAD_REQUIRED");
+   await page.request.get(base+"/fixture/fence?active=1");
+   try{
+    const blocked=await probe(expectedRelease);
+    assert.equal(blocked.status(),503);
+    assert.equal((await blocked.json()).error,"RELEASE_CUTOVER_IN_PROGRESS");
+   }finally{await page.request.get(base+"/fixture/fence?active=0");}
+   evidence.release_id=release.release_id;
+   evidence.bundle_fingerprint=release.bundle_fingerprint;
+   evidence.ui_source_sha256=stamp.source_sha256;
+   evidence.checks.push("verified release UI and real backend reject stale release and active cutover fence");
+  }
  await page.waitForFunction(sid=>document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-on"),id);
  const button=first.getByRole("switch");
  await button.click();
@@ -91,8 +115,9 @@ try{
  assert.equal(Number(saved?.capital_profile?.operating_profile?.caps?.max_active_orders),Number(capsBefore.max_active_orders));
  assert.equal(saved?.capital_profile?.owner_sizing_budget,true);
  evidence.checks.push("account-controlled sizing hides the obsolete instance input and preserves stored caps");
- await page.screenshot({path:out+"/owner-controls.png"});
+ const receiptName=process.env.FOREX_UI_VIEWER_ONLY?"owner-controls-with-viewer":"owner-controls";
+ await page.screenshot({path:`${out}/${receiptName}.png`});
  assert.deepEqual(evidence.errors,[]);
- writeFileSync(out+"/evidence.json",JSON.stringify(evidence,null,2));
- console.log(JSON.stringify({passed:true,checks:evidence.checks,out,evidenceErrors:evidence.errors}));
+ writeFileSync(`${out}/${receiptName}.json`,JSON.stringify(evidence,null,2));
+ console.log(JSON.stringify({passed:true,...evidence,out}));
 }finally{await browser.close()}

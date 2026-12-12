@@ -5,6 +5,9 @@ import {operatorRequestError} from "./http";
 import {OwnerErrorNotice} from "./OwnerErrorNotice";
 import {LevelBandsEditor,makeLevelDraft,serializeLevelDraft} from "./LevelBandsEditor";
 import type {LevelBand,LevelBandDraft} from "./LevelBandsEditor";
+import {beginSwitchOperation,completeSwitchOperation,normalizeSwitchMapping,readPendingSwitch} from "./switch-operation";
+import type {PendingSwitch} from "./switch-operation";
+import {useDialogFocus} from "./dialog-focus";
 
 type WorkTab="trading"|"infra";
 type SectionKey="risk"|"decision"|"notifications"|"level";
@@ -64,6 +67,7 @@ const INT_KEYS=new Set(["max_active_orders","max_tick_age_seconds","max_spread_p
 const DECIMAL_KEYS=new Set(["max_risk_per_trade_pct","max_total_open_risk_pct","max_correlated_risk_pct",
  "daily_loss_limit_pct","weekly_loss_limit_pct","max_drawdown_pct","min_margin_reserve_pct","invocation.max_cost_usd_per_day"]);
 type SetupError={cause:unknown;fallback:string};
+type SaveReadback={section:SectionKey;status:string;requiresRestart:string[];readback:"pending"|"confirmed"|"failed"};
 type ProviderTest={ok:true;label:string}|{ok:false;error:SetupError};
 async function readJSON<T>(path:string,options?:RequestInit):Promise<T>{
  const response=await fetch(path,{cache:"no-store",...options});
@@ -180,6 +184,8 @@ export function SetupConsole({owner}:{owner:boolean}){
  const [showSwitchConfirm,setShowSwitchConfirm]=useState(false);
  const [switchRequestId,setSwitchRequestId]=useState("");
  const [switchMapping,setSwitchMapping]=useState<Record<string,string>>({});
+ const [pendingSwitch,setPendingSwitch]=useState<PendingSwitch|null>(null);
+ const [switchRecoveryNotice,setSwitchRecoveryNotice]=useState("");
  const [showActiveAllConfirm,setShowActiveAllConfirm]=useState(false);
  const [activeAllBusy,setActiveAllBusy]=useState(false);
  const [disarmNotice,setDisarmNotice]=useState<string|null>(null);
@@ -187,36 +193,17 @@ export function SetupConsole({owner}:{owner:boolean}){
  const [mt5Login,setMt5Login]=useState("");
  const [mt5Password,setMt5Password]=useState("");
  const [mt5LoginBusy,setMt5LoginBusy]=useState(false);
- const bindTriggerRef=useRef<HTMLButtonElement>(null);
- const bindDialogRef=useRef<HTMLElement>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState<SetupError|null>(null),[message,setMessage]=useState("");
  const [runtimeWarning,setRuntimeWarning]=useState<{summary:string;units:string[]}|null>(null);
+ const [saveReadback,setSaveReadback]=useState<SaveReadback|null>(null);
+ const [readbackFailedSection,setReadbackFailedSection]=useState<SectionKey|null>(null);
  const clearFeedback=()=>{setError(null);setMessage("");setRuntimeWarning(null);};
- const busyRef=useRef(busy);busyRef.current=busy;
  const liveArmed=snapshot?.readiness.trading==="CONTROL_ARMED_EXECUTION_GATES_UNVERIFIED";
- useEffect(()=>{
-  if(!showBindConfirm)return;
-  const opener=bindTriggerRef.current;
-  const modal=bindDialogRef.current;
-  const focusable=()=>Array.from(modal?.querySelectorAll<HTMLElement>("button:not(:disabled), details > summary")??[]);
-  focusable()[0]?.focus();
-  const onKey=(event:KeyboardEvent)=>{
-   if(event.key==="Escape"){
-    event.preventDefault();event.stopImmediatePropagation();
-    if(!busyRef.current)setShowBindConfirm(false);
-   }else if(event.key==="Tab"){
-    const choices=focusable();
-    if(!choices.length)return;
-    const current=choices.indexOf(document.activeElement as HTMLElement);
-    const next=event.shiftKey?(current<=0?choices.length-1:current-1)
-      :(current===choices.length-1?0:current+1);
-    event.preventDefault();event.stopImmediatePropagation();
-    choices[next].focus();
-   }
-  };
-  document.addEventListener("keydown",onKey,true);
-  return()=>{document.removeEventListener("keydown",onKey,true);if(opener?.isConnected)opener.focus();};
- },[showBindConfirm]);
+ const bindDialogRef=useDialogFocus<HTMLElement>({open:showBindConfirm,onClose:()=>setShowBindConfirm(false),busy});
+ const switchDialogRef=useDialogFocus<HTMLElement>({open:showSwitchConfirm&&Boolean(preview),onClose:()=>{setShowSwitchConfirm(false);setSwitchRecoveryNotice("");},busy});
+ const serviceDialogRef=useDialogFocus<HTMLElement>({open:Boolean(pendingSvc),onClose:()=>setPendingSvc(null),busy:svcBusy!==null});
+ const activeAllDialogRef=useDialogFocus<HTMLElement>({open:showActiveAllConfirm,onClose:()=>setShowActiveAllConfirm(false),busy:activeAllBusy});
+ const disarmDialogRef=useDialogFocus<HTMLElement>({open:Boolean(disarmNotice),onClose:()=>setDisarmNotice(null)});
  const refreshServices=useCallback(async()=>{
   try{
    if(owner){
@@ -358,7 +345,28 @@ export function SetupConsole({owner}:{owner:boolean}){
   if(!owner)return;
   const fresh=await readJSON<SetupSnapshot>("/api/owner/setup");
   setSnapshot(fresh);
+  setReadbackFailedSection(null);
  },[owner]);
+ // A confirmed POST is "saved"; only a successful GET is "read back". The two are shown
+ // separately so a read failure never makes the Owner retry with a stale CAS revision.
+ const markReadback=async(sec:SectionKey,baseMessage:string)=>{
+  try{
+   await reload();
+   setSaveReadback(prev=>prev&&prev.section===sec?{...prev,readback:"confirmed"}:prev);
+   setMessage(`${baseMessage} · Đã đọc lại cấu hình.`);
+  }catch(cause){
+   setReadbackFailedSection(sec);
+   setSaveReadback(prev=>prev&&prev.section===sec?{...prev,readback:"failed"}:prev);
+   setError({cause,fallback:"Đã lưu cấu hình nhưng không đọc lại được trạng thái; không lưu lại bằng revision cũ. Bấm TẢI LẠI CẤU HÌNH."});
+  }
+ };
+ const retryReadback=async()=>{
+  if(!owner||busy)return;
+  setBusy(true);setError(null);
+  try{await reload();setMessage("Đã đọc lại cấu hình.");}
+  catch(cause){setError({cause,fallback:"Vẫn chưa đọc lại được cấu hình; không gửi lại thay đổi bằng revision cũ."});}
+  finally{setBusy(false)}
+ };
  useEffect(()=>{void refreshServices();},[refreshServices]);
  useEffect(()=>{let alive=true;if(owner){
    void readJSON<SetupSnapshot>("/api/owner/setup").then(data=>{if(alive)setSnapshot(data);}).catch(cause=>{if(alive)setError({cause,fallback:"Không tải được cấu hình cài đặt."});});
@@ -366,6 +374,14 @@ export function SetupConsole({owner}:{owner:boolean}){
   void readJSON<ProviderSnapshot>("/api/owner/providers").then(data=>{if(alive){setProviderSaved(data);syncProviderDraft(data);}}).catch(()=>{});
   void readJSON<BotSettingsSnapshot>("/api/owner/telegram-bot").then(data=>{if(alive){setBotSaved(data);setBotChatId(data.chat_id);setBotToken(data.bot_token_set?SECRET_MASK:"");}}).catch(()=>{});
  }return()=>{alive=false};},[owner]);
+ useEffect(()=>{
+  setPendingSwitch(null);
+  setSwitchRecoveryNotice("");
+  const fingerprint=preview?.fingerprint;
+  if(!fingerprint)return;
+  try{setPendingSwitch(readPendingSwitch(localStorage,fingerprint));}
+  catch{setPendingSwitch(null);}
+ },[preview?.fingerprint]);
  useEffect(()=>{
   const data=snapshot?.sections?.[section];
   if(section==="level"){
@@ -380,7 +396,11 @@ export function SetupConsole({owner}:{owner:boolean}){
   if(liveArmed){setDisarmNotice("Lưu cấu hình cài đặt");return;}
   const data=snapshot?.sections[section];
   if(!owner||!data?.revision||busy)return;
-  setBusy(true);clearFeedback();
+  if(readbackFailedSection===section){
+   setError({cause:Error("SETTINGS_READBACK_REQUIRED"),fallback:"Cần tải lại cấu hình trước khi lưu tiếp; không dùng revision cũ."});
+   return;
+  }
+  setBusy(true);clearFeedback();setSaveReadback(null);
   try{
    const changes=section==="level"
     ? JSON.stringify(serializeLevelDraft(levelDraft))===JSON.stringify(data.fields.bands)?{}
@@ -392,8 +412,11 @@ export function SetupConsole({owner}:{owner:boolean}){
     method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
     body:JSON.stringify({section,expected_revision:data.revision,changes}),
    });
-    setMessage((response.result.requires_restart??[]).length?"Đã lưu · cần nạp lại cấu hình.":"Đã lưu cấu hình.");
-   await reload();
+    const requiresRestart=response.result.requires_restart??[];
+    const baseMessage=requiresRestart.length?"Đã lưu · cần nạp lại cấu hình.":"Đã lưu cấu hình.";
+    setMessage(baseMessage);
+    setSaveReadback({section,status:response.result.status,requiresRestart,readback:"pending"});
+    await markReadback(section,baseMessage);
   }catch(cause){
    const validation=section==="level"&&cause instanceof Error?LEVEL_VALIDATION.get(cause.message):undefined;
    setError({cause,fallback:validation??"Không xác minh được cấu hình mới. Kiểm tra lại giá trị đã nhập."});
@@ -403,16 +426,23 @@ export function SetupConsole({owner}:{owner:boolean}){
   if(liveArmed){setDisarmNotice(`Đổi trạng thái ${fieldLabel(key)}`);return;}
   const data=snapshot?.sections[section];
   if(!owner||!data?.revision||busy)return;
+  if(readbackFailedSection===section){
+   setError({cause:Error("SETTINGS_READBACK_REQUIRED"),fallback:"Cần tải lại cấu hình trước khi lưu tiếp; không dùng revision cũ."});
+   return;
+  }
   const prevValue=draft[key];
   setDraft(prev=>({...prev,[key]:nextValue}));
-  setBusy(true);clearFeedback();
+  setBusy(true);clearFeedback();setSaveReadback(null);
   try{
    const response=await readJSON<{ok:boolean;result:{status:string;requires_restart?:string[]}}>("/api/owner/settings",{
     method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
     body:JSON.stringify({section,expected_revision:data.revision,changes:{[key]:nextValue}}),
    });
-    setMessage(`${fieldLabel(key)}: ${nextValue?"Bật":"Tắt"} · Đã lưu${(response.result.requires_restart??[]).length?" · cần nạp lại cấu hình.":"."}`);
-   await reload();
+    const requiresRestart=response.result.requires_restart??[];
+    const baseMessage=`${fieldLabel(key)}: ${nextValue?"Bật":"Tắt"} · Đã lưu${requiresRestart.length?" · cần nạp lại cấu hình.":"."}`;
+    setMessage(baseMessage);
+    setSaveReadback({section,status:response.result.status,requiresRestart,readback:"pending"});
+    await markReadback(section,baseMessage);
   }catch(cause){
    setDraft(prev=>({...prev,[key]:prevValue}));
    setError({cause,fallback:"Không xác minh được thay đổi cài đặt."});
@@ -448,23 +478,75 @@ export function SetupConsole({owner}:{owner:boolean}){
    await reload();
   }catch(cause){setError({cause,fallback:"Không xác minh được việc liên kết tài khoản MT5."});}finally{setBusy(false)}
  };
+ const openSwitchDialog=()=>{
+  if(!preview)return;
+  if(liveArmed){setDisarmNotice("SWITCH ACCOUNT");return;}
+  clearFeedback();setShowBindConfirm(false);
+  const defaults:Record<string,string>={};
+  for(const [base,opts] of Object.entries(preview.symbol_candidates??{})){if(opts.length>0)defaults[base]=opts[0];}
+  try{
+   const pending=readPendingSwitch(localStorage,preview.fingerprint);
+   if(pending){
+    const changed=JSON.stringify(normalizeSwitchMapping(pending.symbol_mapping))!==JSON.stringify(normalizeSwitchMapping(defaults));
+    setPendingSwitch(pending);
+    setSwitchRequestId(pending.request_id);
+    setSwitchMapping(pending.symbol_mapping);
+    setSwitchRecoveryNotice(changed
+     ?"Yêu cầu chuyển trước đó đã gửi với hợp đồng broker khác. Giữ nguyên yêu cầu cũ để kiểm tra lại; thay đổi mới không được gửi trong lần này."
+     :"Có yêu cầu chuyển chưa xác nhận. Bấm xác nhận để kiểm tra lại đúng yêu cầu này; không tạo lần chuyển mới.");
+   }else{
+    setPendingSwitch(null);
+    setSwitchRequestId(crypto.randomUUID());
+    setSwitchMapping(normalizeSwitchMapping(defaults));
+    setSwitchRecoveryNotice("");
+   }
+   setShowSwitchConfirm(true);
+  }catch(cause){setError({cause,fallback:"Không đọc được yêu cầu chuyển tài khoản đã lưu; chưa gửi thao tác."});}
+ };
  const switchBroker=async()=>{
   if(!preview||!showSwitchConfirm||busy||!owner||liveArmed)return;
   setBusy(true);clearFeedback();
+  const destination={fingerprint:preview.fingerprint,symbol_mapping:switchMapping};
   try{
-   const data=await readJSON<{ok:boolean;result:{status:string;v0:string;currency:string;restore_failed_units?:string[]}}>("/api/owner/mt5-switch",{
+   const operation=beginSwitchOperation(localStorage,destination,()=>switchRequestId||crypto.randomUUID());
+   const requestId=operation.request_id;
+   setSwitchRequestId(requestId);
+   setPendingSwitch(operation);
+   const data=await readJSON<{ok:boolean;result:{status:string;fingerprint?:string;v0:string;currency:string;restore_failed_units?:string[]}}>("/api/owner/mt5-switch",{
     method:"POST",headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
-    body:JSON.stringify({expected_fingerprint:preview.fingerprint,confirmation:"SWITCH ACCOUNT",...(switchRequestId?{request_id:switchRequestId}:{}),...(Object.keys(switchMapping).length?{symbol_mapping:switchMapping}:{})}),
+    body:JSON.stringify({expected_fingerprint:preview.fingerprint,confirmation:"SWITCH ACCOUNT",request_id:requestId,symbol_mapping:normalizeSwitchMapping(switchMapping)}),
    });
+   try{
+    completeSwitchOperation(localStorage,destination,requestId,{
+     fingerprint:String(data.result.fingerprint??""),
+     status:String(data.result.status??""),
+    });
+   }catch(ackCause){
+    // No missing-field degradation: without the matching fingerprint and success status
+    // the request stays unresolved and is replayed, never re-issued with a new id.
+    setError({cause:ackCause,fallback:"Chưa xác minh được danh tính xác nhận của lần chuyển tài khoản; giữ yêu cầu chờ để kiểm tra lại."});
+    return;
+   }
+   setPendingSwitch(null);setSwitchRequestId("");setSwitchMapping({});setSwitchRecoveryNotice("");
    const failedUnits=data.result.restore_failed_units??[];
    if(failedUnits.length>0){
     setRuntimeWarning({summary:`Đã đổi tài khoản (V0 ${data.result.v0} ${data.result.currency}, DISARMED) nhưng ${failedUnits.length} dịch vụ chưa khởi động lại được.`,units:failedUnits});
    }else{
     setMessage(`Đã đổi tài khoản · V0 ${data.result.v0} ${data.result.currency} · Nhật ký mới · Giữ DISARM.`);
    }
-   setPreview(null);setShowSwitchConfirm(false);setSwitchRequestId("");setSwitchMapping({});
-   await reload();
-  }catch(cause){setError({cause,fallback:"Không đọc được trạng thái mới nhất của tài khoản MT5."});}finally{setBusy(false)}
+   setPreview(null);setShowSwitchConfirm(false);
+   try{await reload();}
+   catch(cause){
+    // The switch ACK is already verified; only the readback failed. Never imply the
+    // account switch itself is unverified, and never re-send it.
+    setError({cause,fallback:"Đã đổi tài khoản nhưng chưa đọc lại được trạng thái; không gửi lại lệnh chuyển."});
+   }
+  }catch(cause){
+   const conflicting=cause instanceof Error&&cause.message==="SWITCH_OPERATION_DESTINATION_CHANGED";
+   setError({cause,fallback:conflicting
+    ?"Hợp đồng broker đã thay đổi so với yêu cầu đã gửi; không gửi lần hai."
+    :"Chưa xác minh được kết quả chuyển tài khoản; giữ yêu cầu chờ để kiểm tra lại."});
+  }finally{setBusy(false)}
  };
  const toggleAlgoTrading=async(enabled:boolean)=>{
   if(!preview||busy||algoBusy||!owner)return;
@@ -564,18 +646,14 @@ export function SetupConsole({owner}:{owner:boolean}){
      {preview.algo_trading!=null&&<> · <b className={`lc-algo-badge ${preview.algo_trading?"is-on":"is-off"}`}>Algo Trading: {preview.algo_trading?"ON":"OFF"}</b></>}</span>
     {preview.algo_trading!=null&&<button type="button" className="lc-setup-bind-trigger" disabled={busy||algoBusy}
      onClick={()=>void toggleAlgoTrading(!preview.algo_trading)}>{algoBusy?"Đang chuyển…":preview.algo_trading?"TẮT ALGO TRADING":"BẬT ALGO TRADING"}</button>}
-    <button ref={bindTriggerRef} type="button" className="lc-setup-bind-trigger" disabled={busy}
+    <button type="button" className="lc-setup-bind-trigger" disabled={busy}
       onClick={()=>{if(liveArmed){setDisarmNotice("BIND ACCOUNT");return;}clearFeedback();setShowSwitchConfirm(false);setShowBindConfirm(true);}}>BIND ACCOUNT</button>
     <button type="button" className="lc-setup-bind-trigger" disabled={busy}
-     onClick={()=>{
-      if(liveArmed){setDisarmNotice("SWITCH ACCOUNT");return;}
-       clearFeedback();setShowBindConfirm(false);
-      setSwitchRequestId(`sw_${Date.now()}_${Math.random().toString(36).slice(2,10)}`);
-      const initMap:Record<string,string>={};
-      for(const [base,opts] of Object.entries(preview.symbol_candidates??{})){if(opts.length>0)initMap[base]=opts[0];}
-      setSwitchMapping(initMap);
-      setShowSwitchConfirm(true);
-     }}>SWITCH ACCOUNT</button>
+     onClick={openSwitchDialog}>SWITCH ACCOUNT</button>
+   </div>}
+   {pendingSwitch&&!showSwitchConfirm&&<div className="lc-setup-readback" role="status">
+    <p>Yêu cầu SWITCH ACCOUNT chưa xác nhận cho tài khoản này. Không tạo lần chuyển mới.</p>
+    <button type="button" disabled={busy} onClick={openSwitchDialog}>KIỂM TRA LẠI YÊU CẦU</button>
    </div>}
   </section>
   <section style={surface} className="lc-setup-execution">
@@ -604,6 +682,15 @@ export function SetupConsole({owner}:{owner:boolean}){
     <strong className="lc-setup-section-title">SETTINGS</strong>
    </div>
     {liveArmed&&<p role="status" className="lc-setup-locked">Hệ thống đang ARM · cần DISARM trước khi sửa cấu hình.</p>}
+     {saveReadback&&saveReadback.section===section&&<div className="lc-setup-save-state" role="status">
+      <span>SAVE ACK <b>{saveReadback.status}</b></span>
+      <span>ĐỌC LẠI <b>{saveReadback.readback==="pending"?"đang đọc lại":saveReadback.readback==="confirmed"?"đã đọc lại":"lỗi đọc lại"}</b></span>
+      <span>WORKER ACK <b>chưa xác nhận</b></span>
+     </div>}
+     {readbackFailedSection===section&&<div className="lc-setup-readback" role="alert">
+      <p>Đã lưu cấu hình nhưng chưa đọc lại được. Không gửi lại thay đổi bằng revision cũ.</p>
+      <button type="button" disabled={busy} onClick={()=>void retryReadback()}>TẢI LẠI CẤU HÌNH</button>
+     </div>}
    <div className="lc-setup-tabs">
      {KEYS.map(key=><button key={key} type="button" aria-pressed={section===key} onClick={()=>{setSection(key);clearFeedback();}}>{SECTION_LABELS[key]}</button>)}
    </div>
@@ -642,7 +729,7 @@ export function SetupConsole({owner}:{owner:boolean}){
        </div>;
        }):active?<OwnerErrorNotice error={active.status} fallback="Mục cấu hình này chưa khả dụng."/>:<p style={muted}>Đang tải cấu hình…</p>}
     </div>
-    {section!=="decision"&&<button type="button" style={{marginTop:"12px"}} disabled={!active?.revision||busy} onClick={()=>void save()}>SAVE CHANGES</button>}
+    {section!=="decision"&&<button type="button" style={{marginTop:"12px"}} disabled={!active?.revision||busy||readbackFailedSection===section} onClick={()=>void save()}>SAVE CHANGES</button>}
   </section>
   {section==="decision"&&<section style={surface} className="lc-setup-settings" aria-label="Cấu hình Model và Fallback Provider">
    <div className="lc-setup-heading">
@@ -731,7 +818,7 @@ export function SetupConsole({owner}:{owner:boolean}){
   </>}
   </>}
   {pendingSvc&&<div className="lc-setup-confirm-overlay" role="presentation">
-   <section className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Xác nhận thao tác dịch vụ">
+   <section ref={serviceDialogRef} tabIndex={-1} className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Xác nhận thao tác dịch vụ">
     <div className="lc-setup-confirm-eyebrow">SERVICE CONTROL</div>
     <h2>{pendingSvc.service.name} · {pendingSvc.action}</h2>
     <p>{pendingSvc.service.impact_note||"Thao tác chỉ áp dụng lên unit được chọn, không đổi ARM/KILL."}</p>
@@ -745,9 +832,11 @@ export function SetupConsole({owner}:{owner:boolean}){
    </section>
   </div>}
   {showSwitchConfirm&&preview&&<div className="lc-setup-confirm-overlay" role="presentation">
-   <section className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Confirm MT5 account switch">
+   <section ref={switchDialogRef} tabIndex={-1} className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Confirm MT5 account switch">
     <div className="lc-setup-confirm-eyebrow">ACCOUNT SWITCH</div>
     <h2>Chuyển sang tài khoản MT5 mới</h2>
+    {switchRecoveryNotice&&<p role="status" className="lc-setup-recovered">{switchRecoveryNotice}</p>}
+    <p className="lc-setup-request-id">request_id <code>{switchRequestId}</code></p>
     <p>Sao lưu journal cũ, tạo DB mới và liên kết tài khoản mới (giữ DISARM). Lịch sử cũ sẽ không còn trên dashboard.</p>
     <dl className="lc-setup-account-summary">
      <div className="lc-setup-account-span"><dt>TÀI KHOẢN CŨ → MỚI</dt><dd>{preview.current_bound_fingerprint?`${preview.current_bound_fingerprint.slice(0,12)}…`:"Chưa liên kết"} → {preview.fingerprint.slice(0,12)}…</dd></div>
@@ -762,7 +851,7 @@ export function SetupConsole({owner}:{owner:boolean}){
       {Object.entries(preview.symbol_candidates??{}).filter(([,opts])=>opts.length>0).map(([base,opts])=>
        <label key={base} className="lc-setup-symbol-row">
         <span>HỢP ĐỒNG {base}</span>
-        <select aria-label={`Chọn mã broker cho ${base}`} value={switchMapping[base]??opts[0]} onChange={e=>setSwitchMapping(m=>({...m,[base]:e.target.value}))}>
+        <select aria-label={`Chọn mã broker cho ${base}`} value={switchMapping[base]??opts[0]} disabled={busy||Boolean(pendingSwitch)} onChange={e=>setSwitchMapping(m=>({...m,[base]:e.target.value}))}>
          {opts.map(opt=><option key={opt} value={opt}>{opt}</option>)}
         </select>
        </label>)}
@@ -776,7 +865,7 @@ export function SetupConsole({owner}:{owner:boolean}){
    </section>
   </div>}
   {showBindConfirm&&preview&&<div className="lc-setup-confirm-overlay" role="presentation">
-   <section ref={bindDialogRef} className="lc-setup-confirm-box" role="alertdialog" aria-modal="true"
+   <section ref={bindDialogRef} tabIndex={-1} className="lc-setup-confirm-box" role="alertdialog" aria-modal="true"
     aria-labelledby="lc-bind-title" aria-describedby="lc-bind-description">
     <div className="lc-setup-confirm-eyebrow">ACCOUNT SECURITY</div>
     <h2 id="lc-bind-title">Confirm MT5 account binding</h2>
@@ -796,7 +885,7 @@ export function SetupConsole({owner}:{owner:boolean}){
    </section>
   </div>}
   {showActiveAllConfirm&&<div className="lc-setup-confirm-overlay" role="presentation">
-   <section className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Xác nhận Active all">
+   <section ref={activeAllDialogRef} tabIndex={-1} className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Xác nhận Active all">
     <div className="lc-setup-confirm-eyebrow">SERVICE HEALTH · ACTIVE ALL</div>
      <h2>Khởi động lại toàn bộ dịch vụ &amp; timer</h2>
      <p>Hệ thống sẽ bật/khởi động lại toàn bộ service nền và timer FX-AI, sau đó tự tải lại giao diện dashboard.</p>
@@ -808,7 +897,7 @@ export function SetupConsole({owner}:{owner:boolean}){
    </section>
   </div>}
   {disarmNotice&&<div className="lc-setup-confirm-overlay" role="presentation">
-   <section className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Yêu cầu DISARM">
+   <section ref={disarmDialogRef} tabIndex={-1} className="lc-setup-confirm-box" role="alertdialog" aria-modal="true" aria-label="Yêu cầu DISARM">
     <div className="lc-setup-confirm-eyebrow">YÊU CẦU AN TOÀN</div>
     <h2>Cần DISARM hệ thống trước</h2>
     <p>Thao tác <b>{disarmNotice}</b> chỉ thực hiện được khi hệ thống đang ở trạng thái <b>DISARM</b>. Vui lòng bấm <b>DISARM</b> trên thanh điều khiển chính rồi thử lại.</p>

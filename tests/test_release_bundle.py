@@ -17,6 +17,7 @@ from scripts.release_bundle import (
     Runtime,
     _replace_alias_windows,
     seal,
+    update_lane,
     verify_artifacts,
 )
 
@@ -269,6 +270,23 @@ def persistent_scan(tmp_path, monkeypatch):
     return rt, old, new
 
 
+@pytest.fixture
+def bare_runtime(tmp_path, monkeypatch):
+    """POSIX service lifecycle without symlink aliases (runs on any Windows host)."""
+    old, _ = staged(tmp_path / "old", "v0.1.3")
+    new, _ = staged(tmp_path / "new", "v0.1.4")
+    db = tmp_path / "journal.db"
+    initialize(db)
+    rt = FakeSystemd(tmp_path, db, os_name="posix")
+    current = old.copy()
+    monkeypatch.setattr(rt, "paths", current.copy)
+    monkeypatch.setattr(rt, "switch", current.update)
+    monkeypatch.setattr("scripts.release_bundle.time.sleep", lambda _: None)
+    monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE", raising=False)
+    monkeypatch.delenv("FOREX_AI_MANUAL_UPDATE", raising=False)
+    return rt, old, new
+
+
 def test_cutover_drains_and_verifies_persistent_timer_service(persistent_scan, monkeypatch):
     rt, old, new = persistent_scan
     check_journal = rt.check_journal
@@ -353,6 +371,117 @@ def test_scheduled_cutover_rechecks_exposure_after_fence_and_leaves_active_bundl
     assert fence_states == [False, True]
     assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
     assert not rt.events
+
+
+@pytest.mark.parametrize("armed", [0, 1])
+def test_manual_cutover_rechecks_binding_and_flat_after_fence(bare_runtime, monkeypatch, armed):
+    rt, _old, new = bare_runtime
+    with closing(sqlite3.connect(rt.db)) as con:
+        con.execute("""INSERT OR REPLACE INTO trading_control_state
+            (singleton, armed, kill_switch, maintenance_mode, updated_at_utc, reason)
+            VALUES (1, ?, 0, 0, '2026-12-10T00:00:00+00:00', 'OWNER_CHOICE')""", (armed,))
+        con.commit()
+    account = {"login": 1, "server": "fixture", "currency": "USD", "trade_mode": 2}
+    broker = SimpleNamespace(connect=lambda: True, account_info=lambda: account, close=lambda: None,
+                             positions=list, active_orders=list)
+    monkeypatch.setattr(account_preflight, "load_runtime_config", lambda: SimpleNamespace(db_path=rt.db))
+    monkeypatch.setattr(account_preflight, "MT5Client", lambda _: broker)
+    monkeypatch.setattr(account_preflight, "account_matches", lambda _: True)
+    monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE", raising=False)
+    monkeypatch.setenv("FOREX_AI_MANUAL_UPDATE", "1")
+    checks = []
+
+    def check():
+        checks.append(rt.marker.exists())
+        account_preflight.verify_manual_update_preflight(rt.db)
+
+    monkeypatch.setattr(rt, "verify_manual_preflight", check)
+    assert rt.change(new, rollback=False)["release_tag"] == "v0.1.4"
+    assert checks == [False, True]
+    assert rt.paths() == new and not rt.marker.exists() and rt.timers == [TIMER]
+
+
+def test_manual_cutover_rechecks_exposure_after_fence_and_recovers_timer_without_alias_switch(
+    bare_runtime, monkeypatch,
+):
+    rt, old, new = bare_runtime
+    fence_states = []
+
+    def check():
+        fence_states.append(rt.marker.exists())
+        if fence_states[-1]:
+            raise RuntimeError("SCHEDULED_UPDATE_BROKER_EXPOSURE")
+
+    monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE", raising=False)
+    monkeypatch.setenv("FOREX_AI_MANUAL_UPDATE", "1")
+    monkeypatch.setattr(rt, "verify_manual_preflight", check)
+    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_BROKER_EXPOSURE"):
+        rt.change(new, rollback=False)
+    assert fence_states == [False, True]
+    assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
+    assert not rt.events
+
+
+def test_scheduled_cutover_rechecks_after_fence_without_symlink_fixture(bare_runtime, monkeypatch):
+    rt, old, new = bare_runtime
+    fence_states = []
+
+    def check():
+        fence_states.append(rt.marker.exists())
+        if fence_states[-1]:
+            raise RuntimeError("SCHEDULED_UPDATE_BROKER_UNVERIFIED")
+
+    monkeypatch.setenv("FOREX_AI_SCHEDULED_UPDATE", "1")
+    monkeypatch.setattr(rt, "verify_scheduled_preflight", check)
+    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_BROKER_UNVERIFIED"):
+        rt.change(new, rollback=False)
+    assert fence_states == [False, True]
+    assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
+
+
+def test_ambiguous_updater_lane_signals_fail_closed_before_fence(bare_runtime, monkeypatch):
+    rt, old, new = bare_runtime
+    monkeypatch.setenv("FOREX_AI_SCHEDULED_UPDATE", "1")
+    monkeypatch.setenv("FOREX_AI_MANUAL_UPDATE", "1")
+    with pytest.raises(RuntimeError, match="RELEASE_UPDATE_MODE_AMBIGUOUS"):
+        rt.change(new, rollback=False)
+    assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
+
+
+def test_update_lane_is_explicit_and_recovery_is_supervised(monkeypatch):
+    monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE", raising=False)
+    monkeypatch.delenv("FOREX_AI_MANUAL_UPDATE", raising=False)
+    assert update_lane(rollback=False, resume=False) == "supervised"
+    monkeypatch.setenv("FOREX_AI_SCHEDULED_UPDATE", "1")
+    assert update_lane(rollback=False, resume=False) == "scheduled"
+    monkeypatch.setenv("FOREX_AI_MANUAL_UPDATE", "1")
+    with pytest.raises(RuntimeError, match="RELEASE_UPDATE_MODE_AMBIGUOUS"):
+        update_lane(rollback=False, resume=False)
+    # Rollback and resume keep the supervised path even with stale lane signals.
+    assert update_lane(rollback=True, resume=False) == "supervised"
+    assert update_lane(rollback=False, resume=True) == "supervised"
+    monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE")
+    assert update_lane(rollback=False, resume=False) == "manual"
+
+
+def test_supervised_coordinator_keeps_historical_path_without_updater_preflight(bare_runtime, monkeypatch):
+    rt, _, new = bare_runtime
+    monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE", raising=False)
+    monkeypatch.delenv("FOREX_AI_MANUAL_UPDATE", raising=False)
+    called = []
+    monkeypatch.setattr(rt, "verify_scheduled_preflight", lambda: called.append("scheduled"))
+    monkeypatch.setattr(rt, "verify_manual_preflight", lambda: called.append("manual"))
+    assert rt.change(new, rollback=False)["release_tag"] == "v0.1.4"
+    assert called == []
+
+
+def test_rollback_ignores_updater_lane_signals(bare_runtime, monkeypatch):
+    rt, old, new = bare_runtime
+    assert rt.change(new, rollback=False)["release_tag"] == "v0.1.4"
+    monkeypatch.setenv("FOREX_AI_SCHEDULED_UPDATE", "1")
+    monkeypatch.setenv("FOREX_AI_MANUAL_UPDATE", "1")
+    assert rt.change(None, rollback=True)["release_tag"] == "v0.1.3"
+    assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
 
 
 @pytest.mark.parametrize("incorrect_parent", [False, True])

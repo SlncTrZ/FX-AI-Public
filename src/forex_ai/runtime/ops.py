@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import shutil
 import sqlite3
@@ -8,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 UTC = timezone.utc
+_HEARTBEAT_FUTURE_TOLERANCE_SECONDS = 5
 # W6/G7(b) (2026-11-21): only genuinely unresolved states block the entry
 # gate. ACCEPTED / PARTIALLY_FILLED / FILLED / PROTECTION_VERIFIED are
 # broker-confirmed positions whose exposure is already counted by the
@@ -84,7 +86,7 @@ def assess_runtime_health(
         reasons.append("DB_MISSING")
     else:
         try:
-            with _connect_readonly(db_path) as con:
+            with closing(_connect_readonly(db_path)) as con:
                 integrity = str(con.execute("PRAGMA quick_check(1)").fetchone()[0]) if include_integrity_check else "not_checked"
                 if include_integrity_check and integrity != "ok":
                     reasons.append("DB_INTEGRITY_FAILED")
@@ -95,10 +97,20 @@ def assess_runtime_health(
                     reasons.append("HEARTBEAT_MISSING")
                 else:
                     latest_state = str(row["health_state"])
-                    ts = datetime.fromisoformat(str(row["timestamp_utc"])).astimezone(UTC)
-                    latest_age = max(0.0, (now - ts).total_seconds())
-                    if latest_age > heartbeat_max_age_seconds:
-                        reasons.append("HEARTBEAT_STALE")
+                    try:
+                        ts = datetime.fromisoformat(str(row["timestamp_utc"]))
+                        if ts.tzinfo is None:
+                            raise ValueError("Heartbeat timestamp requires a timezone")
+                    except ValueError:
+                        reasons.append("HEARTBEAT_TIMESTAMP_INVALID")
+                    else:
+                        age_seconds = (now - ts).total_seconds()
+                        if age_seconds < -_HEARTBEAT_FUTURE_TOLERANCE_SECONDS:
+                            reasons.append("HEARTBEAT_IN_FUTURE")
+                        else:
+                            latest_age = max(0.0, age_seconds)
+                            if latest_age > heartbeat_max_age_seconds:
+                                reasons.append("HEARTBEAT_STALE")
                     if latest_state not in {"HEALTHY", "SYNCING"}:
                         reasons.append(f"RUNTIME_STATE_{latest_state}")
                         try:

@@ -773,10 +773,8 @@ class BrokerAwareRiskEngine:
             if caps.max_total_open_risk_pct is not None:
                 instance_open_risk_budget = self._pct_amount(basis_equity, caps.max_total_open_risk_pct)
             instance_order_limit = caps.max_active_orders
-        total_budget = self._bounded_budget(
-            self._pct_amount(equity, p.max_total_open_risk_pct), p.max_total_open_risk_amount
-        )
-        correlated_budget = self._pct_amount(equity, p.max_correlated_risk_pct)
+        limits = p.portfolio_risk_limits(max(D(0), equity))
+        total_budget, correlated_budget = limits.total_budget, limits.correlated_budget
         daily_budget = self._bounded_budget(
             self._pct_amount(daily_reference, p.daily_loss_limit_pct), p.daily_loss_limit_amount
         )
@@ -819,8 +817,7 @@ class BrokerAwareRiskEngine:
             total_open_risk += pending_loss
             if context.proposed_correlation_group is not None and pending.correlation_group == context.proposed_correlation_group:
                 correlated_open_risk += pending_loss
-        has_total_cap = (p.max_total_open_risk_pct < D("100")) or (p.max_total_open_risk_amount is not None)
-        has_corr_cap = p.max_correlated_risk_pct < D("100")
+        has_total_cap, has_corr_cap = limits.enforce_total, limits.enforce_correlated
         has_daily_cap = (p.daily_loss_limit_pct < D("100")) or (p.daily_loss_limit_amount is not None)
         has_weekly_cap = (p.weekly_loss_limit_pct < D("100")) or (p.weekly_loss_limit_amount is not None)
         has_dd_cap = (p.max_drawdown_pct < D("100")) or (p.max_drawdown_amount is not None)

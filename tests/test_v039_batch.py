@@ -28,12 +28,15 @@ from tests.execution_fixture import certified_test_config
 UTC = timezone.utc
 
 
-def test_default_stop_writer_units_restores_on_stop_failure(monkeypatch):
+@pytest.mark.parametrize("restore_failed", [[], ["forex-ai-observe.service"]])
+def test_default_stop_writer_units_restores_on_stop_failure(monkeypatch, restore_failed):
     calls: list[list[str]] = []
 
     def fake_check_output(cmd, **kwargs):
         calls.append(cmd)
-        return '[{"unit":"forex-ai-observe.service","active":"active"},{"unit":"forex-ai-signal-wall.timer","active":"active"}]'
+        return ('[{"unit":"forex-ai-observe.service","active":"active"},'
+                '{"unit":"forex-ai-signal-wall.timer","active":"active"},'
+                '{"unit":"forex-ai-idle.timer","active":"inactive"}]')
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
@@ -46,10 +49,15 @@ def test_default_stop_writer_units_restores_on_stop_failure(monkeypatch):
     monkeypatch.setattr(setup_v2.shutil, "which", lambda name: "/usr/bin/systemctl")
     monkeypatch.setattr(setup_v2.subprocess, "check_output", fake_check_output)
     monkeypatch.setattr(setup_v2.subprocess, "run", fake_run)
-    monkeypatch.setattr(setup_v2, "_default_restore_writer_units", lambda units: restored.append(units) or [])
+    monkeypatch.setattr(setup_v2, "_default_restore_writer_units", lambda units: restored.append(units) or restore_failed)
 
-    with pytest.raises(RuntimeError, match="STOP_FAILED"):
-        setup_v2._default_stop_writer_units()
+    if restore_failed:
+        with pytest.raises(setup_v2.SetupDenied, match="SWITCH_STOP_WRITERS_FAILED") as error:
+            setup_v2._default_stop_writer_units()
+        assert error.value.details == {"restore_failed_units": restore_failed}
+    else:
+        with pytest.raises(RuntimeError, match="STOP_FAILED"):
+            setup_v2._default_stop_writer_units()
     assert restored == [("forex-ai-observe.service", "forex-ai-signal-wall.timer")]
 
 

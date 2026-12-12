@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -57,6 +58,7 @@ def test_deploy_uses_verified_artifact_and_strips_ambient_package_opt_in(tmp_pat
     })
     assert captured["command"][-1] == "update"
     assert captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == "1"
+    assert captured["env"]["FOREX_AI_MANUAL_UPDATE"] == "0"
     assert captured["env"]["FOREX_AI_RELEASE_WHEEL_PATH"] == str(wheel)
     assert captured["env"]["FOREX_AI_RELEASE_REQUIRE_SYNC"] == "1"
     assert "GH_TOKEN" not in captured["env"]
@@ -103,6 +105,105 @@ def test_missing_journal_is_not_created_or_treated_as_empty(tmp_path):
     assert not db.exists()
 
 
+class _SequencedBroker:
+    """Fixture broker whose account_info answer can change between reads."""
+
+    def __init__(self, *, connected, accounts, positions, pending):
+        self._connected = connected
+        self._accounts = accounts
+        self._positions = positions
+        self._pending = pending
+        self._reads = 0
+        self.closed = False
+
+    def connect(self):
+        return self._connected
+
+    def account_info(self):
+        account = self._accounts[min(self._reads, len(self._accounts) - 1)]
+        self._reads += 1
+        return account
+
+    def positions(self):
+        return self._positions
+
+    def active_orders(self):
+        return self._pending
+
+    def close(self):
+        self.closed = True
+
+
+def _manual_db(tmp_path: Path) -> Path:
+    db = tmp_path / "runtime.db"
+    initialize(db)
+    with closing(sqlite3.connect(db)) as con:
+        con.execute(
+            "INSERT OR REPLACE INTO trading_control_state(singleton,armed,updated_at_utc) VALUES(1,0,?)",
+            ("2026-12-10T00:00:00+00:00",),
+        )
+        con.commit()
+    return db
+
+
+@pytest.mark.parametrize(("connected", "accounts", "bound", "positions", "pending", "reason"), [
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [], None),
+    # Manual UPDATE NOW is not demo-only, but live accounts still need a binding and a flat inventory.
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 2}], True, [], [], None),
+    # A disarmed runtime must not silently pass an offline manual update.
+    (False, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [],
+     "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
+    (True, [None], True, [], [], "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], False, [], [],
+     "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [{}], [],
+     "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [{}],
+     "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
+    # An inventory that spans an account switch is not evidence for the bound account.
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0},
+            {"login": 2, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [],
+     "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, None, [],
+     "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
+])
+def test_manual_preflight_requires_broker_binding_and_flat_inventory(
+    tmp_path, monkeypatch, connected, accounts, bound, positions, pending, reason,
+):
+    db = _manual_db(tmp_path)
+    broker = _SequencedBroker(connected=connected, accounts=accounts, positions=positions, pending=pending)
+    monkeypatch.setattr(preflight, "load_runtime_config", lambda: SimpleNamespace(db_path=db))
+    monkeypatch.setattr(preflight, "MT5Client", lambda _: broker)
+    monkeypatch.setattr(preflight, "account_matches", lambda _: bound)
+    if reason:
+        with pytest.raises(RuntimeError, match=reason):
+            preflight.verify_manual_update_preflight(db)
+    else:
+        preflight.verify_manual_update_preflight(db)
+    assert broker.closed
+
+
+def test_manual_preflight_stops_before_broker_on_unresolved_journal(tmp_path, monkeypatch):
+    db = _manual_db(tmp_path)
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("""INSERT INTO order_intents_v1
+            (intent_id, candidate_id, idempotency_key, symbol, side, volume, entry,
+             stop_loss, take_profit, state, created_at_utc, filled_volume, updated_at_utc)
+            VALUES ('i-1','c-1','k-1','EURUSD','BUY','0.01','1','0.9','1.1','SEND_STARTED',
+                    '2026-12-10T00:00:00+00:00','0','2026-12-10T00:00:00+00:00')""")
+        con.commit()
+    monkeypatch.setattr(preflight, "MT5Client", lambda _: pytest.fail("broker must not be touched"))
+    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_UNRESOLVED_EXECUTION"):
+        preflight.verify_manual_update_preflight(db)
+
+
+def test_manual_preflight_missing_journal_is_not_created(tmp_path):
+    db = tmp_path / "missing.db"
+    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_JOURNAL_UNAVAILABLE"):
+        preflight.verify_manual_update_preflight(db)
+    assert not db.exists()
+
+
 def test_timer_is_opt_in_local_time_and_outside_cutover_worker_glob():
     deploy = Path(__file__).resolve().parents[1] / "deploy"
     timer = deploy / "fx-ai-auto-update.timer"
@@ -146,3 +247,56 @@ def test_direct_https_release_check_supports_public_token_free_and_annotated_tag
     assert info["sha"] == commit_sha
     assert info["archive"] == archive
     assert seen_auth == [None, None, None]
+
+
+@pytest.mark.parametrize(("manual", "scheduled", "manual_flag"), [
+    (True, "0", "1"),
+    (False, "1", "0"),
+])
+def test_activation_passes_one_explicit_updater_lane_signal(tmp_path, monkeypatch, manual, scheduled, manual_flag):
+    home = tmp_path / "home"
+    home.mkdir()
+    runtime_root = home / "apps/forex-ai"
+    runtime_venv = home / ".venvs/forex-ai-runtime"
+    python = runtime_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    verified = tmp_path / "verified"
+    verified.mkdir()
+    captured: dict = {}
+
+    def fake_run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    def fake_copy(source, destination, **kwargs):
+        Path(destination).mkdir(parents=True)
+
+    def fake_activation(command, *, cwd, env):
+        captured.update(command=command, cwd=cwd, env=env)
+
+    monkeypatch.setattr(update, "decide", lambda **_: "UPDATE_REQUIRED")
+    monkeypatch.setattr(update, "_validate_effective_policies",
+                        lambda *_: (tmp_path / "s.json", tmp_path / "o.json", tmp_path / "a.json"))
+    monkeypatch.setattr(preflight, "verify_manual_update_preflight", lambda _: None)
+    monkeypatch.setattr(preflight, "verify_scheduled_preflight", lambda _: None)
+    monkeypatch.setattr(update.subprocess, "check_output", lambda *a, **k: str(python))
+    monkeypatch.setattr(update.subprocess, "run", fake_run)
+    monkeypatch.setattr(update.shutil, "copytree", fake_copy)
+    monkeypatch.setattr(update, "_run_release_activation", fake_activation)
+
+    update.activate_verified_release(
+        verified,
+        {"wheel": str(tmp_path / "fx.whl"), "wheel_sha256": SHA},
+        tag=TAG,
+        sha=SHA,
+        home=home,
+        runtime_root=runtime_root,
+        runtime_venv=runtime_venv,
+        db_path=home / "forex.db",
+        manual=manual,
+    )
+
+    assert captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == scheduled
+    assert captured["env"]["FOREX_AI_MANUAL_UPDATE"] == manual_flag
+    assert not (captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == "1"
+                and captured["env"]["FOREX_AI_MANUAL_UPDATE"] == "1")

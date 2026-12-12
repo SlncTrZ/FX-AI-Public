@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Forex-AI product installer, inert P1C stager, and all-in-one bootstrapper.
+Wing: ops | Topic: installer | Updated: 2026-12-12 15:30
 
 Stdlib-only at the entrypoint so it runs on bare hosts before any venv exists.
 Supports:
@@ -368,6 +369,170 @@ def _atomic_symlink(target: Path, link_path: Path) -> None:
     """
     store = PlatformAliasStore()
     store.commit(store.prepare(target, link_path))
+
+
+# Fresh-install layout contract (AI-OPS-03). The updater, update policy and
+# release cutover operate on the release layout: one versioned tree under
+# <runtime_root>/releases, a managed venv under <runtime_root>/venvs exposed
+# through a stable venv alias, and Core/Owner/Monitor `current` aliases.
+# `install` keeps the direct/flat layout working unchanged (single app tree,
+# venv supplied by the caller) for sandbox/development hosts.
+_UPDATE_CHANNEL_FILE = 'update-channel.json'
+_RELEASE_REPO_SLUG = re.compile(r'^[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100}$')
+_SHA40 = re.compile(r'^[0-9a-f]{40}$')
+# Twin of forex_ai.versioning._TAG; this entrypoint must stay stdlib-only on a
+# bare host, so the pattern is mirrored here and a test pins both together.
+_RELEASE_TAG = re.compile(r'^v0\.(?:0\.[1-9][0-9]*|[1-9][0-9]*\.(?:0|[1-9][0-9]*))$')
+
+
+def _install_layout(app_root: Path) -> str:
+    """Layout name derived from the app root: 'release' or 'flat'."""
+    return 'release' if Path(app_root).parent.name == 'releases' else 'flat'
+
+
+def _read_update_channel(source_root: Path, *, required: bool = False) -> dict | None:
+    """Read and normalize the edition channel shipped in config/update-channel.json.
+
+    The channel must be a validated object with an edition, an owner/repo
+    slug and a boolean token requirement. A release-layout install requires
+    it (the updater reads the edition from this file); the flat layout stays
+    tolerant so legacy/direct trees without the file keep installing.
+    """
+    path = Path(source_root) / 'config' / _UPDATE_CHANNEL_FILE
+    if not path.is_file():
+        if required:
+            raise ValueError('UPDATE_CHANNEL_MISSING')
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        if required:
+            raise ValueError('UPDATE_CHANNEL_INVALID') from exc
+        return None
+    if not isinstance(raw, dict):
+        raw = {}
+    repository = str(raw.get('repository') or '')
+    if (not _RELEASE_REPO_SLUG.fullmatch(repository)
+            or type(raw.get('requires_token')) is not bool):
+        if required:
+            raise ValueError('UPDATE_CHANNEL_INVALID')
+        return None
+    edition = str(raw.get('edition') or '').strip()
+    if not edition:
+        if required:
+            raise ValueError('UPDATE_CHANNEL_INVALID')
+        return None
+    return {
+        'schema_version': 1,
+        'edition': edition,
+        'repository': repository,
+        'requires_token': raw['requires_token'],
+    }
+
+
+def _release_layout_id(source_root: Path) -> str:
+    """Deterministic release/venv folder name for a fresh install.
+
+    Published manifests carry release_tag + git_sha; the folder is then
+    `<tag>-<sha12>` (the updater's own staging adds a timestamp for later
+    releases). A manifest without a commit SHA falls back to a sanitized
+    release id or tag, so re-running bootstrap stays idempotent.
+    """
+    manifest_path = Path(source_root) / 'release_manifest.json'
+    if not manifest_path.is_file():
+        raise ValueError('RELEASE_LAYOUT_MANIFEST_MISSING')
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise ValueError('RELEASE_LAYOUT_MANIFEST_INVALID') from exc
+    if not isinstance(manifest, dict):
+        manifest = {}
+    tag = str(manifest.get('release_tag') or manifest.get('version') or '').strip()
+    sha = str(manifest.get('git_sha') or '').strip()
+    if tag and _SHA40.fullmatch(sha):
+        # Never join an unvalidated tag into a path: accept only the shared
+        # release-version grammar (no separators, no traversal).
+        if not _RELEASE_TAG.fullmatch(tag):
+            raise ValueError('RELEASE_LAYOUT_MANIFEST_INVALID')
+        return f'{tag}-{sha[:12]}'
+    candidate = str(manifest.get('release_id') or '') or tag
+    candidate = re.sub(r'[^A-Za-z0-9._-]+', '-', candidate).strip('-')
+    if (not candidate or candidate in {'.', '..'} or '..' in candidate
+            or candidate.startswith('.') or Path(candidate).name != candidate):
+        raise ValueError('RELEASE_LAYOUT_MANIFEST_INVALID')
+    return candidate
+
+
+def resolve_release_layout(*, runtime_root: Path, source_root: Path,
+                           venv_alias: Path) -> dict:
+    """Resolve the updater-compatible release layout for a fresh install.
+
+    runtime_root is the product root ($HOME/apps/forex-ai): releases and
+    venvs live under it, and the Core/Owner/Monitor current aliases are
+    created by `install(link_current=True)` beside it. venv_alias is the
+    stable managed-venv pointer ($HOME/.venvs/forex-ai-runtime) the updater
+    switches in place. Fails closed on overlapping roots or a runtime root
+    that is itself already under releases/.
+    """
+    runtime_root = Path(os.path.abspath(os.path.expanduser(str(runtime_root))))
+    source_root = Path(os.path.abspath(os.path.expanduser(str(source_root))))
+    venv_alias = Path(os.path.abspath(os.path.expanduser(str(venv_alias))))
+    if runtime_root.name == 'releases' or runtime_root.parent.name == 'releases':
+        raise ValueError('RELEASE_LAYOUT_RUNTIME_ROOT_INVALID')
+    if (runtime_root.resolve().is_relative_to(source_root.resolve())
+            or source_root.resolve().is_relative_to(runtime_root.resolve())):
+        raise ValueError('RELEASE_LAYOUT_OVERLAPS_SOURCE')
+    release_id = _release_layout_id(source_root)
+    release_dir = runtime_root / 'releases' / release_id
+    venv_dir = runtime_root / 'venvs' / release_id
+    if venv_dir.name != release_id or release_dir.name != release_id:
+        raise ValueError('RELEASE_LAYOUT_PATHS_INVALID')
+    if not venv_alias.is_absolute():
+        raise ValueError('RELEASE_LAYOUT_VENV_ALIAS_INVALID')
+    # Refuse any self-link: the stable venv alias must live outside the
+    # product root, source tree and the Core/Owner/Monitor alias paths.
+    # Neither direction is allowed — an alias inside a managed tree, or a
+    # managed tree/alias inside the alias, would let a later switch resolve
+    # onto itself or replace a real directory.
+    product_aliases = (
+        runtime_root / 'current',
+        runtime_root.with_name(runtime_root.name + '-owner') / 'current',
+        runtime_root.with_name(runtime_root.name + '-monitor') / 'current',
+    )
+    for managed in (runtime_root, source_root, *product_aliases):
+        if (venv_alias == managed or venv_alias.is_relative_to(managed)
+                or managed.is_relative_to(venv_alias)):
+            raise ValueError('RELEASE_LAYOUT_VENV_ALIAS_INVALID')
+    return {
+        'runtime_root': runtime_root,
+        'release_id': release_id,
+        'release_dir': release_dir,
+        'venv_dir': venv_dir,
+        'venv_alias': venv_alias,
+    }
+
+
+def _restore_venv_alias(venv_alias: Path, previous_target: Path | None) -> None:
+    """Best-effort restore of the stable venv alias after a failed fresh install."""
+    venv_alias = Path(os.path.abspath(os.path.expanduser(str(venv_alias))))
+    if previous_target is not None:
+        _atomic_symlink(previous_target, venv_alias)
+    elif _is_alias_link(venv_alias):
+        venv_alias.unlink()
+
+
+def _link_release_venv(venv_dir: Path, venv_alias: Path) -> None:
+    """Point the stable managed-venv alias at the versioned venv directory."""
+    venv_dir = Path(os.path.abspath(os.path.expanduser(str(venv_dir))))
+    venv_alias = Path(os.path.abspath(os.path.expanduser(str(venv_alias))))
+    if not (venv_dir / 'pyvenv.cfg').is_file():
+        raise ValueError(f'MANAGED_VENV_REQUIRED: {venv_dir}')
+    if venv_alias == venv_dir or venv_alias.is_relative_to(venv_dir) or venv_dir.is_relative_to(venv_alias):
+        raise ValueError(f'RELEASE_LAYOUT_VENV_ALIAS_INVALID: {venv_alias}')
+    if venv_alias.exists() and not _is_alias_link(venv_alias):
+        raise ValueError(f'RELEASE_LAYOUT_VENV_ALIAS_CONFLICT: {venv_alias}')
+    venv_alias.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_symlink(venv_dir, venv_alias)
 
 
 # Platform dependency-lock selection (PLAT-H01). Each lock file declares
@@ -828,6 +993,9 @@ def install(*, source_root: Path, app_root: Path, runtime_venv: Path,
     if app_root.resolve().is_relative_to(source_root.resolve()) or source_root.resolve().is_relative_to(app_root.resolve()):
         raise ValueError('APP_ROOT_OVERLAPS_SOURCE')
 
+    layout = _install_layout(app_root)
+    edition_channel = _read_update_channel(source_root, required=layout == 'release')
+
     app_config_dir = app_root / 'config'
     app_data_dir = Path(os.path.abspath(os.path.expanduser(str(data_dir)))) if data_dir else (app_root / 'data')
     logs_dir = app_root / 'logs'
@@ -873,6 +1041,14 @@ def install(*, source_root: Path, app_root: Path, runtime_venv: Path,
         if ext_config_dir is not None:
             ext_target = ext_config_dir / name
             _seed_once(ext_target, raw)
+
+    # The edition channel ships with the artifact (release bundle config) and
+    # is seeded only when missing; the updater reads it from the active bundle.
+    if edition_channel is not None:
+        raw_channel = (source_root / 'config' / _UPDATE_CHANNEL_FILE).read_bytes()
+        channel_dirs = [app_config_dir] + ([ext_config_dir] if ext_config_dir is not None else [])
+        for channel_dir in channel_dirs:
+            _seed_once(channel_dir / _UPDATE_CHANNEL_FILE, raw_channel)
 
     if ext_config_dir is not None:
         exec_env = ext_config_dir / 'execution.env'
@@ -983,20 +1159,6 @@ def install(*, source_root: Path, app_root: Path, runtime_venv: Path,
         target.write_text(content, encoding='utf-8')
         staged_units.append(unit)
 
-    symlinks_updated: list[str] = []
-    if link_current:
-        for code_dir in ('src', 'scripts'):
-            src_sub = source_root / code_dir
-            dst_sub = app_root / code_dir
-            if src_sub.is_dir():
-                _stage_new_tree(src_sub, dst_sub)
-
-        apps_base = app_product_root.parent
-        for alias_name in ('forex-ai', 'forex-ai-owner', 'forex-ai-monitor'):
-            alias_link = apps_base / alias_name / 'current'
-            _atomic_symlink(app_root, alias_link)
-            symlinks_updated.append(str(alias_link))
-
     optional_dropins = render_optional_dropins(source_root=source_root,
         output_root=app_root/'optional-units',runtime_python=python,
         app_current=_current_alias_for_install(app_root),config_dir=ext_config_dir)
@@ -1011,8 +1173,26 @@ def install(*, source_root: Path, app_root: Path, runtime_venv: Path,
         spec.loader.exec_module(release_module)
         release_module.seal(app_root, runtime_venv)
 
+    # Alias switch is the last mutation: a failed seal above must never leave
+    # existing Core/Owner/Monitor aliases pointing at an unsealed release.
+    symlinks_updated: list[str] = []
+    if link_current:
+        for code_dir in ('src', 'scripts'):
+            src_sub = source_root / code_dir
+            dst_sub = app_root / code_dir
+            if src_sub.is_dir():
+                _stage_new_tree(src_sub, dst_sub)
+
+        apps_base = app_product_root.parent
+        for alias_name in ('forex-ai', 'forex-ai-owner', 'forex-ai-monitor'):
+            alias_link = apps_base / alias_name / 'current'
+            _atomic_symlink(app_root, alias_link)
+            symlinks_updated.append(str(alias_link))
+
     receipt = {
         'status': 'INSTALLED',
+        'layout': layout,
+        'edition_channel': edition_channel,
         'app_root': str(app_root),
         'runtime_python': str(python),
         'db_path': str(db_path),
@@ -1857,24 +2037,73 @@ def bootstrap(
     with_systemd: bool = True,
     mt5_wait_seconds: int = 20,
     daemon_workers: bool = True,
+    release_layout: bool = False,
 ) -> dict:
-    """End-to-end fresh install provisioning venv, deps, UI, DB, MT5, Telethon, and systemd workers."""
+    """End-to-end fresh install provisioning venv, deps, UI, DB, MT5, Telethon, and systemd workers.
+
+    With release_layout=True, app_root is the product runtime root
+    ($HOME/apps/forex-ai): the tree is installed under releases/<id>, the
+    managed venv under venvs/<id> and exposed through runtime_venv (the
+    stable alias, $HOME/.venvs/forex-ai-runtime), so the updater and release
+    cutover can operate without a second bootstrap. Default False keeps the
+    direct/flat layout unchanged.
+    """
     source_root = Path(os.path.abspath(os.path.expanduser(str(source_root))))
     app_root = Path(os.path.abspath(os.path.expanduser(str(app_root))))
     runtime_venv = Path(os.path.abspath(os.path.expanduser(str(runtime_venv))))
     cfg_dir = Path(os.path.abspath(os.path.expanduser(str(config_dir or (Path.home() / '.config' / 'forex-ai')))))
     dt_dir = Path(os.path.abspath(os.path.expanduser(str(data_dir or (Path.home() / '.local' / 'share' / 'forex-ai')))))
 
-    venv_res = provision_venv(source_root=source_root, runtime_venv=runtime_venv, wheel_path=wheel_path)
-    install_res = install(
-        source_root=source_root,
-        app_root=app_root,
-        runtime_venv=runtime_venv,
-        prebuilt_ui_dir=prebuilt_ui_dir,
-        config_dir=cfg_dir,
-        data_dir=dt_dir,
-        link_current=True,
-    )
+    layout_receipt: dict = {'layout': 'release' if release_layout else 'flat'}
+    previous_venv_alias: Path | None = None
+    if release_layout:
+        resolved = resolve_release_layout(
+            runtime_root=app_root, source_root=source_root, venv_alias=runtime_venv)
+        venv_res = provision_venv(
+            source_root=source_root, runtime_venv=resolved['venv_dir'], wheel_path=wheel_path)
+        if _is_alias_link(resolved['venv_alias']):
+            previous_venv_alias = resolved['venv_alias'].resolve()
+        _link_release_venv(resolved['venv_dir'], resolved['venv_alias'])
+        venv_res.update({
+            'runtime_venv': str(resolved['venv_alias']),
+            'runtime_python': str(_venv_python_path(resolved['venv_alias'])),
+            'venv_target': str(resolved['venv_dir']),
+            'venv_alias': str(resolved['venv_alias']),
+        })
+        install_app_root = resolved['release_dir']
+        install_venv = Path(venv_res['runtime_venv'])
+        layout_receipt.update({
+            'runtime_root': str(resolved['runtime_root']),
+            'release_id': resolved['release_id'],
+            'release_dir': str(resolved['release_dir']),
+            'venv_target': str(resolved['venv_dir']),
+            'venv_alias': str(resolved['venv_alias']),
+        })
+    else:
+        venv_res = provision_venv(source_root=source_root, runtime_venv=runtime_venv, wheel_path=wheel_path)
+        install_app_root = app_root
+        install_venv = runtime_venv
+    try:
+        install_res = install(
+            source_root=source_root,
+            app_root=install_app_root,
+            runtime_venv=install_venv,
+            prebuilt_ui_dir=prebuilt_ui_dir,
+            config_dir=cfg_dir,
+            data_dir=dt_dir,
+            link_current=True,
+        )
+    except (OSError, ValueError, RuntimeError, KeyError):
+        if release_layout:
+            # A failed fresh release must not leave the stable venv alias
+            # redirected; Core/Owner/Monitor aliases are switched only after
+            # a successful seal inside install().
+            try:
+                _restore_venv_alias(install_venv, previous_venv_alias)
+            except OSError as restore_error:
+                raise RuntimeError(
+                    'RELEASE_LAYOUT_VENV_ALIAS_RESTORE_FAILED') from restore_error
+        raise
     mt5_res = provision_mt5(source_root=source_root, config_dir=cfg_dir, wait_seconds=mt5_wait_seconds, runtime_python=Path(venv_res['runtime_python'])) if with_mt5 else {'status': 'SKIPPED'}
     telethon_res = (
         provision_telethon(source_root=source_root, runtime_python=Path(venv_res['runtime_python']), config_dir=cfg_dir)
@@ -1882,10 +2111,10 @@ def bootstrap(
     )
     systemd_res = (
         provision_services(
-            units_dir=app_root / 'units',
+            units_dir=install_app_root / 'units',
             systemd_user_dir=systemd_user_dir,
             receipt_dir=service_receipt_dir or cfg_dir / 'windows-tasks',
-            optional_units_dir=app_root / 'optional-units',
+            optional_units_dir=install_app_root / 'optional-units',
             install_daemon_dropins=daemon_workers,
         )
         if with_systemd else {'status': 'SKIPPED'}
@@ -1898,6 +2127,7 @@ def bootstrap(
     }
     return {
         'status': _bootstrap_status(states),
+        **layout_receipt,
         'component_states': states,
         'failed_components': sorted(name for name, state in states.items() if state == 'failed'),
         'unready_components': sorted(name for name, state in states.items() if state != 'ok'),
@@ -2046,6 +2276,10 @@ if __name__ == '__main__':
     parser.add_argument('--no-daemon-workers', dest='daemon_workers', action='store_false',
                         help='do not install daemon drop-ins; keep timer-based workers')
     parser.add_argument('--mt5-wait-seconds', type=int, default=20)
+    parser.add_argument('--release-layout', action='store_true',
+                        help='bootstrap the updater-compatible release layout: install under '
+                             '<app-root>/releases/<id> and expose <runtime-venv> as the stable '
+                             'managed-venv alias (default: direct/flat app tree)')
     parser.add_argument('--disposable', action='store_true',
                         help='acknowledge that stage-root is a disposable artifact directory')
     args = parser.parse_args()
@@ -2076,7 +2310,8 @@ if __name__ == '__main__':
                            with_telethon=not args.skip_telethon,
                            with_systemd=not args.skip_systemd,
                            mt5_wait_seconds=args.mt5_wait_seconds,
-                           daemon_workers=args.daemon_workers)
+                           daemon_workers=args.daemon_workers,
+                           release_layout=args.release_layout)
         print(json.dumps(result))
         # Distinct exit codes (PLAT-M06): 0 OPERATIONAL, 2 INSTALLED, 3 PARTIAL.
         sys.exit({'OPERATIONAL': 0, 'INSTALLED': 2, 'PARTIAL': 3}[result['status']])

@@ -1520,7 +1520,10 @@ class Handler(BaseHTTPRequestHandler):
             result = change_control(action, data)
             return self._json(200, {"ok":True, "result":result})
         except SetupDenied as exc:
-            return self._json(exc.status, {"ok": False, "error": exc.reason})
+            payload = {"ok": False, "error": exc.reason}
+            if exc.details:
+                payload["details"] = exc.details
+            return self._json(exc.status, payload)
         except ControlDenied as exc:
             return self._json(exc.status, {"ok":False, "error":exc.reason})
         except (ValueError, TypeError):

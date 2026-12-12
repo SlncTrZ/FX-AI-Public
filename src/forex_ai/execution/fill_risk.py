@@ -1,11 +1,55 @@
-"""Account-attributed broker-currency proof for the guarded entry readback path."""
+"""Account-attributed broker-currency proof for the guarded entry readback path.
+
+Wing: execution | Topic: fill_risk | Updated: 2026-12-12 15:22
+"""
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime
 from decimal import Decimal as D
 
 from forex_ai.journal.db import session
+from forex_ai.risk.reservations import derive_account_fingerprint
+
+# MT5 order states that end an order without leaving any live remainder.
+_TERMINAL_ORDER_STATES = frozenset({2, 5, 6})
+
+
+def _remainder_termination_proven(db_path, *, account_fingerprint, order_ticket, symbol,
+                                  dispatched_at, observed_at_utc):
+    """Prove the unfilled remainder was terminated inside this account's dispatch window.
+
+    A terminal order observation only counts when its persisted login/server/currency
+    fingerprints to the same trusted account, and its broker time_done falls between
+    dispatch and the readback capture. Neither generic intent state nor ``last_reason``
+    can substitute for this proof. The source is second-resolution: a terminal event in
+    the capture's own second is ambiguous and is deferred to the next capture.
+    """
+    if order_ticket is None:
+        return False
+    dispatch_epoch = math.floor(dispatched_at.timestamp())
+    capture_epoch = math.floor(observed_at_utc.timestamp())
+    with session(db_path) as con:
+        if not con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mt5_account_orders_v1'"
+        ).fetchone():
+            return False
+        rows = con.execute(
+            "SELECT login,server,currency,state,time_done FROM mt5_account_orders_v1 "
+            "WHERE ticket=? AND symbol=?",
+            (order_ticket, symbol),
+        ).fetchall()
+    for login, server, currency, state, time_done in rows:
+        try:
+            if derive_account_fingerprint(login, server, currency) != account_fingerprint:
+                continue
+            terminal_at = int(time_done)
+        except (TypeError, ValueError):
+            continue
+        if state in _TERMINAL_ORDER_STATES and dispatch_epoch <= terminal_at < capture_epoch:
+            return True
+    return False
 
 
 def calculate_fill_risk(db_path, *, intent, account_fingerprint, observed_account_fingerprint,
@@ -113,30 +157,18 @@ def calculate_fill_risk(db_path, *, intent, account_fingerprint, observed_accoun
         if exits and sum((D(str(d.volume)) for d in entries.values()),D(0)) != (D(str(p.volume)) if p else D(0))+exited_volume:
             raise ValueError("EXIT_VOLUME_PROOF_INCOMPLETE")
         remainder_ok = sum((leg[0] for leg in legs), D(0)) + exited_volume == intent.volume
-        if not remainder_ok and not pending:
-            partial_remainder_cancelled = intent.state.value == "CANCELLED"
-            if not partial_remainder_cancelled and intent.state.value in {
-                "PARTIALLY_FILLED",
-                "PROTECTION_VERIFIED",
-                "RECONCILED",
-            }:
-                if intent.last_reason == "PARTIAL_REMAINDER_TERMINATED":
-                    partial_remainder_cancelled = True
-                elif intent.broker_order_ticket is not None:
-                    with session(db_path) as con:
-                        if con.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mt5_account_orders_v1'"
-                        ).fetchone():
-                            ord_row = con.execute(
-                                "SELECT state FROM mt5_account_orders_v1 WHERE ticket=? AND symbol=? ORDER BY time_done DESC LIMIT 1",
-                                (intent.broker_order_ticket, intent.symbol),
-                            ).fetchone()
-                            if ord_row is not None and ord_row[0] in {2, 5, 6}:
-                                partial_remainder_cancelled = True
-            if partial_remainder_cancelled:
-                # Partial fill followed by remainder cancellation: entries account for all filled volume.
-                entry_total = sum((D(str(d.volume)) for d in entries.values()), D(0))
-                remainder_ok = entry_total > 0 and entry_total == (D(str(p.volume)) if p else D(0)) + exited_volume
+        if (not remainder_ok and not pending and entries
+                and _remainder_termination_proven(
+                    db_path,
+                    account_fingerprint=account_fingerprint,
+                    order_ticket=intent.broker_order_ticket,
+                    symbol=intent.symbol,
+                    dispatched_at=datetime.fromisoformat(receipt['timestamp_utc']),
+                    observed_at_utc=observed_at_utc)):
+            # Partial fill followed by remainder cancellation: entries must account
+            # for all filled volume. Only scoped, in-window broker proof releases it.
+            entry_total = sum((D(str(d.volume)) for d in entries.values()), D(0))
+            remainder_ok = entry_total > 0 and entry_total == (D(str(p.volume)) if p else D(0)) + exited_volume
         if not remainder_ok:
             raise ValueError("REMAINDER_PROOF_INCOMPLETE")
         loss=realized_loss

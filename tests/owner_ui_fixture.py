@@ -17,10 +17,6 @@ from forex_ai.journal.db import initialize, log_audit_event, session
 from forex_ai.journal.integration_repository import TradingControlState, save_trading_control, load_trading_control
 from forex_ai.strategy.config import load_strategy_snapshot, bundled_strategy_snapshot
 
-# The disposable harness has no signed release bundle. It exercises the real
-# control/YAML/ACK path; release-gate behaviour is covered by backend tests.
-api.release_blocker = lambda bundle, route, supplied: None
-
 import yaml
 
 UTC = timezone.utc
@@ -28,6 +24,19 @@ UTC = timezone.utc
 def main():
     root = Path(sys.argv[1])
     root.mkdir(parents=True,exist_ok=True)
+    expected_release = os.environ.get("FOREX_UI_EXPECT_RELEASE_ID")
+    if expected_release:
+        verified_root = Path(os.environ["FOREX_UI_VERIFIED_ROOT"]).resolve(strict=True)
+        api.BUILT_UI = verified_root / "dashboard/ui/dist"
+        from forex_ai import release_identity
+        bundle = release_identity.read_running_bundle(root, api.BUILT_UI)
+        if not bundle or bundle["release_id"] != expected_release:
+            raise RuntimeError("FIXTURE_RELEASE_ID_MISMATCH")
+        api.RUNNING_BUNDLE = bundle
+        release_identity.cutover_marker = lambda: root / "release-maintenance"
+    else:
+        # Development mode is a control/YAML/ACK fixture, not release acceptance.
+        api.release_blocker = lambda bundle, route, supplied: None
     db = root/"fixture.db"
     active = root/"strategy.yaml"
     raw = yaml.safe_load(bundled_strategy_snapshot().source_path.read_text())
@@ -108,7 +117,8 @@ def main():
             "control":{"armed":True,"kill_switch":False,"maintenance":False,"entries_allowed_by_control":True,"execution_enabled":True,"reason":"FIXTURE","expiry":None},
             "health":{"healthy":True,"reasons":[],"heartbeat_age_seconds":0,"db_integrity":"ok","unresolved_intents":0},
             "metrics":{"uncertain_orders":0,"external_positions":0,"audit_24h":0,"floating_pnl":0,"realized_pnl_utc_day":0},
-            "services":[],"release":{"version":"v0.0.30"},"ticks":api.TICK_HUB.snapshot()}
+            "services":[],"release":{"version":expected_release.split(":",1)[0] if expected_release else "v0.0.30"},
+            "ticks":api.TICK_HUB.snapshot()}
     api.read_status=status
     api.read_regimes=lambda: {"source":"forex_ai_regime_audit","regimes":[{
         "symbol":s,"regime":"UPTREND","quant_regime":"UPTREND","model_regime":"UPTREND",
@@ -151,6 +161,15 @@ def main():
             if path.path=="/fixture/ack":
                 ack()
                 return self._json(200,{"ok":True})
+            if expected_release and path.path=="/fixture/fence":
+                marker = root / "release-maintenance"
+                if path.query == "active=1":
+                    marker.touch()
+                else:
+                    marker.unlink(missing_ok=True)
+                return self._json(200,{"fenced":marker.exists()})
+            if expected_release and path.path=="/fixture/ui-stamp":
+                return self._json(200,json.loads((api.BUILT_UI / "build-integrity.json").read_text(encoding="utf-8")))
             if path.path=="/fixture/modes":
                 return self._json(200,{s:v.run_mode.value for s,v in load_active_snapshot().strategies.items()})
             if path.path=="/fixture/profile":

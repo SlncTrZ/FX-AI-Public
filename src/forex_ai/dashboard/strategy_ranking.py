@@ -138,6 +138,7 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
     policy_hash=hashlib.sha256(policy.model_dump_json().encode()).hexdigest()
     def blank():
         return {"closed":0,"wins":0,"losses":0,"net_pnl":None,"pending":0,"excluded":0,"rank":None,
+                "shadow_net_unavailable":0,
                 "shadow_orders":0,"shadow_wins":0,"shadow_closed":0,"shadow_wr":None,"shadow_signals":0}
 
     base={"source":"forex_ai_strategy_ranking","basis":"SHADOW_NET_V1","aggregation_scope":"STRATEGY_TYPE",
@@ -168,7 +169,7 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
             start=session_start
         else:
             start=None
-        key=hashlib.sha256(json.dumps(["authoritative_account_session_type_v7",as_of.isoformat(),policy_hash,cohort,simulation,
+        key=hashlib.sha256(json.dumps(["authoritative_account_session_type_v8",as_of.isoformat(),policy_hash,cohort,simulation,
             [boundary[0].isoformat(),boundary[1]] if boundary else None]).encode()).hexdigest()
         cached=con.execute("SELECT payload_json FROM audit_events WHERE event_type='STRATEGY_RANKING_SNAPSHOT' AND entity_id=? ORDER BY id DESC LIMIT 1",(key,)).fetchone()
         return boundary,session_start,start,key,(json.loads(cached[0]) if cached else None)
@@ -290,7 +291,7 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
                 yield from con.execute(
                     "SELECT candidate_id,strategy_id,instance_id,config_fingerprint,scope_id,status,pnl_net,opened_at_utc,closed_at_utc "
                     "FROM shadow_simulated_trades_v1 WHERE status IN ('CLOSED_TP','CLOSED_SL') "
-                    f"AND pnl_net IS NOT NULL AND candidate_id IN ({placeholders})",batch)
+                    f"AND candidate_id IN ({placeholders})",batch)
         for row in shadow_rows() if shadow_table else ():
             candidate=str(row["candidate_id"])
             if candidate not in eligible_candidates or candidate in counted_candidates:
@@ -315,10 +316,15 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
             if row["status"] not in {"CLOSED_TP", "CLOSED_SL"}:
                 continue
             value = row["pnl_net"]
-            if value is None or not math.isfinite(value):
-                continue
             inst = instance_row(evidence, strategy_id)
             if inst is None:
+                continue
+            if value is None or not math.isfinite(value):
+                for st in (stats[strategy_id], inst):
+                    st["pending"] -= 1
+                    st["excluded"] += 1
+                    st["shadow_net_unavailable"] += 1
+                counted_candidates.add(candidate)
                 continue
             for st in (stats[strategy_id], inst):
                 st["pending"] -= 1

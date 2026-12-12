@@ -116,24 +116,19 @@ def build_capacity_evidence(*, account, profile, context, calc_profit,
     if set(context.active_intent_ids)-known:
         raise ValueError("UNQUANTIFIED_ACTIVE_EXPOSURE")
     equity = D(str(account.equity))
-    total = equity*profile.max_total_open_risk_pct/D(100)
-    if profile.max_total_open_risk_amount is not None:
-        total = min(total,profile.max_total_open_risk_amount)
-    corr = min(total,equity*profile.max_correlated_risk_pct/D(100))
+    limits = profile.portfolio_risk_limits(equity)
     trade = [v for v in (
         equity*profile.max_risk_per_trade_pct/D(100) if profile.max_risk_per_trade_pct is not None else None,
         profile.max_risk_per_trade_amount,
     ) if v is not None]
-    has_total_cap = (profile.max_total_open_risk_pct < D("100")) or (profile.max_total_open_risk_amount is not None)
-    has_corr_cap = profile.max_correlated_risk_pct < D("100")
     at=account.captured_at_utc.astimezone(timezone.utc)
     return CapacityEvidence(account.identity_fingerprint,str(account.currency),at,
         at+timedelta(seconds=int(getattr(profile,"max_quote_age_seconds",30))),profile.fingerprint,
-        equity,total,corr,profile.max_active_orders,D(str(account.margin_free)),
+        equity,limits.total_budget,limits.correlated_budget,profile.max_active_orders,D(str(account.margin_free)),
         equity*profile.min_margin_reserve_pct/D(100),min(trade) if trade else None,
         tuple(exposures),
-        enforce_total_budget=has_total_cap,
-        enforce_correlated_budget=has_corr_cap)
+        enforce_total_budget=limits.enforce_total,
+        enforce_correlated_budget=limits.enforce_correlated)
 
 
 def union_capacity_rows(rows, evidence: CapacityEvidence):

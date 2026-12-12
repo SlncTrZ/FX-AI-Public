@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Direct HTTPS GitHub Release updater for Public (token-free) and Private editions.
-Wing: ops | Topic: scheduled_update | Updated: 2026-12-11 10:40
+Wing: ops | Topic: scheduled_update | Updated: 2026-12-12 15:25
 """
 from __future__ import annotations
 
@@ -362,6 +362,7 @@ def deploy(checkout: Path, receipt: dict, env: dict[str, str]) -> None:
         FOREX_AI_RELEASE_REQUIRE_SYNC="1",
         FOREX_AI_ACCEPT_PACKAGE_UPGRADE="0",
         FOREX_AI_SCHEDULED_UPDATE="1",
+        FOREX_AI_MANUAL_UPDATE="0",
     )
     subprocess.run(
         ["/bin/bash", str(checkout / "scripts/deploy_local.sh"), "update"],
@@ -519,6 +520,7 @@ def activate_verified_release(
                 PYTHONPATH=str(release_dir / "src"),
                 FOREX_AI_ACCEPT_PACKAGE_UPGRADE="0",
                 FOREX_AI_SCHEDULED_UPDATE="0" if manual else "1",
+                FOREX_AI_MANUAL_UPDATE="1" if manual else "0",
             )
             if os.name != "nt":
                 uid_dir = activate_env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"

@@ -32,6 +32,8 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
    const calls=[];
    let rejectBind=false;
    let failSetupReadback=false;
+   let failNextSettingsReadback=false;
+   let failSwitchOnce=false;
   const fingerprint='a'.repeat(64);
   const snapshot={
    schema_version:1,
@@ -67,13 +69,17 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
    if(path==='/api/owner/mt5-login')return route.fulfill({json:{ok:true,result:{
     status:'PREVIEW_ONLY',logged_in:true,fingerprint,identity:{login:416681418,server:'Exness-MT5Trial14',currency:'USD'},equity:'10000',persisted:false,
    }}});
-   if(path==='/api/owner/settings')return route.fulfill({json:{ok:true,result:{status:'SAVED_RELOAD_REQUIRED',requires_restart:['candidate-scan']}}});
+   if(path==='/api/owner/settings'){
+    if(req.method()==='POST'&&failNextSettingsReadback){failNextSettingsReadback=false;failSetupReadback=true;}
+    return route.fulfill({json:{ok:true,result:{status:'SAVED_RELOAD_REQUIRED',requires_restart:['candidate-scan']}}});
+   }
     if(path==='/api/owner/mt5-bind')return rejectBind
      ?route.fulfill({status:409,json:{error:'MT5_ACCOUNT_CHANGED',message:'Tài khoản không còn khớp với lần kiểm tra.'}})
      :route.fulfill({json:{ok:true,result:{status:'BOUND_LEVEL0_ANCHORED',v0:'10000',currency:'USD'}}});
     if(path==='/api/owner/mt5-switch'){
+     if(failSwitchOnce){failSwitchOnce=false;return route.fulfill({status:503,json:{error:'MT5_SWITCH_OUTCOME_UNVERIFIED'}});}
      failSetupReadback=true;
-     return route.fulfill({json:{ok:true,result:{status:'ACCOUNT_SWITCHED_PARTIAL_RESTORE',v0:'10000',currency:'USD',restore_failed_units:['forex-ai-observe.service']}}});
+     return route.fulfill({json:{ok:true,result:{status:'ACCOUNT_SWITCHED_PARTIAL_RESTORE',fingerprint,v0:'10000',currency:'USD',restore_failed_units:['forex-ai-observe.service']}}});
     }
    return route.fulfill({status:404,json:{error:'NOT_FOUND'}});
   });
@@ -114,6 +120,22 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   assert.equal(save.body.section,'risk');
   assert.equal(save.body.expected_revision,'b'.repeat(64));
   assert.deepEqual(save.body.changes,{max_risk_per_trade_pct:'1.25',max_active_orders:10});
+  // AI-UI-04: a POST ACK is "saved"; a failed GET readback must not be retried with the
+  // same CAS revision. The Owner must reload before saving again.
+  failNextSettingsReadback=true;
+  await riskInput.fill('1.75');
+  await Promise.all([
+   page.waitForResponse(r=>new URL(r.url()).pathname==='/api/owner/settings'&&r.request().method()==='POST'),
+   page.getByRole('button',{name:'SAVE CHANGES'}).click(),
+  ]);
+  await page.getByText('Đã lưu cấu hình nhưng chưa đọc lại được. Không gửi lại thay đổi bằng revision cũ.').waitFor();
+  assert.equal(await page.getByRole('button',{name:'SAVE CHANGES'}).isDisabled(),true,'stale revision cannot be reused');
+  const settingsPostsBeforeRetry=calls.filter(x=>x.path==='/api/owner/settings'&&x.method==='POST').length;
+  failSetupReadback=false;
+  await page.getByRole('button',{name:'TẢI LẠI CẤU HÌNH'}).click();
+  await page.getByText('Đã đọc lại cấu hình.').waitFor();
+  assert.equal(await page.getByRole('button',{name:'SAVE CHANGES'}).isDisabled(),false);
+  assert.equal(calls.filter(x=>x.path==='/api/owner/settings'&&x.method==='POST').length,settingsPostsBeforeRetry,'readback retry is not a save');
   await page.getByRole('button',{name:'MODEL & FALLBACK',exact:true}).click();
   const providers=page.getByRole('region',{name:'Cấu hình Model và Fallback Provider'});
   await providers.getByText('MODEL & FALLBACK PROVIDERS',{exact:true}).waitFor();
@@ -193,9 +215,36 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
    await bindErrorCode.waitFor();
    await dialog.getByRole('button',{name:'Cancel'}).click();
 
+   // AI-UI-02: a lost switch response keeps the durable request id, and a remount replays
+   // the same id instead of creating a second journal reset.
+   failSwitchOnce=true;
    await page.getByRole('button',{name:'SWITCH ACCOUNT'}).click();
-   await page.getByRole('button',{name:'Xác nhận SWITCH ACCOUNT'}).click();
+   const switchDialog=page.getByRole('alertdialog',{name:'Confirm MT5 account switch'});
+   await switchDialog.waitFor();
+   const firstRequestId=(await switchDialog.locator('.lc-setup-request-id code').textContent()).trim();
+   assert.match(firstRequestId,/^[A-Za-z0-9][A-Za-z0-9_-]{7,95}$/);
+   await switchDialog.getByRole('button',{name:'Xác nhận SWITCH ACCOUNT'}).click();
+   await switchDialog.getByRole('alert').filter({hasText:'Chưa xác minh được kết quả chuyển tài khoản'}).waitFor();
+   const firstSwitch=calls.filter(x=>x.path==='/api/owner/mt5-switch').at(-1);
+   assert.equal(firstSwitch.body.request_id,firstRequestId);
+   assert.equal(firstSwitch.body.expected_fingerprint,fingerprint);
+   await page.keyboard.press('Escape');
+   await switchDialog.waitFor({state:'detached'});
+   await page.getByText('Yêu cầu SWITCH ACCOUNT chưa xác nhận cho tài khoản này. Không tạo lần chuyển mới.').waitFor();
+   await page.reload();
+   await page.getByRole('region',{name:'First-run setup and settings'}).waitFor();
+   await page.getByRole('tab',{name:'Hạ tầng & vận hành'}).click();
+   await page.getByRole('button',{name:'CHECK MT5 ACCOUNT'}).click();
+   await page.getByText(/Account 1100/).waitFor();
+   await page.getByText('Yêu cầu SWITCH ACCOUNT chưa xác nhận cho tài khoản này. Không tạo lần chuyển mới.').waitFor();
+   await page.getByRole('button',{name:'KIỂM TRA LẠI YÊU CẦU'}).click();
+   await switchDialog.waitFor();
+   assert.equal((await switchDialog.locator('.lc-setup-request-id code').textContent()).trim(),firstRequestId,'recovery replays the stored id');
+   await switchDialog.getByRole('button',{name:'Xác nhận SWITCH ACCOUNT'}).click();
    await page.getByRole('alert').filter({hasText:'Đã đổi tài khoản (V0 10000 USD, DISARMED) nhưng 1 dịch vụ chưa khởi động lại được.'}).waitFor();
+   const switchPosts=calls.filter(x=>x.path==='/api/owner/mt5-switch');
+   assert.equal(switchPosts.length,2);
+   assert.equal(switchPosts[1].body.request_id,firstRequestId,'retry never invents a new request id');
    await page.getByRole('alert').filter({hasText:'Không đọc được trạng thái hiện tại.'}).waitFor();
    const failedUnit=page.getByText('forex-ai-observe.service',{exact:true});
    assert.equal(await failedUnit.isVisible(),false);
