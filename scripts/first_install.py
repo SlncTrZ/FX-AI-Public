@@ -2283,6 +2283,10 @@ def _quick_install_lock(home: Path):
 def quick_install(*, archive: Path, checksum: Path, tag: str, sha: str, home: Path,
                   with_mt5: bool = True, with_telethon: bool = True, with_systemd: bool = True) -> dict:
     """First install only; use the same edition, layout and bootstrap for both artifacts."""
+    scripts = Path(__file__).resolve().parent
+    for directory in (scripts, scripts.parent / 'src'):
+        if directory.is_dir() and str(directory) not in sys.path:
+            sys.path.insert(0, str(directory))
     if __package__:
         from .ci_release import verify as verify_archive
     else:

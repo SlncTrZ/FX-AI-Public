@@ -23,9 +23,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
-from forex_ai.advisory.decision_provider import DecisionProviderProtocol, GateUnavailable
+from forex_ai.advisory.decision_provider import DecisionProviderProtocol, GateUnavailable, review_timeout_kwargs
 from forex_ai.advisory.usage import measured_usage
 from forex_ai.journal.db import log_audit_event, session
 from forex_ai.market.signal_wall_decision import _parse
@@ -200,7 +200,8 @@ def format_only_condition_market(market: dict, decision_tf: str) -> dict:
 def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProviderProtocol | None,
                       now_utc: datetime, retry_seconds: float = .5,
                       confidence_floor: float = .75, context: dict | None = None,
-                      compact_bars: bool = False, projection: str = "full") -> dict:
+                      compact_bars: bool = False, projection: str = "full",
+                      timeout_override: float | None = None) -> dict:
     """One D3 diagnostic per unique closed-bar input; retry only unavailable calls.
 
     A low model confidence is a completed REVIEWED result, not a reason to
@@ -297,7 +298,8 @@ def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProvid
                 questions["signal"]["instructions"] += CONDITION_PROJECTION_INSTRUCTIONS[projection]
             with_meta = getattr(provider, "decide_questions_with_meta", None)
             if callable(with_meta):
-                response = with_meta(state=state, questions=questions)
+                response = with_meta(state=state, questions=questions,
+                                     **review_timeout_kwargs(with_meta, timeout_override))
                 if not (isinstance(response, tuple) and len(response) == 2
                         and all(isinstance(item, dict) for item in response)):
                     raise ValueError("DECISION_METADATA_INVALID")
@@ -305,7 +307,8 @@ def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProvid
                 usage = measured_usage(meta)
                 used_model = meta.get("model")
             else:
-                doc = provider.decide_questions(state=state, questions=questions)
+                doc = provider.decide_questions(state=state, questions=questions,
+                                                **review_timeout_kwargs(provider.decide_questions, timeout_override))
             choice, confidence, probability = _parse(doc)
             status = "REVIEWED"
         except GateUnavailable as exc:
@@ -393,9 +396,14 @@ def observe_snapshot(db_path: Path, wall: dict, *, enabled: Mapping[str, bool],
     return result
 
 
+class ResearchBudgetExhausted(Exception):
+    """Stop the current sweep while preserving completed reviews."""
+
+
 def observe_all(db_path: Path, wall: dict, provider: DecisionProviderProtocol | None, *,
                 enabled: Mapping[str, bool], now_utc: datetime,
-                market_context: dict | None = None) -> list[dict]:
+                market_context: dict | None = None, timeout_override: float | None = None,
+                remaining: Callable[[], float] | None = None) -> list[dict]:
     """Audit eligible side/strategy including observe-only; no orders, no permissions."""
     results = []
     conditions = catalog_conditions()
@@ -459,7 +467,14 @@ def observe_all(db_path: Path, wall: dict, provider: DecisionProviderProtocol | 
         offset=int(now_utc.astimezone(UTC).timestamp()//60)%len(candidates_for_review)
         rotated=candidates_for_review[offset:]+candidates_for_review[:offset]
         for evidence in rotated:
+            timeout = timeout_override
+            if remaining is not None:
+                left = remaining()
+                if left < 1.0:
+                    raise ResearchBudgetExhausted
+                timeout = min(timeout, left) if timeout is not None else left
             results.append(review_conditions(db_path,evidence=evidence,
+                                             timeout_override=timeout,
                                              provider=provider,now_utc=now_utc,
                                              context={"market_evidence": market_context}))
     return results

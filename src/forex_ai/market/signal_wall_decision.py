@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from forex_ai.advisory.decision_provider import DecisionProviderProtocol, GateUnavailable
+from forex_ai.advisory.decision_provider import DecisionProviderProtocol, GateUnavailable, review_timeout_kwargs
 from forex_ai.journal.db import log_audit_event, session
 from forex_ai.market.signal_wall import POLICY as WALL_POLICY
 
@@ -119,6 +119,7 @@ def observe_review(
     now_utc: datetime,
     policy: str = POLICY,
     event_type: str = EVENT,
+    timeout_override: float | None = None,
 ) -> dict:
     """Observe and review closed-bar directional events with dual cache lookup support."""
     packet = evidence_packet(wall)
@@ -159,7 +160,10 @@ def observe_review(
         status = "D3_UNAVAILABLE" if event_type == D3_EVENT else "DECISION_UNAVAILABLE"
     else:
         try:
-            raw = provider.decide_questions(
+            meta = getattr(provider, 'decide_questions_with_meta', None) if timeout_override is not None else None
+            decide = meta if callable(meta) else provider.decide_questions
+            raw = decide(
+                **review_timeout_kwargs(decide, timeout_override),
                 state=json.dumps(packet, sort_keys=True, separators=(",", ":")),
                 questions={"signal": {
                     "type": "choice",
@@ -177,6 +181,8 @@ def observe_review(
                     },
                 }},
             )
+            if callable(meta):
+                raw, _ = raw
             choice, confidence, probability = _parse(raw)
             status = "REVIEWED"
         except (GateUnavailable, ValueError, TypeError):

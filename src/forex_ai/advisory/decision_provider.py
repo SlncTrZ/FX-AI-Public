@@ -7,6 +7,7 @@ Updated: 2026-11-10 15:00.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import ipaddress
 import json
 import math
@@ -43,6 +44,17 @@ EXPECTED_MODEL = "d3:4b"
 ADVISORY_CONFIDENCE_REFERENCE = 0.8
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,160}$")
 REVISION_RE = re.compile(r"^[A-Za-z0-9._:/-]{0,160}$")
+
+
+def review_timeout_kwargs(method, seconds: float | None) -> dict[str, float]:
+    """Support legacy providers without retrying a failed inference."""
+    if seconds is not None:
+        try:
+            inspect.signature(method).bind_partial(timeout_override=seconds)
+        except (TypeError, ValueError):
+            return {}
+        return {"timeout_override": seconds}
+    return {}
 
 
 class GateUnavailable(RuntimeError):
@@ -687,17 +699,26 @@ class UniversalDecisionProvider:
         safe_state = sanitize_text(str(state))
         if len(safe_state) > _MAX_STATE_CHARS:
             raise GateUnavailable("D3_INPUT_TOO_LARGE")
-        deadline = time.monotonic() + self.total_timeout_budget_seconds
+        override = kwargs.get("timeout_override")
+        budget = self.total_timeout_budget_seconds
+        if override is not None:
+            budget = min(budget, max(1.0, float(override)))
+        deadline = time.monotonic() + budget
+        timeout = min(self.timeout_seconds, budget) if override is not None else self.timeout_seconds
         acquired = self._shed_guard.acquire(blocking=False)
         if not acquired:
             if self.burst_fallback and self.fallback_providers:
                 return self._run_fallback_chain_with_meta(
                     safe_state, q_dict, BURST_SHED_REASON, deadline
                 )
-            self._shed_guard.acquire(blocking=True)
-            acquired = True
+            if not self._shed_guard.acquire(timeout=budget if override is not None else None):
+                raise GateUnavailable("D3_PROVIDER_TIMEOUT")
+            if override is not None:
+                timeout = min(timeout, deadline - time.monotonic())
         try:
-            parsed = self._post_questions(safe_state, q_dict, timeout_override=self.timeout_seconds)
+            if timeout < 1.0:
+                raise GateUnavailable("D3_PROVIDER_TIMEOUT")
+            parsed = self._post_questions(safe_state, q_dict, timeout_override=timeout)
             meta = self._record_used_provider(self, fallback_used=False, fallback_reason="")
             return dict(parsed), {**meta, **getattr(parsed, "usage", measured_usage({}))}
         except GateUnavailable as primary_exc:

@@ -10,7 +10,7 @@ Environment=FOREX_AI_CONFIG_DIR=%h/.config/forex-ai
 EnvironmentFile=-%h/.config/forex-ai/execution.env
 EnvironmentFile=-%h/.config/forex-ai/macro-pass1-d3.env
 EnvironmentFile=-%h/.config/forex-ai/h1-vision.env
-ExecStartPre=/bin/sh -lc '/usr/bin/timeout -k 2s 5s /usr/bin/docker inspect --format={{.State.Running}} forex-mt5 | /usr/bin/grep -qx true'
+ExecStartPre=/bin/sh -lc '[ "${MT5_ENGINE:-docker}" = "external" ] || /usr/bin/timeout -k 2s 5s /usr/bin/docker inspect --format={{.State.Running}} forex-mt5 | /usr/bin/grep -qx true'
 ExecStart=/usr/bin/env FOREX_AI_MODE=OBSERVE FOREX_AI_EXECUTION_ENABLED=0 %h/.venvs/forex-ai-runtime/bin/python %h/apps/forex-ai/current/scripts/observe_h1_vision.py
 NoNewPrivileges=yes
 UMask=0077

@@ -826,7 +826,7 @@ def _default_stop_writer_units() -> tuple[str, ...]:
     units = json.loads(raw)
     restore = tuple(
         u["unit"] for u in units
-        if u.get("unit") not in _SELF_HTTP_UNITS and u.get("active") in ("active", "reloading")
+        if u.get("unit") not in _SELF_HTTP_UNITS and u.get("active") in ("active", "reloading", "activating")
     )
     to_stop = [
         u["unit"] for u in units

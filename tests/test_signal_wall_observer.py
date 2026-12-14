@@ -117,7 +117,7 @@ def test_both_walls_written_before_slow_xau_d3_research(tmp_path, monkeypatch, p
     monkeypatch.setattr(observer, "observe_snapshot",
                         lambda path, wall, **kwargs: snapshots.append(wall["symbol"]))
 
-    def delayed_review(path, *, wall, provider, now_utc):
+    def delayed_review(path, *, wall, provider, now_utc, timeout_override):
         snapshot=audit_by_symbol(path)
         assert set(snapshot)==set(SYMBOLS), "Both independent walls must be committed before any D3 call"
         assert set(snapshots)==set(SYMBOLS), "Both local condition snapshots must precede D3 latency"
@@ -129,7 +129,7 @@ def test_both_walls_written_before_slow_xau_d3_research(tmp_path, monkeypatch, p
         return {"status":"REVIEWED"}
 
     monkeypatch.setattr(observer, "observe_review", delayed_review)
-    states=observer.run(client=client, db_path=db, provider=None, clock=clock)
+    states=observer.run(client=client, db_path=db, provider=object(), clock=clock)
     assert {row["symbol"]:row["state"] for row in states}=={sym:"ACTIVE" for sym in SYMBOLS}
     assert [call[0] for call in client.calls].count("bars_bundle")==1
     assert [call[0] for call in client.calls].count("ticks_bundle")==1

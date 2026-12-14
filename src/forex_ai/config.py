@@ -12,7 +12,18 @@ import yaml
 if TYPE_CHECKING:
     from forex_ai.risk.profile import RiskProfile
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def resolve_project_root() -> Path:
+    if override := os.getenv("FOREX_AI_PROJECT_ROOT"):
+        return Path(override).expanduser()
+    source = Path(__file__).resolve().parents[2]
+    markers = ("deploy/strategy-package-pins.json", "config/app.yaml", "pyproject.toml")
+    for root in (source, Path.cwd(), Path.home() / "apps/forex-ai/current"):
+        if any((root / marker).is_file() for marker in markers):
+            return root
+    return source
+
+
+PROJECT_ROOT = resolve_project_root()
 DEFAULT_TRADING_SYMBOLS = ("XAUUSD", "EURUSD")
 
 

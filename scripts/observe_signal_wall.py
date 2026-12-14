@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import math
 import os
 import time
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Callable
 
 from forex_ai.advisory.decision_provider import DecisionProvider, GateUnavailable
 from forex_ai.config import load_runtime_config
 from forex_ai.integration.adapters import raw_tick_time_msc
-from forex_ai.journal.db import initialize
+from forex_ai.journal.db import initialize, log_audit_event
 from forex_ai.market.intelligence import MAX_TICK_AGE
 from forex_ai.market.d3_market_evidence import build_market_evidence, observe_market_evidence
 from forex_ai.market.signal_wall import build_wall, observe_wall, TIMEFRAMES, COLUMNS, metrics, closed_bars
 from forex_ai.market.signal_wall_d3 import observe_review
-from forex_ai.market.strategy_conditions import observe_all, observe_snapshot
+from forex_ai.market.strategy_conditions import ResearchBudgetExhausted, observe_all, observe_snapshot
 from forex_ai.strategy.config import load_strategy_snapshot
 from forex_ai.mt5.client import MT5Client
 from forex_ai.mt5.account_symbols import resolve_account_symbol
@@ -26,6 +29,36 @@ from forex_ai.runtime.market_schedule import new_entries_allowed
 
 UTC = timezone.utc
 DEFAULT_SYMBOLS = ("XAUUSD", "BTCUSD")
+DEFAULT_RESEARCH_BUDGET_SECONDS = 240.0
+
+
+def _seconds(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) else default
+
+
+class ReviewBudget:
+    def __init__(self):
+        seconds = _seconds('FOREX_AI_SIGNAL_WALL_RESEARCH_BUDGET_SECONDS', DEFAULT_RESEARCH_BUDGET_SECONDS)
+        self.deadline = monotonic() + max(0.0, seconds)
+        self.per_review = min(60.0, max(1.0, _seconds('FOREX_AI_SIGNAL_WALL_REVIEW_TIMEOUT_SECONDS', 20.0)))
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - monotonic())
+
+
+def _receipt(db_path, symbol, phase, error):
+    skipped = isinstance(error, ResearchBudgetExhausted)
+    event = 'SIGNAL_WALL_RESEARCH_SKIPPED' if skipped else 'SIGNAL_WALL_RESEARCH_FAILED'
+    reason = 'BUDGET_EXHAUSTED' if skipped else type(error).__name__[:64]
+    try:
+        log_audit_event(db_path, event_type=event, source='signal_wall', symbol=symbol,
+                        payload={'symbol': symbol, 'phase': phase, 'reason': reason, 'diagnostic_only': True})
+    except Exception:
+        logging.warning('%s: receipt unavailable (%s, %s)', event, phase, reason)
 
 
 def run(*, client, db_path, provider, monitors=DEFAULT_SYMBOLS,
@@ -143,27 +176,32 @@ def run(*, client, db_path, provider, monitors=DEFAULT_SYMBOLS,
             observe_snapshot(db_path, condition_wall, enabled=enabled,
                              now_utc=clock().astimezone(UTC),
                              market_evidence_ref=market_ref)
-        except Exception:
-            pass
+        except Exception as exc:
+            _receipt(db_path, condition_wall['symbol'], 'snapshot', exc)
 
-    if not include_research:
+    if not include_research or provider is None:
         return [statuses[symbol] for symbol in monitors]
 
-    # Slow Ollama calls must happen AFTER BOTH immutable market observations
-    # and condition snapshots have been written, preventing BTC starvation.
-    for state, wall, condition_wall, market_packet, _ in research:
-        try:
-            observe_review(db_path, wall=wall, provider=provider,
-                           now_utc=clock().astimezone(UTC))
-        except Exception:
-            pass  # Independent research errors cannot suppress the market wall.
-        if state != "ACTIVE":
-            continue
-        try:
-            observe_all(db_path, condition_wall, provider, enabled=enabled,
-                        now_utc=clock().astimezone(UTC), market_context=market_packet)
-        except Exception:
-            pass
+    # Give each wall a turn before any symbol's multi-condition sweep.
+    budget = ReviewBudget()
+    for phase in ('wall', 'conditions'):
+        for state, wall, condition_wall, market_packet, _ in research:
+            if phase == 'conditions' and state != 'ACTIVE':
+                continue
+            try:
+                timeout = min(budget.per_review, budget.remaining())
+                if timeout < 1.0:
+                    raise ResearchBudgetExhausted
+                now = clock().astimezone(UTC)
+                if phase == 'wall':
+                    observe_review(db_path, wall=wall, provider=provider, now_utc=now,
+                                   timeout_override=timeout)
+                else:
+                    observe_all(db_path, condition_wall, provider, enabled=enabled, now_utc=now,
+                                market_context=market_packet, timeout_override=timeout,
+                                remaining=budget.remaining)
+            except Exception as exc:
+                _receipt(db_path, wall['symbol'], phase, exc)
 
     return [statuses[symbol] for symbol in monitors]
 
