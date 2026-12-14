@@ -40,6 +40,8 @@ Scanner entry permission also requires no active `MACRO_EVENT_BLACKOUT` for the 
 
 An expired pending order is canceled through the durable mutation lifecycle. An ACK is not a final cancellation receipt. The runtime reads back order/deal/position truth, retains risk on unknown outcomes, and does not blindly resend a cancellation. A fill racing with cancellation remains exposure. Broker symbol expiration capability is required before using a specified expiration mode; absent/unsupported capability is rejected rather than silently producing an indefinite order.
 
+`CLOSE ALL` in the authenticated Owner console is an explicit one-time reduction on the confirmed set of open positions, including manual and managed positions. It binds the confirmation to the release, account, ticket, position identifier, side and volume. Only MT5 Hedging is supported: closes use the named position ticket and cannot fall back to an opposite-side market order on a Netting account. It uses the existing Execution or Reduce-only permission, fresh broker preflight and shared dispatch lock. Pending orders, ARM and KILL stay as they were; new entries can appear after confirmation. Ambiguous or partial sends stay quarantined; only same-account inventory and attributable exit deals certify full closure. The regular reconciler retains responsibility for strategy lifecycle and capacity.
+
 For an unresolved SEND_STARTED/UNKNOWN entry, retaining capacity is intentional. Never delete reservations or use TTL alone to free it. Reconcile against the same bound account and broker history; if evidence remains insufficient, keep the quarantine and investigate under separately approved operator control.
 
 Crash recovery uses both active and historical orders. A missing position or a partial exit does not by itself release capacity: the closure branch verifies the entry order, one position lineage, and a balanced entry/exit volume, with no surviving position identifier or working entry order. This is scoped to crash recovery; partial-fill/margin accounting across all lifecycle routes remains open.
@@ -61,7 +63,7 @@ subsequent evidence. Existing evidence is preserved. All uncertain, missing
 proof, contradictory send, account mismatch, unresolved position, and legacy
 rows **continue to block**.
 
-In particular, the **pre-hotfix** blocker on host 227 does not automatically
+In particular, a **pre-hotfix** production blocker does not automatically
 gain an UNSENT proof when this schema is deployed. It needs separately
 authorized, account-bound **broker order/deal/position readback** and an
 auditable operator reconciliation. Do not manually DELETE/UPDATE its

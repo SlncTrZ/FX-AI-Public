@@ -5,7 +5,7 @@ Wing: code | Topic: backup_retention | Updated: 2026-10-22 21:50
 
 Bất biến (invariant): job backup KHÔNG BAO GIỜ được làm đầy ổ đĩa của server.
 Ngày 2026-10-22 điều này đã bị vi phạm: retention đếm theo SỐ FILE (14) × ~6.5GB ≈ 91GB
-làm `/` của .227 đầy 100%, Qdrant trả 500 (No space left on device) và backup thất bại
+làm `/` của production host đầy 100%, Qdrant trả 500 (No space left on device) và backup thất bại
 giữa đường, để lại file `.tmp` 6.73GB không ai dọn.
 
 Ba chốt chặn (đọc từ env, có default an toàn):

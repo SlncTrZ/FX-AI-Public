@@ -1559,6 +1559,7 @@
 .lc-refresh-card {
   align-items: center;
   justify-content: center;
+  gap: 8px;
 }
 .lc-equity-refresh-btn {
   display: inline-flex;
@@ -1579,6 +1580,19 @@
   color: #050b11;
   box-shadow: 0 0 10px rgba(0, 242, 254, 0.4);
 }
+.lc-equity-close-btn {
+  border-color: #f87171;
+  background: #341b24;
+  color: #fecaca;
+}
+.lc-equity-close-btn:hover:not(:disabled) {
+  background: #f87171;
+  color: #20080d;
+  box-shadow: none;
+}
+.lc-close-all-overlay { z-index: 1100; }
+.lc-close-all-dialog { max-height: 85dvh; overflow: auto; }
+.lc-close-all-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 
 /* Chart Wrapper */
 .lc-equity-chart-wrapper {

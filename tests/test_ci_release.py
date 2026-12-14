@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 import zipfile
 
 import pytest
 
-from scripts import ci_release
+from scripts import ci_release, first_install
 
 
-def make_tagged_repo(tmp_path: Path, package_version: str = "0.0.1") -> tuple[Path, str, str]:
+def make_tagged_repo(tmp_path: Path, package_version: str = "0.0.1", *, channel: dict | None = None) -> tuple[Path, str, str]:
     root = tmp_path / "repo"
     root.mkdir()
     ui = root / "dashboard/ui"
@@ -34,11 +35,14 @@ def make_tagged_repo(tmp_path: Path, package_version: str = "0.0.1") -> tuple[Pa
     (root / "owner_manifest.json").write_text(json.dumps({
         "release_tag": tag, "backend_release": tag, "monitor_release": tag,
     }))
+    if channel is not None:
+        (root / "config").mkdir()
+        (root / "config/update-channel.json").write_text(json.dumps(channel), encoding="utf-8")
     for args in (
         ("init", "-q"), ("config", "user.email", "ci@example.invalid"),
         ("config", "user.name", "CI Fixture"), ("add", "."),
         ("commit", "-qm", "fixture"),
-        ("tag", "-a", tag, "-m", "release fixture"),
+        ("tag", "-a", tag, "-m", "Change-Type: major\nSummary: Release fixture"),
     ):
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
     return root, tag, ci_release.git(root, "rev-parse", "HEAD")
@@ -139,6 +143,61 @@ def test_artifact_round_trip_and_corrupted_bytes_rejected(tmp_path):
     with pytest.raises(ValueError, match="CI_RELEASE_ARCHIVE_SHA256_MISMATCH"):
         ci_release.verify(archive, checksum, tag, sha, rejected)
     assert not rejected.exists()
+
+
+@pytest.mark.parametrize("edition,repository,requires_token", [
+    ("public", "SlncTrZ/FX-AI-Public", False),
+    ("private-full", "SlncTrZ/FX-AI", True),
+])
+def test_quick_install_uses_verified_edition_artifact_and_refuses_existing_journal(
+    tmp_path, monkeypatch, edition, repository, requires_token,
+):
+    channel = {"schema_version": 1, "edition": edition, "repository": repository,
+               "requires_token": requires_token}
+    root, tag, sha = make_tagged_repo(tmp_path, channel=channel)
+    dist, wheel, manifest = make_build(tmp_path, root, tag, sha)
+    archive = tmp_path / "edition.tar.gz"
+    ci_release.pack(root, tag, sha, dist, wheel, manifest, archive)
+    checksum = archive.with_name(archive.name + ".sha256")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(first_install, "_quick_install_lock", lambda _: nullcontext())
+    calls = []
+
+    def bootstrap(**kwargs):
+        assert kwargs["wheel_path"].read_bytes() == wheel.read_bytes()
+        assert (kwargs["prebuilt_ui_dir"] / "index.html").read_bytes() == (dist / "index.html").read_bytes()
+        assert first_install._read_update_channel(kwargs["source_root"], required=True) == channel
+        calls.append(kwargs)
+        return {"status": "INSTALLED", "telethon": {"next_step": "temporary setup path"}}
+
+    monkeypatch.setattr(first_install, "bootstrap", bootstrap)
+    args = dict(archive=archive, checksum=checksum, tag=tag, sha=sha, home=home,
+                with_mt5=False, with_telethon=False, with_systemd=False)
+    result = first_install.quick_install(**args)
+    assert result["status"] == "INSTALLED"
+    assert result["telethon"]["next_step"].endswith(str(home / "apps/forex-ai/current/scripts/setup_telethon.py"))
+    installed = calls[0]
+    assert installed["app_root"] == home / "apps/forex-ai"
+    assert installed["runtime_venv"] == home / ".venvs/forex-ai-runtime"
+    assert installed["config_dir"] == home / ".config/forex-ai"
+    assert installed["data_dir"] == home / ".local/share/forex-ai"
+    assert installed["release_layout"] and installed["seal_in_venv"]
+    assert not installed["source_root"].exists()
+    with pytest.raises(ValueError, match="CI_RELEASE_RECEIPT_ID_MISMATCH"):
+        first_install.quick_install(**(args | {"sha": "f" * 40}))
+    installed["config_dir"].mkdir(parents=True)
+    config_channel = installed["config_dir"] / "update-channel.json"
+    config_channel.write_text(json.dumps(channel | {"requires_token": not requires_token}), encoding="utf-8")
+    with pytest.raises(ValueError, match="QUICK_INSTALL_CONFIG_EDITION_MISMATCH"):
+        first_install.quick_install(**args)
+    installed["data_dir"].mkdir(parents=True)
+    journal = installed["data_dir"] / "forex.db"
+    journal.write_bytes(b"existing journal")
+    with pytest.raises(ValueError, match="QUICK_INSTALL_EXISTING_INSTALLATION"):
+        first_install.quick_install(**args)
+    assert journal.read_bytes() == b"existing journal"
+    assert len(calls) == 1
 
 
 def test_source_or_wheel_mismatch_fails_before_pack(tmp_path):

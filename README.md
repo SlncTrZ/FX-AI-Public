@@ -52,6 +52,8 @@ Broker Readback ◄── Guarded Dispatch (CAS + Lock) ◄── Risk & Portfol
 | **Cách ly SHADOW vs TRADE** | `SHADOW` mô phỏng độc lập trên tick thật để đánh giá năng lực chiến lược, không chạm tài khoản thật. |
 | **Khóa bảo vệ khẩn cấp** | `DISARM` và `KILL` chặn mở mới ngay lập tức nhưng vẫn giữ quyền `EmergencyReduceOnlyAuthority` để đóng/siết SL. |
 | **Toàn vẹn bản phát hành** | Backend và UI phải khớp tag/SHA phát hành (`RELEASE_IDENTITY_UNTAGGED` từ chối `ARM`); Linux là nền tảng production, Windows dùng cho sandbox. |
+| **Sẵn sàng MT5 có bằng chứng** | Cổng RPyC mở chỉ là reachability. Từ `v0.3.20`, `bootstrap`/`verify` probe `initialize`/`version`/`terminal_info`/account trong runtime venv; `MT5_READY` không thay thế bind tài khoản hay quyền giao dịch. |
+| **Tách DEMO và LIVE** | Mỗi môi trường một home/config/journal/volume Wine/unit set riêng; nghiệm thu DEMO trước, chuyển LIVE cần Owner duyệt riêng. Cài đặt/nâng cấp không đổi `ARM`/`DISARM`/`KILL`. |
 
 ---
 

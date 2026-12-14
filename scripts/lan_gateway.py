@@ -288,7 +288,7 @@ class LocalBackend(http.client.HTTPConnection):
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         else:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(15)
+        self.sock.settimeout(self.timeout)
         self.sock.connect((LOOPBACK_HOST, self.port) if self.loopback else self.socket_path)
 
 

@@ -235,7 +235,7 @@ For any agent asked to install, update or fix CI/CD:
 
 The published GitHub Release `v0.2.4` passed backend, Windows and frontend
 release gates; its archive checksum and the built-in artifact verifier passed.
-The operator subsequently installed its sealed bundle on host 227, verified
+The operator subsequently installed its sealed bundle on the documented production host, verified
 at `v0.2.4:c288cbe4d8b62599ec3683d9a657d5f72f83dc04`.
 Read-only inspection verified release seal, manifests, UI stamp, matching
 Core/Owner/Monitor/venv aliases, and functioning D3/missed-quote services.
@@ -258,6 +258,20 @@ so a previous-bundle rollback path now exists for a subsequent `update` —
 the 'no local previous release bundle' limitation above applied only to the
 `v0.2.4` install. No new full production-host test suite or broker-forward
 fill acceptance was recorded for `v0.2.9` either.
+
+### MT5 container state across updates
+
+An update swaps the release bundle and aliases only. It does not recreate the
+`forex-mt5` container, change the pinned image in `config/mt5_image.txt` or
+migrate the `forex-mt5-wineprefix` volume. A release that ships a changed
+`scripts/mt5_container_entrypoint.sh` therefore takes effect only when the
+container is recreated under an authorized maintenance window; `restart`
+alone reuses the old entrypoint. After any such change, re-prove terminal IPC
+(`initialize`, `version`, `terminal_info`, account observed) and record the
+terminal build and Wine version. A running container, an open port or a
+visible terminal window is not cutover acceptance. Container/Wine recovery is
+separate from the update decision table above and never authorizes ARM,
+execution enablement or a journal restore.
 
 ## Capital profile compatibility during update
 

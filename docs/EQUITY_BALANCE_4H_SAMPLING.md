@@ -4,7 +4,7 @@
 
 **Lưu ý:** Các phần 1–4, 6–7 bên dưới là lịch sử thiết kế/tài liệu nghiệm thu 4H *trước* quyết định này; không dùng chúng để phục hồi UI 4H. Điều khoản UI hiện hành nằm ở §5.
 
-**Status:** IMPLEMENTED; INSTALLED IN THE v0.2.4 RELEASE ON HOST 227 (2026-11-18); **not separately production accepted**  
+**Status:** IMPLEMENTED; INSTALLED IN THE v0.2.4 RELEASE ON THE LINUX PRODUCTION HOST (2026-11-18); **not separately production accepted**
 **Baseline inspected:** FX-AI Git `2d3fb676`, 2026-11-13  
 **Scope:** Historic 4H broker snapshot persistence/API only. Current UI uses closed-deal growth and retains detailed deals, PnL, win/loss and live-account cards independently.
 

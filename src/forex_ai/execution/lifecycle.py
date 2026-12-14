@@ -1367,6 +1367,12 @@ class DurableExecutionLifecycle:
             if current is None:
                 raise KeyError(intent_id)
             lc_rec = load_lifecycle_record(self.db_path, intent_id)
+            from forex_ai.execution.manual_close_claim import close_claim_pending
+            if close_claim_pending(self.db_path, position.ticket, position.identifier):
+                return LifecycleOperationResult(
+                    operation=MutationOperation.CLOSE, intent=current, mutation=None, lifecycle=lc_rec,
+                    blocking_reasons=("OPERATOR_CLOSE_RECONCILIATION_REQUIRED",), broker_send_attempted=False,
+                )
             if emergency_authority is not None:
                 auth_ok, auth_reason = emergency_authority.authorizes(MutationOperation.CLOSE, is_reduce_only=True)
                 if not auth_ok:

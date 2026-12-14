@@ -13,7 +13,7 @@ from typing import Any
 
 from forex_ai.execution.manual_close_claim import DefinitelyNotSent
 from forex_ai.execution.manual_watchdog_sweep import WATCHDOG_CLOSE_POLICY
-from forex_ai.execution.mt5 import build_close_request, order_check_passed
+from forex_ai.execution.mt5 import MT5MarketRequestPolicy, build_close_request, order_check_passed
 from forex_ai.integration.adapters import (
     broker_position,
     symbol_contract,
@@ -85,7 +85,10 @@ class ManualMT5Adapter:
             raise RuntimeError("MANUAL_TICK_STALE_OR_FUTURE")
         return quote, tick
 
-    def _request(self, position: Mapping[str, Any]) -> dict[str, Any]:
+    def close_request(
+        self, position: Mapping[str, Any], *, policy: MT5MarketRequestPolicy = WATCHDOG_CLOSE_POLICY,
+        max_volume: bool = False,
+    ) -> tuple[dict[str, Any], float]:
         symbol = str(position["symbol"])
         info = self.client.symbol_info(symbol)
         if info is None:
@@ -98,16 +101,20 @@ class ManualMT5Adapter:
         contract = symbol_contract(info, symbol=symbol, trade_allowed=trade_allowed,
                                    market_orders_allowed=market_allowed, session_open=True)
         _, tick = self._fresh_tick(symbol)
-        return build_close_request(
-            broker_position(position, buy_type=int(constants["POSITION_TYPE_BUY"]),
-                            sell_type=int(constants["POSITION_TYPE_SELL"])),
+        broker_row = broker_position(position, buy_type=int(constants["POSITION_TYPE_BUY"]),
+                                     sell_type=int(constants["POSITION_TYPE_SELL"]))
+        if max_volume and broker_row.volume > contract.volume_max:
+            raise RuntimeError("CLOSE_VOLUME_EXCEEDS_BROKER_LIMIT")
+        request = build_close_request(
+            broker_row,
             tick=tick, contract=contract, constants=self.client.execution_constants(),
-            policy=WATCHDOG_CLOSE_POLICY,
+            policy=policy,
         )
+        return request, float(contract.point) * policy.deviation_points
 
     def check(self, position: Mapping[str, Any]) -> bool:
         self._checked = None
-        request = self._request(position)
+        request, _ = self.close_request(position)
         if not order_check_passed(self.client.order_check(request)):
             return False
         identity = (int(position["ticket"]), str(position["symbol"]), str(position["volume"]))
@@ -247,7 +254,7 @@ class ManualMT5Adapter:
                 # deviation while order_check runs. Rebuild the *exact* close
                 # request from the same freshly verified position and a new
                 # live tick; do not send the stale preflight request.
-                request = self._request(fresh)
+                request, _ = self.close_request(fresh)
                 if not order_check_passed(self.client.order_check(request)):
                     raise DefinitelyNotSent("QUOTE_RECHECK_REJECTED")
         except DefinitelyNotSent:

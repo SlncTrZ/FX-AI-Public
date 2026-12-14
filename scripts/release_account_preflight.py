@@ -10,6 +10,7 @@ from pathlib import Path
 
 from forex_ai.config import load_runtime_config
 from forex_ai.execution.account_mode import account_mode_label
+from forex_ai.execution.manual_close_claim import owner_close_pending
 from forex_ai.mt5.client import MT5Client
 from forex_ai.release_preflight import assess_release_account
 from forex_ai.risk.account_guard import account_matches
@@ -33,6 +34,8 @@ def _verify_drained_journal(db: Path) -> bool:
                     OR EXISTS(SELECT 1 FROM execution_risk_reservations_v1 WHERE status IN ('RESERVED','ACTIVE'))
             """).fetchone()
             if unresolved != (0,):
+                raise RuntimeError("SCHEDULED_UPDATE_UNRESOLVED_EXECUTION")
+            if owner_close_pending(con):
                 raise RuntimeError("SCHEDULED_UPDATE_UNRESOLVED_EXECUTION")
             armed_row = con.execute(
                 "SELECT armed FROM trading_control_state WHERE singleton=1"

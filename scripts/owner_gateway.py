@@ -23,7 +23,8 @@ else:
 COOKIE_NAME = "__Host-forex_ai_owner"
 OWNER_SETUP_READ = frozenset({"/api/owner/setup", "/api/owner/mt5-preview",
                               "/api/owner/execution-switch", "/api/owner/auto-update", "/api/owner/services",
-                              "/api/owner/providers", "/api/owner/telegram-bot", "/api/preflight"})
+                              "/api/owner/providers", "/api/owner/telegram-bot", "/api/preflight",
+                              "/api/owner/close-all"})
 OWNER_SETUP_WRITE = frozenset({"/api/owner/settings", "/api/owner/mt5-bind",
                                "/api/owner/mt5-switch", "/api/owner/mt5-login",
                                "/api/owner/mt5-algo-trading",
@@ -33,7 +34,7 @@ OWNER_SETUP_WRITE = frozenset({"/api/owner/settings", "/api/owner/mt5-bind",
                                "/api/owner/providers", "/api/owner/providers/test",
                                "/api/owner/instance-config",
                                "/api/owner/execution-switch",
-                               "/api/owner/auto-update"})
+                               "/api/owner/auto-update", "/api/owner/close-all"})
 CONTROL_ROUTES = frozenset("/api/control/" + action for action in ("arm", "disarm", "kill", "unkill", "reset_session")) | {"/api/strategy-mode", "/api/visual-receipts"} | OWNER_SETUP_WRITE
 READ_ROUTES = auth.READ_API | {"/api/release", "/api/strategies", "/api/execution-readiness", "/api/visual-history", "/api/strategy-ranking", "/api/research-events","/api/condition-confluence", "/api/observation-health", "/api/equity-history", "/api/portfolio-compliance"}
 TRANSPORT = "HTTPS_OWNER_TUNNEL"
@@ -372,6 +373,8 @@ class Handler(auth.Handler):
 
     def _proxy(self, method, route, body=None):
         backend = auth.LocalBackend(self.server.backend)
+        if route == "/api/owner/close-all":
+            backend.timeout = 100  # Broker dispatch and evidence readback are synchronous.
         stream = method == "GET" and route in auth.STREAMS
         if stream and not auth.STREAM_SLOTS.acquire(blocking=False):
             return self.reply(429, {"error": "MAX_OWNER_STREAMS"})

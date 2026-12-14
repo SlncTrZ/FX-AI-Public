@@ -174,6 +174,9 @@ class GuardedCloseService:
             ensure_claims_schema(self.db_path)
             self._assert_exit_allowed()
             intent = self._require_open_intent(intent_id)
+            from forex_ai.execution.manual_close_claim import close_claim_pending
+            if intent.broker_position_ticket is not None and close_claim_pending(self.db_path, intent.broker_position_ticket):
+                raise CloseDisarmed("operator close requires broker reconciliation")
 
             previous = _load_trade_closure(self.db_path, intent_id)
             if previous is not None and previous["outcome_class"] in {"SEND_STARTED", "ACCEPTED", "PARTIAL", "UNKNOWN"}:

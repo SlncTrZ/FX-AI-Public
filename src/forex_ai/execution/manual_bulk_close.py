@@ -17,6 +17,7 @@ from forex_ai.execution.locking import (
 )
 from forex_ai.execution.manual_close_claim import (
     claim_close, claim_state, record_close_ack, record_definitely_unsent_close,
+    close_claim_pending,
 )
 from forex_ai.execution.manual_detection import observe_missing_protection
 from forex_ai.execution.manual_grace import decide_manual_close
@@ -200,7 +201,8 @@ def process_manual_close_batch(
                 if verdict != "CLOSE_ELIGIBLE":
                     results.append(f"BULK:{ticket}:{verdict}")
                     continue
-                if claim_state(db_path, account_fingerprint, ticket) is not None:
+                if (claim_state(db_path, account_fingerprint, ticket) is not None
+                        or close_claim_pending(db_path, ticket, int(fresh.get("identifier") or 0) or None)):
                     if f"BULK:{ticket}:RECONCILE_REQUIRED" not in results:
                         results.append(f"BULK:{ticket}:RECONCILE_REQUIRED")
                     continue

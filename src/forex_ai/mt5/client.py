@@ -703,6 +703,35 @@ class MT5Client:
         """Submit a caller-built position-close request."""
         return self.order_send(request)
 
+    def close_position_if_unchanged(
+        self, request: dict[str, Any], *, account: tuple[int, str, str],
+        position: tuple[int, str, int, float, int], max_price_change: float,
+    ) -> dict[str, Any]:
+        """Check live account and ticket again inside MT5 before the Owner close send."""
+        from forex_ai.integration.adapters import broker_utc_offset_seconds
+
+        quote_price = "q.bid" if position[2] == 0 else "q.ask"
+        offset_ms = broker_utc_offset_seconds() * 1000
+        code = (
+            "(lambda a,t: {'sent':False} if a is None or t is None or "
+            f"(a.login,a.server,a.currency)!={account!r} or "
+            "a.margin_mode!=mt5.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING or "
+            "not (a.trade_allowed and a.trade_expert and t.connected and t.trade_allowed "
+            "and not t.tradeapi_disabled) else "
+            "(lambda ps,q: {'sent':False} if ps is None or len(ps)!=1 or "
+            f"(ps[0].ticket,ps[0].symbol,ps[0].type,ps[0].volume,ps[0].identifier)!={position!r} "
+            f"or q is None or not (0 <= __import__('time').time()*1000-q.time_msc+{offset_ms!r} <= 5000) "
+            f"or not (0 < {quote_price} and abs({quote_price}-{request['price']!r}) <= {max_price_change!r}) else "
+            "{'sent':True,'response':(lambda r: None if r is None else dict(r._asdict()))"
+            f"(mt5.order_send({request!r}))}})"
+            f"(mt5.positions_get(ticket={position[0]!r}),mt5.symbol_info_tick({position[1]!r})))"
+            "(mt5.account_info(),mt5.terminal_info())"
+        )
+        outcome = self._remote_json(code)
+        if not isinstance(outcome, dict):
+            raise RuntimeError("OWNER_CLOSE_SEND_UNVERIFIED")
+        return outcome
+
     def last_error(self) -> Any:
         """Lay loi MT5 gan nhat (`mt5.last_error()`).
 

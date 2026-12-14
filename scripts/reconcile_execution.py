@@ -41,6 +41,12 @@ def _trace_position_truth(cfg) -> tuple[tuple[dict, ...], str]:
         )
         positions = tuple(client.positions())
         now = datetime.now(UTC)
+        from forex_ai.execution.manual_mt5_adapter import ManualMT5Adapter
+        from forex_ai.execution.manual_runner import reconcile_pending_claims
+        from forex_ai.risk.account_guard import account_fingerprint
+        reconcile_pending_claims(db_path=cfg.db_path, broker=ManualMT5Adapter(client),
+                                 account_fingerprint=account_fingerprint(raw_account),
+                                 clock=lambda: datetime.now(UTC))
         insert_position_snapshots(cfg.db_path, list(positions))
         trace_external_positions(cfg.db_path, list(positions), observed_at_utc=now)
         return positions, account_fp

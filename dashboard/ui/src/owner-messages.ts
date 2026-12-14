@@ -21,6 +21,8 @@ const messages: Readonly<Record<string, string>> = {
   RELEASE_IDENTITY_MISSING: "Không xác định được phiên bản đang chạy.",
   RELEASE_IDENTITY_UNTAGGED: "Phiên bản đang chạy chưa có thẻ phát hành.",
   RELEASE_CUTOVER_IN_PROGRESS: "Hệ thống đang chuyển phiên bản.",
+  CLOSE_ALL_POSITIONS_UNAVAILABLE: "Không xác minh được danh sách vị thế của tài khoản đã liên kết.",
+  CLOSE_ALL_OUTCOME_UNVERIFIED: "Chưa xác minh được kết quả CLOSE ALL. Hãy kiểm tra vị thế tại broker.",
   RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT: "Có dịch vụ chưa dừng kịp để chuyển phiên bản.",
   RELEASE_WORKER_DID_NOT_STOP: "Chưa xác nhận được dịch vụ đã dừng.",
   RELEASE_WORKER_IMPORT_PATH_MISMATCH: "Dịch vụ đang nạp mã từ sai bản cài.",

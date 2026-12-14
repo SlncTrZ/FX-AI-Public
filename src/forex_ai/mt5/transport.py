@@ -64,6 +64,30 @@ DEFAULT_WINDOWS_TERMINAL_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 MT5LINUX_ENGINES = frozenset({"docker", "wine"})
 
 
+def _rpyc_timeout_seconds() -> float:
+    """RPyC sync request timeout (seconds); tunable for slower Wine 10/11 handshakes."""
+    raw = os.environ.get("MT5_RPYC_TIMEOUT_SECONDS", "")
+    if not raw.strip():
+        return 30.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 30.0
+    return max(5.0, min(300.0, value))
+
+
+def _mt5_init_timeout_ms() -> int | None:
+    """Optional MT5 initialize(timeout=...) override in ms; None preserves default call."""
+    raw = os.environ.get("MT5_INIT_TIMEOUT_MS", "")
+    if not raw.strip():
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return max(1000, min(300000, value))
+
+
 class MT5TransportError(RuntimeError):
     """Fail-closed transport error: the reason is a stable machine code."""
 
@@ -131,8 +155,13 @@ class DockerRPyCTransport(IMT5Transport):
                 search_on_init=False,
             )
             self.mt5 = mt5
+            timeout_s = _rpyc_timeout_seconds()
+            container_cfg = getattr(getattr(mt5, "_container", None), "_config", None)
+            if isinstance(container_cfg, dict):
+                container_cfg["sync_request_timeout"] = timeout_s
+            init_ms = _mt5_init_timeout_ms()
             try:
-                ok = bool(mt5.initialize())
+                ok = bool(mt5.initialize(timeout=init_ms) if init_ms is not None else mt5.initialize())
             except Exception:
                 self.close()
                 raise
@@ -170,22 +199,25 @@ class ExternalRPyCTransport(IMT5Transport):
         if self._rpyc is None:
             raise MT5TransportError("RPYC_PACKAGE_UNAVAILABLE")
         self.close()
+        timeout_s = _rpyc_timeout_seconds()
         try:
             conn = self._rpyc.classic.connect(
                 self.config.mt5_host,
                 self.config.mt5_port,
-                config={"sync_request_timeout": 30},
+                config={"sync_request_timeout": timeout_s},
             )
         except TypeError:
             # Fallback for custom/fake rpyc.classic.connect without config kwarg.
             conn = self._rpyc.classic.connect(self.config.mt5_host, self.config.mt5_port)
         self.conn = conn
+        init_ms = _mt5_init_timeout_ms()
+        init_expr = f"mt5.initialize(timeout={init_ms})" if init_ms is not None else "mt5.initialize()"
         try:
-            conn._config["sync_request_timeout"] = 30
+            conn._config["sync_request_timeout"] = timeout_s
             conn.execute("import sys; sys.path.append(\"C:\\\\mt5libs\")")
             conn.execute("import MetaTrader5 as mt5")
             conn.execute("import datetime")
-            ok = bool(conn.eval("mt5.initialize()"))
+            ok = bool(conn.eval(init_expr))
         except Exception:
             self.close()
             raise

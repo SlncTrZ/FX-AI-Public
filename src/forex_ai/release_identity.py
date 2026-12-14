@@ -9,6 +9,7 @@ RELEASE_HEADER = "X-Forex-AI-Release"
 VERSIONED_ACTIONS = frozenset((
     "/api/control/arm",
     "/api/control/unkill",
+    "/api/owner/close-all",
     "/api/strategy-mode",
     "/api/owner/instance-config",
     "/api/owner/execution-switch",

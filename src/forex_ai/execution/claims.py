@@ -1048,15 +1048,16 @@ def list_unresolved_mutations(
     *,
     account_fingerprint: str | None = None,
     intent_id: str | None = None,
+    include_acknowledged_close: bool = False,
 ) -> tuple[ExecutionMutation, ...]:
     """List mutations stuck in SEND_STARTED or UNKNOWN (or unverified ACK states)."""
     if not Path(db_path).exists():
         return ()
     ensure_claims_schema(db_path)
-    query = (
-        "SELECT * FROM execution_mutations_v1 "
-        "WHERE state IN ('SEND_STARTED', 'UNKNOWN')"
-    )
+    states = "state IN ('SEND_STARTED', 'UNKNOWN')"
+    if include_acknowledged_close:
+        states += " OR (operation_type='CLOSE' AND state IN ('ACK_ACCEPTED','ACK_PARTIAL'))"
+    query = f"SELECT * FROM execution_mutations_v1 WHERE ({states})"
     params: list[Any] = []
     if account_fingerprint:
         query += " AND account_fingerprint=?"

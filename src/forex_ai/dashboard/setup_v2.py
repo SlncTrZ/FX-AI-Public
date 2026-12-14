@@ -1071,6 +1071,12 @@ def switch_mt5_account_from_owner(
                     raise SetupDenied("MT5_EXPOSURE_VERIFICATION_FAILED", 409)
                 if positions2 or orders2:
                     raise SetupDenied("SWITCH_REQUIRES_FLAT_ACCOUNT", 409)
+                if target_db.is_file():
+                    from forex_ai.execution.manual_close_claim import owner_close_pending
+                    from forex_ai.journal.db import session
+                    with session(target_db) as con:
+                        if owner_close_pending(con):
+                            raise SetupDenied("CLOSE_ALL_RECONCILE_REQUIRED", 409)
 
                 old_binding_bytes = target_binding.read_bytes() if target_binding.is_file() else None
                 old_sym_map_bytes = sym_map_path.read_bytes() if sym_map_path.is_file() else None

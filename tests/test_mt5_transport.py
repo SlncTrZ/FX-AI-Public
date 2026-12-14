@@ -559,8 +559,8 @@ class ProvisionMT5WindowsTests(unittest.TestCase):
         self.assertEqual(res["status"], "MT5_NATIVE_READY")
         self.assertEqual(res["transport"], "windows-native")
         self.assertIs(res["rpyc_ready"], False)
-        self.assertEqual(res["login"], "123456")
-        self.assertEqual(res["server"], "Demo-Server")
+        self.assertNotIn("login", res)
+        self.assertNotIn("server", res)
         self.assertNotIn("s3cret-not-logged", str(res))
 
     def test_windows_terminal_missing(self):
@@ -677,6 +677,64 @@ class MT5ContainerScriptTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 3)
         self.assertIn("Linux/Docker-only", proc.stderr)
+
+
+class MT5TransportWineTimeoutTests(unittest.TestCase):
+    def test_rpyc_and_init_timeout_env_parsing_and_clamping(self):
+        from forex_ai.mt5 import transport as mt
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MT5_RPYC_TIMEOUT_SECONDS", None)
+            os.environ.pop("MT5_INIT_TIMEOUT_MS", None)
+            self.assertEqual(mt._rpyc_timeout_seconds(), 30.0)
+            self.assertIsNone(mt._mt5_init_timeout_ms())
+
+        with mock.patch.dict(os.environ, {"MT5_RPYC_TIMEOUT_SECONDS": "120", "MT5_INIT_TIMEOUT_MS": "45000"}):
+            self.assertEqual(mt._rpyc_timeout_seconds(), 120.0)
+            self.assertEqual(mt._mt5_init_timeout_ms(), 45000)
+
+        with mock.patch.dict(os.environ, {"MT5_RPYC_TIMEOUT_SECONDS": "999", "MT5_INIT_TIMEOUT_MS": "500"}):
+            self.assertEqual(mt._rpyc_timeout_seconds(), 300.0)
+            self.assertEqual(mt._mt5_init_timeout_ms(), 1000)
+
+        with mock.patch.dict(os.environ, {"MT5_RPYC_TIMEOUT_SECONDS": "invalid", "MT5_INIT_TIMEOUT_MS": "bad"}):
+            self.assertEqual(mt._rpyc_timeout_seconds(), 30.0)
+            self.assertIsNone(mt._mt5_init_timeout_ms())
+
+    def test_external_transport_applies_custom_wine_timeouts(self):
+        import types
+
+        eval_calls = []
+
+        class FakeConn:
+            def __init__(self):
+                self._config = {}
+            def execute(self, code):
+                pass
+            def eval(self, code):
+                eval_calls.append(code)
+                return True
+            def close(self):
+                pass
+
+        connect_configs = []
+
+        class FakeClassic:
+            @staticmethod
+            def connect(host, port, config=None):
+                connect_configs.append(config)
+                return FakeConn()
+
+        fake_rpyc = types.SimpleNamespace(classic=FakeClassic)
+        cfg = runtime_config(engine="external")
+        with mock.patch.dict(os.environ, {"MT5_RPYC_TIMEOUT_SECONDS": "90", "MT5_INIT_TIMEOUT_MS": "60000"}):
+            tr = ExternalRPyCTransport(cfg, rpyc_module=fake_rpyc)
+            self.assertTrue(tr.connect())
+            self.assertEqual(connect_configs, [{"sync_request_timeout": 90.0}])
+            self.assertEqual(tr.conn._config["sync_request_timeout"], 90.0)
+            self.assertEqual(eval_calls, ["mt5.initialize(timeout=60000)"])
+            tr.close()
+
 
 
 if __name__ == "__main__":

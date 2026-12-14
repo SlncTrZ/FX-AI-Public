@@ -1273,6 +1273,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {**status, "reason_details": describe_reasons(status["blockers"])})
             if path.path == "/api/owner/mt5-preview":
                 return self._json(200, preview_mt5_binding())
+            if path.path == "/api/owner/close-all":
+                from forex_ai.dashboard.close_all import preview_close_all
+                return self._json(200, preview_close_all())
             if path.path == "/api/owner/services":
                 from forex_ai.dashboard.service_control import list_managed_services
                 return self._json(200, list_managed_services())
@@ -1435,6 +1438,9 @@ class Handler(BaseHTTPRequestHandler):
             if blocker:
                 status, reason = blocker
                 return self._json(status, {"ok": False, "error": reason})
+            if path == "/api/owner/close-all":
+                from forex_ai.dashboard.close_all import close_all
+                return self._json(200, {"ok": True, "result": close_all(data, db_path=load_runtime_config().db_path)})
             if path == "/api/owner/settings":
                 return self._json(200, {"ok": True, "result": apply_owner_settings(
                     data, db_path=load_runtime_config().db_path,
@@ -1460,9 +1466,15 @@ class Handler(BaseHTTPRequestHandler):
                 )})
             if path == "/api/owner/mt5-login":
                 from forex_ai.dashboard.setup_v2 import login_mt5_account
-                return self._json(200, {"ok": True, "result": login_mt5_account(
-                    data, db_path=load_runtime_config().db_path,
-                )})
+                from forex_ai.execution.locking import LockAcquisitionError, file_lock
+                from forex_ai.risk.account_guard import DEFAULT_FINGERPRINT_PATH
+                binding = DEFAULT_FINGERPRINT_PATH
+                try:
+                    with file_lock(binding.with_name(binding.name + ".setup.lock"), blocking=False):
+                        result = login_mt5_account(data, db_path=load_runtime_config().db_path)
+                except LockAcquisitionError as exc:
+                    raise SetupDenied("MT5_ACCOUNT_OPERATION_BUSY", 409) from exc
+                return self._json(200, {"ok": True, "result": result})
             if path == "/api/owner/mt5-algo-trading":
                 from forex_ai.dashboard.setup_v2 import set_mt5_algo_trading_from_owner
                 return self._json(200, {"ok": True, "result": set_mt5_algo_trading_from_owner(data)})

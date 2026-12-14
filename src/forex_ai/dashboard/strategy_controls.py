@@ -42,7 +42,7 @@ UTC = timezone.utc
 WORKERS = ("candidate_scanner", "execution_worker")
 # Last invariant signature per (worker, instance) so identical per-poll
 # attestations do not flood the audit table (OBS-01). The in-process cache is
-# only a fast path: each timer run is a fresh process on .227, so the newest
+# only a fast path: each timer run is a fresh process on Linux, so the newest
 # persisted row is also compared within a bounded audit tail window.
 _FINANCIAL_ACK_LAST: dict[tuple[str, str], tuple[tuple, str | None]] = {}
 _FINANCIAL_ACK_SCAN_ROWS = 1500

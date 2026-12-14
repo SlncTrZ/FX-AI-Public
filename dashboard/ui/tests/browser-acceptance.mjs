@@ -61,6 +61,7 @@ const strategies=()=>({source:"active_strategy_config",revision:strategyRevision
  armed:false,entries_allowed_by_control:false,strategies:[]});
 function mock({viewer,capFailure=false,heavyGraph=false}){
  let streams=0,controls=0,research=[],controlRequests=[],strategyEvidence=true,autoUpdateEnabled=false,autoUpdateFailure=false;
+ let closeAllPosts=[];
  let release=JSON.parse(readFileSync(resolve(dist,"build-integrity.json"),"utf8")).release_id;
  let runtimeConfig=JSON.parse(readFileSync(resolve(dist,"assets/configUI.json"),"utf8"));
  const clients=new Set(),orbitalClients=new Set();
@@ -90,7 +91,20 @@ function mock({viewer,capFailure=false,heavyGraph=false}){
    if(path.startsWith("/assets/"))return send(401,{error:"LOGIN_REQUIRED"});
    return send(401,{error:"LOGIN_REQUIRED"});
   }
-  if(path.startsWith("/api/control/")){
+   if(path==="/api/owner/close-all"){
+    if(viewer)return send(403,{error:"OWNER_REQUIRED"});
+    if(req.method==="GET")return send(200,{account:{login:"1234",server:"Fixture",currency:"USD"},count:2,snapshot:strategyRevision});
+    let body="";
+    req.on("data",data=>body+=data);
+    req.on("end",()=>{
+     closeAllPosts.push(JSON.parse(body));
+     send(200,{ok:true,result:{status:"INCOMPLETE",requested_count:2,closed_count:1,remaining:["41"],positions:[
+      {ticket:"40",symbol:"XAUUSDm",status:"CLOSED_VERIFIED"},{ticket:"41",symbol:"BTCUSDm",status:"UNVERIFIED"},
+     ]}});
+    });return;
+   }
+   if(path==="/api/equity-history")return send(200,{trades:[],trade_history:{state:"AVAILABLE"}});
+   if(path.startsWith("/api/control/")){
    controls++;let body="";
    req.on("data",buf=>{body+=buf.toString()});
    req.on("end",()=>{
@@ -156,7 +170,7 @@ function mock({viewer,capFailure=false,heavyGraph=false}){
   }
   return send(404,{error:"NOT_FOUND"});
  });
- return {server,streams:()=>streams,controls:()=>controls,controlRequests:()=>controlRequests,
+ return {server,streams:()=>streams,controls:()=>controls,controlRequests:()=>controlRequests,closeAllPosts:()=>closeAllPosts,
   setStrategyEvidence:value=>{strategyEvidence=value},setRelease:value=>{release=value},setAutoUpdateFailure:value=>{autoUpdateFailure=value},
   emitResearch:e=>{research.push(e)},currentConfig:()=>runtimeConfig,updateConfig:v=>{runtimeConfig=v},
   emitOrbital:nodes=>{for(const c of orbitalClients)if(!c.writableEnded)c.write("event: orbital\ndata: "+JSON.stringify({source:"forex_ai_orbital_audit",nodes})+"\n\n")},
@@ -198,6 +212,11 @@ try{
  for(const label of ["ARM","DISARM","KILL","Scheduled Auto Update","Update Now"])assert.equal(await viewerControls.getByRole("button",{name:label,exact:true}).isDisabled(),true);
  await page.keyboard.press("Escape");
  await viewerControls.waitFor({state:"hidden"});
+ await page.getByTitle("Open Equity & Trades").click();
+ const viewerEquity=page.getByRole("dialog",{name:"System Configuration"});
+ await viewerEquity.getByRole("button",{name:"REFRESH",exact:true}).waitFor();
+ assert.equal(await viewerEquity.getByRole("button",{name:"CLOSE ALL",exact:true}).count(),0);
+ await page.keyboard.press("Escape");
  const tickChart=page.getByRole("region",{name:"Tick stream chart"});
  for(const symbol of ["XAUUSD","BTCUSD","EURUSD"]){
   await tickChart.getByText(symbol,{exact:true}).waitFor();
@@ -287,8 +306,27 @@ try{
  assert.equal(await configuration.getByRole("button",{name:"SYSTEM DIAGNOSTICS"}).count(),0);
  await configuration.getByRole("button",{name:"ECONOMIC CALENDAR"}).click();
  await configuration.getByText("Lịch quá hạn",{exact:true}).waitFor();
+ await configuration.getByRole("button",{name:"EQUITY & TRADES"}).click();
+ const actionCard=configuration.locator(".lc-refresh-card");
+ await actionCard.getByRole("button",{name:"REFRESH",exact:true}).waitFor();
+ assert.doesNotMatch(await actionCard.innerText(),/mốc lệnh đóng|exit deals/);
+ const closeAll=actionCard.getByRole("button",{name:"CLOSE ALL",exact:true});
+ await closeAll.click();
+ const closeConfirm=own.getByRole("alertdialog",{name:"Xác nhận CLOSE ALL"});
+ await closeConfirm.getByText(/Đóng 2 vị thế đang mở/).waitFor();
+ assert.equal(await closeConfirm.getByRole("textbox").count(),0);
+ await own.keyboard.press("Escape");
+ await closeConfirm.waitFor({state:"hidden"});
+ assert.deepEqual(owner.closeAllPosts(),[]);
+ assert.equal(await closeAll.evaluate(el=>el===document.activeElement),true);
+ await closeAll.click();
+ await closeConfirm.getByRole("button",{name:"CONFIRM CLOSE ALL",exact:true}).click();
+ await closeConfirm.getByText("Vị thế còn mở: 41").waitFor();
+ assert.deepEqual(owner.closeAllPosts(),[{confirmation:"CLOSE ALL",snapshot:strategyRevision}]);
+ assert.equal(await closeConfirm.getByText("Broker đã xác minh đóng hết vị thế.").count(),0);
+ await closeConfirm.getByRole("button",{name:"Đóng",exact:true}).click();
  assert.equal(owner.controls(),0);
- await configuration.getByRole("button",{name:"Close"}).click();
+ await configuration.getByRole("button",{name:"Close",exact:true}).click();
  await openControls(own);
  await own.waitForFunction(()=>Array.from(document.querySelectorAll("button")).some(b=>b.textContent.trim()==="ARM"&&!b.disabled));
  assert.equal(await own.getByRole("button",{name:"ARM",exact:true}).isDisabled(),false);

@@ -289,6 +289,7 @@ def test_verify_loopback_dashboard_layer(tmp_path, monkeypatch):
         with (
             mock.patch.object(installer, "provision_telethon", fake_telethon),
             mock.patch.object(installer, "_tcp_port_open", lambda *a, **k: True),
+            mock.patch.object(installer, "_mt5_ipc_status", return_value='MT5_READY'),
             mock.patch.object(installer, "_probe_loopback_http", fake_loopback),
         ):
             return installer.verify(source_root=root, app_root=app_root, runtime_venv=venv, os_name="nt")

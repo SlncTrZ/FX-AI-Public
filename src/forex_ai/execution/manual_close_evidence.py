@@ -14,6 +14,7 @@ def assess_close_evidence(
     ticket: int, symbol: str, volume: str, close_order_ticket: int | None,
     positions: Sequence[Mapping[str, Any]], deals: Sequence[Mapping[str, Any]],
     history_complete: bool, claim_time_utc: datetime,
+    position_identifier: int | None = None,
 ) -> str:
     """Return CLOSED_VERIFIED only with complete, unique, order-linked exits.
 
@@ -29,11 +30,12 @@ def assess_close_evidence(
         if not expected.is_finite() or expected <= 0:
             return "UNVERIFIED"
         for row in positions:
-            if int(row["ticket"]) == ticket:
+            if (int(row["ticket"]) == ticket or (position_identifier is not None
+                    and int(row["identifier"]) == position_identifier)):
                 return "PARTIAL_OR_OPEN"
         matched: dict[int, Decimal] = {}
         for row in deals:
-            if int(row["position_id"]) != ticket:
+            if int(row["position_id"]) != (position_identifier or ticket):
                 continue
             # A broker's history window can include the opening ENTRY_IN
             # deal even though only EXIT_OUT deals may prove a close.

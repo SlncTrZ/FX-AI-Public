@@ -1,12 +1,15 @@
 # First-Run Setup V2 — Core-first / Owner Console / Migration
 
 Historical status (2026-11-18; not current runtime). The published `v0.2.9` release was
-installed on host 227 as a sealed release bundle (see "Host 227" below and the
-deployment receipt in [dated status](../STATUS.md)); `v0.2.4` was the
-previously installed release. v0.2.3 was published but
+installed on the documented production host as a sealed release bundle (see
+"Production host" below and the deployment receipt in [dated status](../STATUS.md));
+`v0.2.4` was the previously installed release. v0.2.3 was published but
 its separate Windows CI failed; v0.2.4
 adds mandatory Windows regression before GitHub Release publication.
 Any further rollout or activation is a separate Owner-approved operation.
+Current source metadata is `v0.3.20`; see [version control](VERSION_CONTROL.md)
+for release identity and [installation](INSTALLATION.md) for installer
+capabilities (`quick-install` and runtime-venv MT5 readiness probe).
 
 ## Boundaries
 
@@ -51,6 +54,10 @@ Any further rollout or activation is a separate Owner-approved operation.
   is not yet installed into the running local-hotfix bundle.
 - Trading authorization is separate: no setup operation toggles ARM, TRADE
   or sends broker orders.
+- Demo and live are separate installations: separate operator home,
+  configuration directory, journal, MT5/Wine volume and unit set. A host
+  verified against a demo account is not live evidence, and live activation
+  needs separate Owner authorization, a fresh binding and flat inventory.
 - The Console reuses the existing `GET /api/status` endpoint to show
   read-only service status. An unavailable service or broker does not
   trigger an automatic restart or change the ARM state.
@@ -86,9 +93,12 @@ home, the command can omit optional flags from within an already verified
 unpacked release: `python3 -B scripts/first_run.py install`.
 This is **one command after obtaining a trusted release**, not yet a
 single-command online download/verification/install flow. The user must
-still configure Owner credentials and verify service readiness.
+still configure Owner credentials and verify service readiness. Starting in
+`v0.3.20`, `first_install.py quick-install` (archive + checksum + tag + SHA)
+automates verified archive installation, while still requiring the archive to
+be obtained separately; see [installation](INSTALLATION.md).
 
-## Host 227: v0.2.4 SEALED BUNDLE INSTALLED (2026-11-18)
+## Production host: v0.2.4 SEALED BUNDLE INSTALLED (2026-11-18)
 
 Read-only inventory on 2026-11-17 found the prior state: installed v0.2.1 in a
 legacy flat layout, missing atomic current aliases, the Python package installed
@@ -113,7 +123,7 @@ The optional five-minute H1-Vision worker still fails closed with
 `VISION_NOT_CONFIGURED` because no vision model is configured; that predates
 this deploy.
 
-**Update 2026-11-18 (evening):** host 227 now runs `v0.2.9` (`current` →
+**Update 2026-11-18 (evening):** the production host now runs `v0.2.9` (`current` →
 `releases/v0.2.9-20261118T103958Z-44334b78b557`, release identity
 `v0.2.9:44334b78b557c402ebcf1ea7095708c0bf42f9c3`). The `v0.2.4` and `v0.2.7`
 sealed bundles are retained, so a previous-bundle rollback path now exists;
@@ -146,7 +156,7 @@ Offline smoke: `tests/test_first_run_setup_v2.py`,
 `tests/test_news_ingest.py`,
 `tests/test_owner_gateway.py`,
 `dashboard/ui/tests/setup-console-render.test.mjs`.
-The `v0.2.9` release is installed on host 227 as recorded above. Future
+The `v0.2.9` release is installed on the production host as recorded above. Future
 production deployments remain separately gated, and no rollout authorizes ARM
 or broker orders.
 

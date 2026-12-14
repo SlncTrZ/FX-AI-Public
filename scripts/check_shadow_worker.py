@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only missed-quote worker preflight. Does NOT call systemctl or MT5.
 
-Diagnoses the exact class of bad WorkingDirectory found on host 227,
+Diagnoses the exact class of bad WorkingDirectory observed on a production host,
 without editing an active unit or touching ARM, orders or runtime processes.
 """
 from __future__ import annotations

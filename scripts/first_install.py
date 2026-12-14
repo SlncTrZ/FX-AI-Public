@@ -10,12 +10,14 @@ Supports:
 - bootstrap: full fresh install provisioning isolated venv + hash-locked dependencies
   (telethon, mt5linux, cryptography), fx-ai wheel, UI dist, MT5 container (forex-mt5),
   Telethon session check, and all safe systemd user workers/timers (keeping execution disabled).
+- quick-install: verify a published archive and bootstrap the standard Linux layout.
 - verify: post-install health, MT5 port, Telethon status, systemd units, and UI-API Unix socket probe.
 - status / recover: audit and non-destructive asset recovery.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -106,12 +108,13 @@ BOOTSTRAP_STATUS_PARTIAL = 'PARTIAL'
 
 # Per-component failure vs unavailable classification. Unknown statuses
 # are 'failed': an unrecognized component state is never treated as ready.
-_MT5_FAILED_STATUSES = frozenset({'MT5_START_FAILED', 'MT5_BOOTING'})
+_MT5_FAILED_STATUSES = frozenset({'MT5_START_FAILED', 'MT5_BOOTING', 'MT5_IPC_UNAVAILABLE'})
 # Windows native provisioning reports the missing dependency as
 # unavailable (same as DOCKER_UNAVAILABLE on Linux): the terminal, the
 # credentials or the MetaTrader5 package is not installed/configured yet.
 _MT5_UNAVAILABLE_STATUSES = frozenset({
     'DOCKER_UNAVAILABLE',
+    'MT5_ACCOUNT_LOGIN_PENDING',
     'MT5_NATIVE_TERMINAL_MISSING', 'MT5_NATIVE_CREDENTIALS_MISSING',
     'MT5_NATIVE_PACKAGE_UNAVAILABLE',
 })
@@ -197,6 +200,29 @@ def _isolated_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     if extra:
         env.update(extra)
     return env
+
+
+def _systemd_user_env(*, os_name: str | None = None) -> dict[str, str]:
+    """Ensure systemd --user bus env vars are populated on Ubuntu/Linux SSH/su sessions."""
+    env = dict(os.environ)
+    if (os_name or os.name) != 'nt':
+        getuid = getattr(os, 'getuid', None)
+        uid_dir = env.get('XDG_RUNTIME_DIR') or (f'/run/user/{getuid()}' if callable(getuid) else '/tmp')
+        env['XDG_RUNTIME_DIR'] = uid_dir
+        if (Path(uid_dir) / 'bus').exists():
+            env.setdefault('DBUS_SESSION_BUS_ADDRESS', f'unix:path={uid_dir}/bus')
+    return env
+
+
+def _configured_mt5_port() -> int:
+    raw = os.environ.get('FOREX_AI_MT5_PORT') or os.environ.get('MT5_PORT') or '18812'
+    try:
+        port = int(raw)
+        if 1 <= port <= 65535:
+            return port
+    except (TypeError, ValueError):
+        pass
+    return 18812
 
 
 def _is_alias_link(path: Path) -> bool:
@@ -390,7 +416,8 @@ def _install_layout(app_root: Path) -> str:
     return 'release' if Path(app_root).parent.name == 'releases' else 'flat'
 
 
-def _read_update_channel(source_root: Path, *, required: bool = False) -> dict | None:
+def _read_update_channel(source_root: Path, *, required: bool = False,
+                         config_dir: Path | None = None) -> dict | None:
     """Read and normalize the edition channel shipped in config/update-channel.json.
 
     The channel must be a validated object with an edition, an owner/repo
@@ -398,7 +425,7 @@ def _read_update_channel(source_root: Path, *, required: bool = False) -> dict |
     it (the updater reads the edition from this file); the flat layout stays
     tolerant so legacy/direct trees without the file keep installing.
     """
-    path = Path(source_root) / 'config' / _UPDATE_CHANNEL_FILE
+    path = (config_dir if config_dir is not None else Path(source_root) / 'config') / _UPDATE_CHANNEL_FILE
     if not path.is_file():
         if required:
             raise ValueError('UPDATE_CHANNEL_MISSING')
@@ -595,13 +622,19 @@ def provision_venv(
     if not (runtime_venv / 'pyvenv.cfg').is_file() or not python.is_file():
         runtime_venv.parent.mkdir(parents=True, exist_ok=True)
         host_py = base_python or sys.executable
-        subprocess.run(
-            [host_py, '-m', 'venv', str(runtime_venv)],
-            check=True,
-            stdout=sys.stderr,
-            stderr=sys.stderr,
-            env=_isolated_env(),
-        )
+        try:
+            subprocess.run(
+                [host_py, '-m', 'venv', str(runtime_venv)],
+                check=True,
+                stdout=sys.stderr,
+                stderr=sys.stderr,
+                env=_isolated_env(),
+            )
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                f'VENV_CREATION_FAILED: {host_py} -m venv failed '
+                '(on Ubuntu/Debian install python3.12-venv)'
+            ) from exc
         created = True
 
     python = _validate_managed_venv(runtime_venv)
@@ -984,7 +1017,7 @@ def install(*, source_root: Path, app_root: Path, runtime_venv: Path,
             prebuilt_ui_dir: Path | None = None,
             config_dir: Path | None = None,
             data_dir: Path | None = None,
-            link_current: bool = False) -> dict:
+            link_current: bool = False, seal_in_venv: bool = False) -> dict:
     """Idempotent reusable product installer creating standard layout and safe controls."""
     source_root = Path(os.path.abspath(os.path.expanduser(str(source_root))))
     app_root = Path(os.path.abspath(os.path.expanduser(str(app_root))))
@@ -1163,7 +1196,15 @@ def install(*, source_root: Path, app_root: Path, runtime_venv: Path,
         output_root=app_root/'optional-units',runtime_python=python,
         app_current=_current_alias_for_install(app_root),config_dir=ext_config_dir)
 
-    if stamp_path.is_file():
+    if stamp_path.is_file() and seal_in_venv:
+        subprocess.run(
+            [str(python), '-I', '-B', '-c',
+             'from pathlib import Path; import runpy,sys; '
+             'seal=runpy.run_path(sys.argv[1])["seal"]; seal(Path(sys.argv[2]),Path(sys.argv[3]))',
+             str(app_root / 'scripts' / 'release_bundle.py'), str(app_root), str(runtime_venv)],
+            check=True, env=_isolated_env(), stdout=sys.stderr, stderr=sys.stderr,
+        )
+    elif stamp_path.is_file():
         # Standalone `python scripts/first_install.py` has no scripts namespace.
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -1272,10 +1313,68 @@ def _provision_mt5_windows(*, config_dir: Path, runtime_python: Path | None) -> 
         'status': 'MT5_NATIVE_READY',
         'transport': 'windows-native',
         'terminal_path': terminal_path,
-        'login': os.environ.get("MT5_LOGIN"),
-        'server': os.environ.get("MT5_SERVER"),
         'rpyc_ready': False,
     }
+
+
+_MT5_IPC_PROBE = r'''
+import os
+import sys
+import rpyc
+
+host = os.environ.get('MT5_PROBE_HOST', '127.0.0.1')
+port = int(os.environ.get('MT5_PROBE_PORT', '18812'))
+init_timeout = int(os.environ.get('MT5_PROBE_INIT_TIMEOUT_MS', '5000'))
+with rpyc.classic.connect(host, port) as conn:
+    conn.execute(r'import sys; sys.path.append(r"C:\mt5libs"); import MetaTrader5 as mt5')
+    if not conn.eval(f'mt5.initialize(timeout={init_timeout})'):
+        # MT5 explicitly distinguishes authorization failure (-6) from IPC errors.
+        if conn.eval('mt5.last_error()[0] == -6'):
+            sys.exit(22)
+        sys.exit(1)
+    if not conn.eval('bool((v := mt5.version()) and v[0] > 0)'):
+        sys.exit(1)
+    conn.execute('terminal = mt5.terminal_info()')
+    if not conn.eval('terminal is not None'):
+        sys.exit(1)
+    if not conn.eval('terminal.connected and bool(getattr(mt5.account_info(), "login", 0))'):
+        sys.exit(21)
+sys.exit(20)
+'''
+
+
+def _mt5_ipc_status(
+    runtime_python: Path | None,
+    *,
+    host: str = '127.0.0.1',
+    port: int = 18812,
+    timeout: int = 10,
+    init_timeout_ms: int = 5000,
+) -> str:
+    """Only fixed exit codes cross the probe boundary; never emit MT5 records or logs."""
+    if runtime_python is not None:
+        probe_env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
+        if host != '127.0.0.1':
+            probe_env['MT5_PROBE_HOST'] = host
+        if port != 18812:
+            probe_env['MT5_PROBE_PORT'] = str(port)
+        if init_timeout_ms != 5000:
+            probe_env['MT5_PROBE_INIT_TIMEOUT_MS'] = str(init_timeout_ms)
+        try:
+            probe = subprocess.run(
+                [str(runtime_python), '-I', '-B', '-c', _MT5_IPC_PROBE], timeout=timeout,
+                env=probe_env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if probe.returncode == 20:
+                return 'MT5_READY'
+            if probe.returncode == 21:
+                return 'MT5_ACCOUNT_LOGIN_PENDING'
+            if probe.returncode == 22:
+                return 'MT5_ACCOUNT_AUTH_FAILED'
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return 'MT5_IPC_UNAVAILABLE'
 
 
 def provision_mt5(
@@ -1314,11 +1413,17 @@ def provision_mt5(
             'rpyc_ready': False,
         }
 
+    container_name = os.environ.get('FOREX_AI_MT5_CONTAINER_NAME', 'forex-mt5')
+    wine_volume = os.environ.get('FOREX_AI_MT5_VOLUME', 'forex-mt5-wineprefix')
+    mt5_port = _configured_mt5_port()
+    ui_port = os.environ.get('FOREX_AI_MT5_UI_PORT', '8080')
+    vnc_port = os.environ.get('FOREX_AI_MT5_VNC_PORT', '5901')
     script = source_root / 'scripts' / 'mt5_container.sh'
     env = _isolated_env({
         'FOREX_AI_UI_PASSWORD_FILE': str(pw_file),
         'FOREX_AI_BIND_IP': '127.0.0.1',
         'FOREX_AI_NOVNC_HOST': '127.0.0.1',
+        'FOREX_AI_MT5_PORT': str(mt5_port),
     })
     run = subprocess.run(
         ['bash', str(script), 'start'],
@@ -1328,28 +1433,41 @@ def provision_mt5(
         timeout=120,
     )
     if run.returncode != 0:
-        return {
+        err_text = (run.stderr or '')
+        detail = None
+        for marker in ('DOCKER_DAEMON_UNREACHABLE', 'Invalid FOREX_AI_MT5_ENTRYPOINT_MODE', 'MT5_ENTRYPOINT_UNSUPPORTED_IMAGE'):
+            if marker in err_text:
+                detail = marker
+                break
+        res = {
             'status': 'MT5_START_FAILED',
             'returncode': run.returncode,
-            'stderr': run.stderr.strip()[-400:],
             'password_file': str(pw_file),
             'rpyc_ready': False,
         }
+        if detail is not None:
+            res['detail'] = detail
+        return res
 
     deadline = time.monotonic() + max(0, wait_seconds)
-    ready = _tcp_port_open('127.0.0.1', 18812, timeout=1.0)
+    ready = _tcp_port_open('127.0.0.1', mt5_port, timeout=1.0)
     while not ready and time.monotonic() < deadline:
         time.sleep(1.0)
-        ready = _tcp_port_open('127.0.0.1', 18812, timeout=1.0)
+        ready = _tcp_port_open('127.0.0.1', mt5_port, timeout=1.0)
 
+    if ready:
+        mt5_status = _mt5_ipc_status(runtime_python) if mt5_port == 18812 else _mt5_ipc_status(runtime_python, port=mt5_port)
+    else:
+        mt5_status = 'MT5_BOOTING'
     return {
-        'status': 'MT5_READY' if ready else 'MT5_BOOTING',
-        'container': 'forex-mt5',
-        'volume': 'forex-mt5-wineprefix',
-        'ports': ['127.0.0.1:18812', '127.0.0.1:8080', '127.0.0.1:5901'],
+        'status': mt5_status,
+        'container': container_name,
+        'volume': wine_volume,
+        'ports': [f'127.0.0.1:{mt5_port}', f'127.0.0.1:{ui_port}', f'127.0.0.1:{vnc_port}'],
         'password_file': str(pw_file),
         'password_generated': pw_generated,
-        'rpyc_ready': ready,
+        'tcp_port_open': ready,
+        'rpyc_ready': mt5_status in {'MT5_READY', 'MT5_ACCOUNT_LOGIN_PENDING'},
     }
 
 
@@ -1444,7 +1562,8 @@ def provision_systemd(
             'disabled_execution_units': [],
         }
 
-    reload_result = subprocess.run(['systemctl', '--user', 'daemon-reload'], check=False, capture_output=True, text=True)
+    systemd_env = _systemd_user_env()
+    reload_result = subprocess.run(['systemctl', '--user', 'daemon-reload'], check=False, capture_output=True, text=True, env=systemd_env)
     failed_units: list[str] = []
     disabled_units: list[str] = []
     readback: dict[str, dict] = {}
@@ -1456,9 +1575,9 @@ def provision_systemd(
 
     for unit in DISABLED_EXECUTION_UNITS:
         # Query even unstaged execution units: a previous installation may still run.
-        result = subprocess.run(['systemctl', '--user', 'disable', '--now', unit], check=False, capture_output=True, text=True)
-        enabled = subprocess.run(['systemctl', '--user', 'is-enabled', unit], check=False, capture_output=True, text=True)
-        active = subprocess.run(['systemctl', '--user', 'is-active', unit], check=False, capture_output=True, text=True)
+        result = subprocess.run(['systemctl', '--user', 'disable', '--now', unit], check=False, capture_output=True, text=True, env=systemd_env)
+        enabled = subprocess.run(['systemctl', '--user', 'is-enabled', unit], check=False, capture_output=True, text=True, env=systemd_env)
+        active = subprocess.run(['systemctl', '--user', 'is-active', unit], check=False, capture_output=True, text=True, env=systemd_env)
         enabled_state, active_state = enabled.stdout.strip(), active.stdout.strip()
         readback[unit] = {'enabled': enabled_state, 'active': active_state,
                           'disable_returncode': result.returncode,
@@ -1481,7 +1600,7 @@ def provision_systemd(
     if daemon_scan_installed:
         # Candidate scan runs as continuous daemon, stop and disable redundant 15s timer
         subprocess.run(['systemctl', '--user', 'disable', '--now', 'forex-ai-candidate-scan.timer'],
-                       check=False, capture_output=True, text=True)
+                       check=False, capture_output=True, text=True, env=systemd_env)
 
     enabled_units: list[str] = []
     services_to_enable: list[str] = list(SAFE_ENABLE_SERVICES)
@@ -1495,7 +1614,7 @@ def provision_systemd(
     for unit in (*services_to_enable, *timers_to_enable):
         if not (target_dir / unit).is_file():
             continue
-        res = subprocess.run(['systemctl', '--user', 'enable', '--now', unit], check=False, capture_output=True, text=True)
+        res = subprocess.run(['systemctl', '--user', 'enable', '--now', unit], check=False, capture_output=True, text=True, env=systemd_env)
         if res.returncode == 0:
             enabled_units.append(unit)
         else:
@@ -1917,7 +2036,7 @@ def verify(
     """Comprehensive post-install health, safety, MT5, Telethon, systemd, and UI-API link audit.
 
     Layers are reported per service (PLAT-M07). VERIFIED requires every
-    REQUIRED layer OK: base HEALTHY, safe controls, MT5 RPyC port open
+    REQUIRED layer OK: base HEALTHY, safe controls, MT5 terminal IPC and account observed
     (or native terminal/package/credentials ready when MT5_ENGINE=native
     on Windows, PLAT-M08 — a native terminal has no RPyC port),
     dashboard socket present with all API probes OK, and Telethon not
@@ -1934,15 +2053,20 @@ def verify(
     # os_name exists only so tests can exercise the Windows branch on
     # Linux; production callers leave it unset.
     effective_os = os_name if os_name is not None else os.name
-    mt5_open = _tcp_port_open('127.0.0.1', 18812, timeout=1.0)
+    mt5_open = False
     mt5_native_ready = False
     if effective_os == 'nt' and os.environ.get('MT5_ENGINE', 'docker') == 'native':
         # A native terminal has no RPyC port (PLAT-M08); verify the
         # terminal, credentials and package instead of probing 18812.
-        mt5_native_ready = (
-            _provision_mt5_windows(config_dir=cfg_dir, runtime_python=python).get('status')
-            == 'MT5_NATIVE_READY'
-        )
+        mt5_status = _provision_mt5_windows(config_dir=cfg_dir, runtime_python=python)['status']
+        mt5_native_ready = mt5_status == 'MT5_NATIVE_READY'
+    else:
+        mt5_port = _configured_mt5_port()
+        mt5_open = _tcp_port_open('127.0.0.1', mt5_port, timeout=1.0)
+        if mt5_open:
+            mt5_status = _mt5_ipc_status(python) if mt5_port == 18812 else _mt5_ipc_status(python, port=mt5_port)
+        else:
+            mt5_status = 'MT5_BOOTING'
 
     getuid = getattr(os, 'getuid', None)
     default_runtime_dir = f'/run/user/{getuid()}' if callable(getuid) else '/tmp'
@@ -1992,7 +2116,7 @@ def verify(
     layers = {
         'base': 'OK' if base_status['status'] == 'HEALTHY' else 'DEGRADED',
         'safe_controls': 'OK' if safe_controls else 'DEGRADED',
-        'mt5': 'OK' if (mt5_open or mt5_native_ready) else 'DEGRADED',
+        'mt5': 'OK' if mt5_status in {'MT5_READY', 'MT5_NATIVE_READY'} else 'DEGRADED',
         'telethon': telethon_layer,
         'dashboard': dashboard_layer,
         'api': api_layer,
@@ -2013,6 +2137,7 @@ def verify(
         'safe_controls_observed': safe_controls,
         'layers': layers,
         'mt5_rpyc_port_open': mt5_open,
+        'mt5_status': mt5_status,
         'mt5_native_ready': mt5_native_ready,
         'telethon': telethon_info,
         'dashboard_socket': str(dash_sock) if effective_os != 'nt' else f'127.0.0.1:{dash_port}',
@@ -2038,6 +2163,7 @@ def bootstrap(
     mt5_wait_seconds: int = 20,
     daemon_workers: bool = True,
     release_layout: bool = False,
+    seal_in_venv: bool = False,
 ) -> dict:
     """End-to-end fresh install provisioning venv, deps, UI, DB, MT5, Telethon, and systemd workers.
 
@@ -2092,8 +2218,9 @@ def bootstrap(
             config_dir=cfg_dir,
             data_dir=dt_dir,
             link_current=True,
+            **({'seal_in_venv': True} if seal_in_venv else {}),
         )
-    except (OSError, ValueError, RuntimeError, KeyError):
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
         if release_layout:
             # A failed fresh release must not leave the stable venv alias
             # redirected; Core/Owner/Monitor aliases are switched only after
@@ -2138,6 +2265,60 @@ def bootstrap(
         'telethon': telethon_res,
         'systemd': systemd_res,
     }
+
+
+@contextmanager
+def _quick_install_lock(home: Path):
+    if sys.platform == 'linux':
+        import fcntl
+        lock_path = home / '.forex-ai-first-install.lock'
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'a', encoding='utf-8') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        return
+    raise RuntimeError('QUICK_INSTALL_LINUX_REQUIRED')
+
+
+def quick_install(*, archive: Path, checksum: Path, tag: str, sha: str, home: Path,
+                  with_mt5: bool = True, with_telethon: bool = True, with_systemd: bool = True) -> dict:
+    """First install only; use the same edition, layout and bootstrap for both artifacts."""
+    if __package__:
+        from .ci_release import verify as verify_archive
+    else:
+        from ci_release import verify as verify_archive
+    app = home / 'apps' / 'forex-ai'
+    venv = home / '.venvs' / 'forex-ai-runtime'
+    config = home / '.config' / 'forex-ai'
+    data = home / '.local' / 'share' / 'forex-ai'
+    with _quick_install_lock(home):
+        existing = [app, venv, data / 'forex.db',
+                    app.with_name('forex-ai-owner') / 'current', app.with_name('forex-ai-monitor') / 'current',
+                    *(home / name / 'current' for name in ('forex-ai', 'forex-ai-owner', 'forex-ai-monitor'))]
+        if any(os.path.lexists(path) for path in existing):
+            raise ValueError('QUICK_INSTALL_EXISTING_INSTALLATION_USE_UPDATE_RUNBOOK')
+        with tempfile.TemporaryDirectory(prefix='fx-ai-first-install-') as temp:
+            source = Path(temp) / 'verified'
+            artifact = verify_archive(archive, checksum, tag, sha, source)
+            channel = _read_update_channel(source, required=True)
+            if channel not in (
+                {'schema_version': 1, 'edition': 'public', 'repository': 'SlncTrZ/FX-AI-Public', 'requires_token': False},
+                {'schema_version': 1, 'edition': 'private-full', 'repository': 'SlncTrZ/FX-AI', 'requires_token': True},
+            ):
+                raise ValueError('QUICK_INSTALL_ARTIFACT_EDITION_INVALID')
+            existing_channel = config / _UPDATE_CHANNEL_FILE
+            if os.path.lexists(existing_channel) and (existing_channel.is_symlink()
+                    or _read_update_channel(source, required=True, config_dir=config) != channel):
+                raise ValueError('QUICK_INSTALL_CONFIG_EDITION_MISMATCH')
+            result = bootstrap(
+                source_root=source, app_root=app, runtime_venv=venv, config_dir=config, data_dir=data,
+                prebuilt_ui_dir=source / 'dashboard/ui/dist', wheel_path=Path(artifact['wheel']),
+                release_layout=True, seal_in_venv=True,
+                with_mt5=with_mt5, with_telethon=with_telethon, with_systemd=with_systemd,
+            )
+            if 'next_step' in result.get('telethon', {}):
+                result['telethon']['next_step'] = f'{_venv_python_path(venv)} {app / "current/scripts/setup_telethon.py"}'
+            return result
 
 
 def status(*, app_root: Path, runtime_venv: Path,
@@ -2257,17 +2438,21 @@ def stage(*, source_root: Path, stage_root: Path, runtime_venv: Path,
     return result
 
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['stage', 'install', 'bootstrap', 'verify', 'status', 'recover'])
+    parser.add_argument('action', choices=['stage', 'install', 'bootstrap', 'quick-install', 'verify', 'status', 'recover'])
     parser.add_argument('--source-root', type=Path)
     parser.add_argument('--stage-root', type=Path)
     parser.add_argument('--app-root', type=Path)
-    parser.add_argument('--runtime-venv', type=Path, required=True)
+    parser.add_argument('--runtime-venv', type=Path)
     parser.add_argument('--prebuilt-ui-dir', type=Path)
     parser.add_argument('--config-dir', type=Path)
     parser.add_argument('--data-dir', type=Path)
     parser.add_argument('--wheel-path', type=Path)
+    parser.add_argument('--archive', type=Path)
+    parser.add_argument('--checksum', type=Path)
+    parser.add_argument('--tag')
+    parser.add_argument('--sha')
     parser.add_argument('--skip-mt5', action='store_true')
     parser.add_argument('--skip-telethon', action='store_true')
     parser.add_argument('--skip-systemd', action='store_true')
@@ -2283,6 +2468,23 @@ if __name__ == '__main__':
     parser.add_argument('--disposable', action='store_true',
                         help='acknowledge that stage-root is a disposable artifact directory')
     args = parser.parse_args()
+
+    if args.action == 'quick-install':
+        if sys.platform != 'linux' or sys.version_info[:2] != (3, 12) or os.geteuid() == 0:
+            parser.error('quick-install requires Linux, Python 3.12 and an unprivileged service user')
+        if not all((args.archive, args.checksum, args.tag, args.sha)):
+            parser.error('quick-install requires --archive, --checksum, --tag and --sha')
+        if any((args.source_root, args.stage_root, args.app_root, args.runtime_venv, args.prebuilt_ui_dir,
+                args.config_dir, args.data_dir, args.wheel_path, args.release_layout, args.disposable,
+                not args.daemon_workers, args.mt5_wait_seconds != 20)):
+            parser.error('quick-install uses the standard release layout; use bootstrap for custom paths or options')
+        result = quick_install(archive=args.archive, checksum=args.checksum, tag=args.tag, sha=args.sha,
+                               home=Path.home(), with_mt5=not args.skip_mt5,
+                               with_telethon=not args.skip_telethon, with_systemd=not args.skip_systemd)
+        print(json.dumps(result))
+        sys.exit({'OPERATIONAL': 0, 'INSTALLED': 2, 'PARTIAL': 3}[result['status']])
+    if not args.runtime_venv:
+        parser.error('--runtime-venv is required')
 
     if args.action == 'stage':
         if not args.source_root or not args.stage_root:
@@ -2311,7 +2513,7 @@ if __name__ == '__main__':
                            with_systemd=not args.skip_systemd,
                            mt5_wait_seconds=args.mt5_wait_seconds,
                            daemon_workers=args.daemon_workers,
-                           release_layout=args.release_layout)
+                           release_layout=args.release_layout, seal_in_venv=args.release_layout)
         print(json.dumps(result))
         # Distinct exit codes (PLAT-M06): 0 OPERATIONAL, 2 INSTALLED, 3 PARTIAL.
         sys.exit({'OPERATIONAL': 0, 'INSTALLED': 2, 'PARTIAL': 3}[result['status']])
@@ -2334,3 +2536,7 @@ if __name__ == '__main__':
             parser.error("--source-root and --app-root are required for 'recover'")
         print(json.dumps(recover(source_root=args.source_root, app_root=args.app_root,
                                  runtime_venv=args.runtime_venv)))
+
+
+if __name__ == '__main__':
+    main()

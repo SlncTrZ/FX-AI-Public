@@ -15,6 +15,7 @@ from forex_ai.execution.locking import (
     file_lock,
 )
 from forex_ai.execution.manual_close_claim import (
+    close_claim_pending,
     DefinitelyNotSent,
     record_definitely_unsent_close,
     claim_close,
@@ -84,6 +85,8 @@ def process_manual_close(
             if len(matches) != 1:
                 return "UNVERIFIED"
             fresh = matches[0]
+            if close_claim_pending(db_path, ticket, int(fresh.get("identifier") or 0) or None):
+                return "RECONCILE_REQUIRED"
             owned_tickets, owned_comments = owned()
             verdict = decide_manual_close(
                 detected=detected, fresh=fresh, first_seen_utc=first,

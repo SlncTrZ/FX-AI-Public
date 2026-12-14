@@ -68,12 +68,16 @@ export function EquityCurveAndTrades({
   currentBalance,
   currentEquity,
   onRefreshParent,
+  closeAllAction,
+  refreshRevision = 0,
 }: {
   currency?: string;
   baseV0?: number | null;
   currentBalance?: number | null;
   currentEquity?: number | null;
   onRefreshParent?: () => void;
+  closeAllAction?: React.ReactNode;
+  refreshRevision?: number;
 }) {
   const [data, setData] = useState<EquityHistoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -103,7 +107,7 @@ export function EquityCurveAndTrades({
     void fetchData();
     const timer = setInterval(() => void fetchData(), 12000);
     return () => clearInterval(timer);
-  }, [fetchData]);
+  }, [fetchData, refreshRevision]);
 
   // Trades
   const historyAvailable = !error && data?.trade_history?.state === "AVAILABLE";
@@ -234,9 +238,7 @@ export function EquityCurveAndTrades({
             <RefreshCw size={14} className={loading ? "spin" : ""} />
             <span>{loading ? "FETCHING…" : "REFRESH"}</span>
           </button>
-          <small style={{fontSize:"9px",color:"#728a9c",marginTop:"4px"}}>
-            {minutePoints.length} mốc lệnh đóng · {historyAvailable ? `${trades.length} exit deals` : "Chưa có đủ lịch sử giao dịch"}
-          </small>
+          {closeAllAction}
         </div>
       </div>
 

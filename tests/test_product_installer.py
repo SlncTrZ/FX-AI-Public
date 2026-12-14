@@ -594,7 +594,7 @@ class ProductInstallerTests(unittest.TestCase):
         sock = self.base / "dash.sock"
         sock.write_bytes(b"")
 
-        def run_verify(*, mt5_open, telethon_status, probes_ok):
+        def run_verify(*, mt5_open, telethon_status, probes_ok, ipc_status='MT5_READY'):
             def fake_telethon(*, source_root, runtime_python, config_dir):
                 return {"status": telethon_status,
                         "authorized": telethon_status == "TELETHON_AUTHORIZED"}
@@ -608,6 +608,7 @@ class ProductInstallerTests(unittest.TestCase):
             with (
                 unittest.mock.patch.object(self.installer, "provision_telethon", fake_telethon),
                 unittest.mock.patch.object(self.installer, "_tcp_port_open", lambda *a, **k: mt5_open),
+                unittest.mock.patch.object(self.installer, "_mt5_ipc_status", return_value=ipc_status),
                 unittest.mock.patch.object(self.installer, "_probe_unix_http", fake_probe),
                 # On Windows verify() probes the dashboard over loopback TCP
                 # instead of the Unix socket; the same fake answers both.
@@ -626,6 +627,13 @@ class ProductInstallerTests(unittest.TestCase):
         ver = run_verify(mt5_open=False, telethon_status="TELETHON_AUTHORIZED", probes_ok=True)
         self.assertEqual(ver["status"], "DEGRADED")
         self.assertEqual(ver["layers"]["mt5"], "DEGRADED")
+
+        for status in ('MT5_IPC_UNAVAILABLE', 'MT5_ACCOUNT_LOGIN_PENDING'):
+            ver = run_verify(mt5_open=True, telethon_status='TELETHON_AUTHORIZED',
+                             probes_ok=True, ipc_status=status)
+            self.assertTrue(ver['mt5_rpyc_port_open'])
+            self.assertEqual(ver['mt5_status'], status)
+            self.assertEqual(ver['status'], 'DEGRADED')
 
         ver = run_verify(mt5_open=True, telethon_status="TELETHON_SESSION_MISSING", probes_ok=True)
         self.assertEqual(ver["status"], "DEGRADED")

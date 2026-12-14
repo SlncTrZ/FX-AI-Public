@@ -69,12 +69,15 @@ def check_private(root,mapping):
     """Explicit local-only check; ignored private files never required by CI."""
     errors=[]
     expected={Path(p).name for p in mapping["private_roles"]}
+    allowed_dirs=set(mapping.get("private_dirs",["evidence"]))
     directory=root/"_private"
     if not directory.is_dir():
         return ["private directory missing"]
     for p in directory.iterdir():
-        if p.name not in expected | {"evidence"}:
+        if p.name not in expected | allowed_dirs:
             errors.append("unexpected private entry: "+p.name)
+        elif p.name in allowed_dirs and not p.is_dir():
+            errors.append("expected private directory: "+p.name)
     for name in expected:
         if not (directory/name).is_file():
             errors.append("missing private control: "+name)

@@ -11,6 +11,7 @@ const OrbitalGraph=lazy(()=>import("./OrbitalGraph").then(m=>({default:m.Orbital
 import {StrategyControls} from "./StrategyControls";
 import {SetupConsole} from "./SetupConsole";
 import {EquityCurveAndTrades} from "./EquityCurveAndTrades";
+import {CloseAllDialog} from "./CloseAllDialog";
 import {ExecutionWorkflow} from "./ExecutionWorkflow";
 import {SystemLogs} from "./SystemLogs";
 import {EconomicCalendar} from "./EconomicCalendar";
@@ -243,7 +244,9 @@ function ResetConfirmDialog({onCancel,onConfirm,busy}:{onCancel:()=>void;onConfi
 }
 
 function ConfigDialog({onClose, onResetComplete, status, readiness, owner, config, initialTab = "strategies"}: {onClose:()=>void; onResetComplete:()=>void; status:any; readiness:any; owner:boolean; config:ReturnType<typeof useUIConfig>["config"]; initialTab?: "strategies"|"equity"|"reset"|"calendar"|"setup"}){
- const [tab, setTab] = useState<"strategies"|"equity"|"reset"|"calendar"|"setup">(initialTab);
+  const [tab, setTab] = useState<"strategies"|"equity"|"reset"|"calendar"|"setup">(initialTab);
+  const [closeAllOpen, setCloseAllOpen] = useState(false);
+  const [equityRefresh, setEquityRefresh] = useState(0);
  const [confirmResetFor, setConfirmResetFor] = useState<string|null>(null);
  const [busy, setBusy] = useState(false);
  const [error, setError] = useState<Error|string>("");
@@ -295,13 +298,20 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
   ) : tab === "setup" ? (
    <SetupConsole owner={owner}/>
   ) : tab === "equity" ? (
-   <EquityCurveAndTrades
+    <><EquityCurveAndTrades
+      refreshRevision={equityRefresh}
      currency={status?.account?.identity?.currency || "USC"}
      baseV0={status?.account?.financials?.base_v0 ?? status?.metrics?.base_v0}
      currentBalance={status?.account?.financials?.balance}
      currentEquity={status?.account?.financials?.equity}
-     onRefreshParent={onResetComplete}
-   />
+      onRefreshParent={onResetComplete}
+      closeAllAction={owner && <button type="button" className="lc-equity-refresh-btn lc-equity-close-btn"
+        onClick={() => setCloseAllOpen(true)}>CLOSE ALL</button>}
+    />
+    {owner && closeAllOpen && <CloseAllDialog onClose={() => setCloseAllOpen(false)} onReadback={() => {
+      setEquityRefresh(value => value + 1);
+      onResetComplete();
+    }}/>}</>
   ) : tab === "reset" ? (
    <div style={{padding:"16px 20px 24px",background:"#070c12"}}>
     <h3 style={{fontSize:"13px",letterSpacing:"0.6px",color:"#00f2fe",margin:"0 0 8px"}}>RESET SESSION & BASE RE-ANCHOR (ĐỒNG BỘ MỐC VỐN $V_0$)</h3>

@@ -444,6 +444,13 @@
     "_private/TECH_DEBT.md": "Finding and closure status",
     "_private/AUDIT.md": "Historical observations and receipts",
     "_private/HANDOFF.md": "Latest session delta only",
-    "_private/NEXT_SESSION.md": "Next ordered work only"
-  }
+    "_private/NEXT_SESSION.md": "Next ordered work only",
+    "_private/FX-SUITE-ISSUES.md": "Cross-repo contract issues"
+  },
+  "private_dirs": [
+    "evidence",
+    "known_bugs",
+    "features_infor",
+    "_runtime"
+  ]
 }

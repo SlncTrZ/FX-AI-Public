@@ -1,6 +1,6 @@
 # FX-AI Signal Shadow — Counterfactual tracking vs broker execution
 
-Historical release status (2026-11-18): shipped in `v0.2.4` and installed on host 227 on 2026-11-18.
+Historical release status (2026-11-18): shipped in `v0.2.4` and installed on the Linux production host on 2026-11-18.
 In `v0.2.13` (commit `e7d0c21`, Owner order 2026-11-19) the SIGNAL SHADOW
 panel and the `signal_shadow` projection field were removed from the UI and
 the Execution Workflow API; the earlier Panel 07 hide-the-block hotfix is
@@ -113,10 +113,10 @@ history on a live host requires **separate Owner-approved maintenance**.
 
 ## Evidence and acceptance
 
-Historical **pre-deployment** host-227 snapshot (2026-11-17):
+Historical **pre-deployment** production host snapshot (2026-11-17):
 - `candidate_decisions=12`, `missed_setups_v1=12`, all `WAITING_ENTRY`.
 - `missed_broker_cursors_v1=0`, missed worker heartbeat absent.
-- Existing unit has `WorkingDirectory=/home/dinhtc/apps/current`, missing.
+- Existing unit has `WorkingDirectory=/home/<service-user>/apps/current`, missing.
   Script/Python paths exist, so this is a wrong working directory, not
   missing strategy opportunities.
 - At the time of that snapshot, Signal Shadow counterfactuals had no confirmed

@@ -206,24 +206,7 @@ def verify(archive: Path, checksum: Path, tag: str, expected_sha: str,
                     raise ValueError("CI_RELEASE_ARCHIVE_UNSAFE_MEMBER")
             tar.extractall(temp, filter="data")
         root = Path(temp) / "fx-ai"
-        receipt = json.loads((root / "ci-artifact.json").read_text())
-        if (receipt.get("release_tag") != tag or receipt.get("git_sha") != expected_sha
-                or receipt.get("release_id") != f"{tag}:{expected_sha}"):
-            raise ValueError("CI_RELEASE_RECEIPT_ID_MISMATCH")
-        if receipt.get("files") != _manifest_files(root):
-            raise ValueError("CI_RELEASE_FILE_HASH_MISMATCH")
-        wheel_name = receipt.get('wheel')
-        if (not isinstance(wheel_name, str) or not wheel_name.startswith('wheels/')
-                or Path(wheel_name).name != wheel_name.removeprefix('wheels/')):
-            raise ValueError('CI_RELEASE_WHEEL_PATH_INVALID')
-        wheel = root / wheel_name
-        if not wheel.is_file() or sha256(wheel) != receipt.get("wheel_sha256"):
-            raise ValueError("CI_RELEASE_WHEEL_SHA256_MISMATCH")
-        generated = json.loads((root / "release_manifest.json").read_text())
-        if generated.get("release_tag") != tag or generated.get("git_sha") != expected_sha:
-            raise ValueError("CI_RELEASE_MANIFEST_ID_MISMATCH")
-        check_package_pin_index(root, generated)
-        check_assets(root, root / "dashboard/ui/dist", wheel, tag, expected_sha)
+        receipt = verify_tree(root, tag, expected_sha)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(root, destination)
         return {
@@ -231,6 +214,32 @@ def verify(archive: Path, checksum: Path, tag: str, expected_sha: str,
             "wheel": str(destination / receipt["wheel"]),
             "wheel_sha256": receipt["wheel_sha256"],
         }
+
+
+def verify_tree(root: Path, tag: str, expected_sha: str) -> dict:
+    """Verify the exact bytes of an extracted release before installation."""
+    if not _TAG.fullmatch(tag) or not re.fullmatch(r"[0-9a-f]{40}", expected_sha) or expected_sha == "0" * 40:
+        raise ValueError("CI_RELEASE_RECEIPT_ID_MISMATCH")
+    if any(path.is_symlink() or not (path.is_file() or path.is_dir()) for path in root.rglob("*")):
+        raise ValueError("CI_RELEASE_ARCHIVE_UNSAFE_MEMBER")
+    receipt = json.loads((root / "ci-artifact.json").read_text(encoding="utf-8"))
+    if (receipt.get("release_tag") != tag or receipt.get("git_sha") != expected_sha
+            or receipt.get("release_id") != f"{tag}:{expected_sha}"):
+        raise ValueError("CI_RELEASE_RECEIPT_ID_MISMATCH")
+    if receipt.get("files") != _manifest_files(root):
+        raise ValueError("CI_RELEASE_FILE_HASH_MISMATCH")
+    wheel_name = receipt.get("wheel")
+    if not isinstance(wheel_name, str) or not re.fullmatch(r"wheels/[A-Za-z0-9_.-]+\.whl", wheel_name):
+        raise ValueError("CI_RELEASE_WHEEL_PATH_INVALID")
+    wheel = root / wheel_name
+    if not wheel.is_file() or sha256(wheel) != receipt.get("wheel_sha256"):
+        raise ValueError("CI_RELEASE_WHEEL_SHA256_MISMATCH")
+    generated = json.loads((root / "release_manifest.json").read_text(encoding="utf-8"))
+    if generated.get("release_tag") != tag or generated.get("git_sha") != expected_sha:
+        raise ValueError("CI_RELEASE_MANIFEST_ID_MISMATCH")
+    check_package_pin_index(root, generated)
+    check_assets(root, root / "dashboard/ui/dist", wheel, tag, expected_sha)
+    return receipt
 
 
 def main() -> None:

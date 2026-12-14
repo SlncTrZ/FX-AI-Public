@@ -15,13 +15,13 @@ UTC-server assumption. Invalid or out-of-range values fail closed to `0`.
 Strategy packages and their evidence remain unchanged; only the ingest clock is
 normalized.
 
-Historical release status (2026-11-18): published in `v0.2.4` and **installed on host 227 on 2026-11-18**.
+Historical release status (2026-11-18): published in `v0.2.4` and **installed on the Linux production host on 2026-11-18**.
 The release identity is verified; account-bound broker `trade_tick_size`,
 `order_check` and fill behavior still require separate real-broker evidence.
 
 ## Evidence behind the repair
 
-Read-only production database query on host 227 found the **40 most
+Read-only production database query found the **40 most
 recent risk-decision records** were rejected with
 `PRICE_TICK_ALIGNMENT`. These are **risk decision rows**, not necessarily
 40 independent strategy opportunities/orders. XAUUSDc candidates from
@@ -85,7 +85,7 @@ broker contract reports `trade_tick_size=0.01` and `point=0.001`:
   and `order_calc_profit`; lots are rounded down by the broker
   `volume_step` against the effective Owner-selected sizing target (2% in this historical example), subject to actual broker floor and hard caps.
 
-The actual `XAUUSDc` tick-size on host 227 must be read from the broker
+The actual `XAUUSDc` tick-size on the target production host must be read from the broker
 contract before any production acceptance; no rate, step or win rate
 should be inferred from this synthetic example.
 
@@ -105,7 +105,7 @@ should be inferred from this synthetic example.
 - Updated legacy tests verify strategy geometry is preserved *before*
   risk and the independent execution builder still rejects bad requests.
 - The `v0.2.4` release Linux, Windows and frontend CI gates passed, and
-  the sealed release is installed on host 227. Independent actual broker
+  the sealed release is installed on the Linux production host. Independent actual broker
   contract, `order_check` and fill acceptance remain **OPEN**; no order
   or trade-mode action is authorized by this documentation check.
 

@@ -114,6 +114,7 @@ def test_verify_observes_safe_controls_without_claiming_enforcement(tmp_path, mo
     monkeypatch.setattr(installer, '_validate_managed_venv', lambda v: tmp_path / 'python')
     monkeypatch.setattr(installer, 'provision_telethon', lambda **k: {'status': 'TELETHON_AUTHORIZED'})
     monkeypatch.setattr(installer, '_tcp_port_open', lambda *a, **k: True)
+    monkeypatch.setattr(installer, '_mt5_ipc_status', lambda _: 'MT5_READY')
     monkeypatch.setattr(installer, '_read_dashboard_token', lambda **k: None)
     monkeypatch.setattr(installer, '_probe_loopback_http', lambda *a, **k: {'ok': True})
     result = installer.verify(source_root=ROOT, app_root=tmp_path, runtime_venv=tmp_path, os_name='nt')

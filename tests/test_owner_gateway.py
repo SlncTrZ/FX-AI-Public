@@ -284,7 +284,7 @@ def test_research_events_require_auth_and_bounded_integer_cursor(gateway, tmp_pa
     assert backend.calls==[]
 
 
-@pytest.mark.parametrize("route",["/api/strategy-mode","/api/visual-receipts"])
+@pytest.mark.parametrize("route",["/api/strategy-mode","/api/visual-receipts","/api/owner/close-all"])
 def test_owner_new_write_routes_keep_auth_origin_and_action_guards(gateway,route):
     srv,backend=gateway
     headers={"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1","X-Forex-AI-Release":"verified"}
@@ -323,9 +323,9 @@ def test_viewer_is_read_only_even_with_owner_action_headers(gateway, tmp_path):
     assert call(srv, "POST", "/api/strategy-mode", cookie=cookie,
                 body="{}", headers={"Content-Type":"application/json",
                 "X-Forex-AI-Action":"operator-v1"})[0] == 403
-    for path in ("/api/owner/setup", "/api/owner/mt5-preview", "/api/owner/execution-switch"):
+    for path in ("/api/owner/setup", "/api/owner/mt5-preview", "/api/owner/execution-switch", "/api/owner/close-all"):
         assert call(srv, "GET", path, cookie=cookie)[0] == 403
-    for path in ("/api/owner/settings", "/api/owner/mt5-bind", "/api/owner/execution-switch"):
+    for path in ("/api/owner/settings", "/api/owner/mt5-bind", "/api/owner/execution-switch", "/api/owner/close-all"):
         assert call(srv, "POST", path, cookie=cookie, body="{}",
                     headers={"Content-Type":"application/json",
                              "X-Forex-AI-Action":"operator-v1"})[0] == 403
