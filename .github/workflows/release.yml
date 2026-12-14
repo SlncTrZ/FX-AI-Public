@@ -55,7 +55,11 @@ jobs:
           retention-days: 30
 
   windows:
-    name: Validate Windows sandbox / exact lock / full regression
+    name: Validate Windows sandbox / exact lock / regression (${{ matrix.shard }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -74,10 +78,14 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --require-hashes -r requirements-windows-sandbox.lock
           python -m pip check
-      - name: Full Windows sandbox regression without broker activation
+      - name: Windows sandbox regression without broker activation
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python -m pytest tests -q -p no:cacheprovider --tb=short
+          WINDOWS_TEST_SHARD: ${{ matrix.shard }}
+          WINDOWS_TEST_SHARDS: 3
+        run: >-
+          python -m pytest tests -q -p no:cacheprovider --tb=short
+          -p scripts.ci_windows_shard --durations=30 -rs
 
   frontend:
     name: Validate UI, build stamped assets, browser acceptance

@@ -5,14 +5,13 @@ import {chromium} from "playwright-core";
 
 // Isolated renderer: deterministic broker-shaped tick progression, no API/control calls.
 test("panel03 paints measured cells inside its visible panel",async()=>{
- const server=await createServer({server:{host:"127.0.0.1",port:0},logLevel:"error",plugins:[{name:"matrix-fixture",configureServer(server){
+ const server=await createServer({envFile:false,cacheDir:"node_modules/.vite-signal-matrix-test",server:{host:"127.0.0.1",port:0,strictPort:false},logLevel:"error",plugins:[{name:"matrix-fixture",configureServer(server){
  server.middlewares.use(async(req,res,next)=>{
   if(req.url!=="/matrix-regression")return next();
   res.setHeader("Content-Type","text/html");
   res.end(await server.transformIndexHtml(req.url,`<html><head><link rel="icon" href="data:,"></head><body style="margin:0;background:#070310"><div id="root"></div><script type="module">
-   import React from '/node_modules/.vite/deps/react.js';
-   import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
-   const {createRoot}=ReactDOM;
+   import React from 'react';
+   import {createRoot} from 'react-dom/client';
    import {SignalMatrix} from '/src/SignalMatrix.tsx';
    import '/src/live-cockpit.css';
    const clock=1793941289000;
@@ -31,6 +30,7 @@ test("panel03 paints measured cells inside its visible panel",async()=>{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_BIN||(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"/usr/bin/chromium")});
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   page.on('pageerror',e=>console.error(e.message));
+  page.on('response',r=>{if(r.status()>=400)console.error(r.status(),r.url())});
   page.on('console',m=>{if(m.type()==='error')console.error(m.text())});
   await page.goto(server.resolvedUrls.local[0]+"matrix-regression");
   await page.waitForSelector('[role="gridcell"]');

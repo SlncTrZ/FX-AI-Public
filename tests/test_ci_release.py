@@ -243,6 +243,13 @@ def test_tagged_release_waits_for_windows_full_regression_before_publish():
     windows = jobs["windows"]
     assert windows["runs-on"] == "windows-2025"
     assert windows.get("continue-on-error") is not True
+    assert windows["strategy"]["fail-fast"] is False
+    assert windows["strategy"]["matrix"]["shard"] == [1, 2, 3]
+    regression, = (step for step in windows["steps"] if "-m pytest tests" in step.get("run", ""))
+    assert "if" not in regression and not regression.get("continue-on-error")
+    assert regression["env"]["WINDOWS_TEST_SHARD"] == "${{ matrix.shard }}"
+    assert regression["env"]["WINDOWS_TEST_SHARDS"] == 3
+    assert "-p scripts.ci_windows_shard" in regression["run"]
     windows_steps = "\n".join(str(step.get("run", "")) for step in windows["steps"])
     assert "check-tag" in windows_steps
     assert "--require-hashes -r requirements-windows-sandbox.lock" in windows_steps
