@@ -1212,7 +1212,6 @@ class DecisionOrchestrator:
                 else UnknownCorrelationPolicy.CONSERVATIVE
             )
 
-            has_total_cap, has_corr_cap = limits.enforce_total, limits.enforce_correlated
             arb_policy = PortfolioArbiterPolicy(
                 max_active_orders=profile.max_active_orders,
                 max_total_open_risk_amount=total_risk_cap,
@@ -1222,8 +1221,8 @@ class DecisionOrchestrator:
                 symbol_aliases={contract.symbol: normalize_symbol(canonical_symbol)},
                 unknown_correlation_policy=unknown_corr_policy,
                 same_side_policy=SameSideConflictPolicy.ALLOW_WITHIN_BASKET,
-                enforce_total_budget=has_total_cap,
-                enforce_correlated_budget=has_corr_cap,
+                enforce_total_budget=limits.enforce_total,
+                enforce_correlated_budget=limits.enforce_correlated,
             )
 
             existing_exposures: list[ActivePortfolioExposure] = []
@@ -1453,8 +1452,6 @@ class DecisionOrchestrator:
                         ),
                         total_risk_budget=total_risk_cap,
                         correlated_risk_budget=corr_risk_cap,
-                        enforce_total_budget=has_total_cap,
-                        enforce_correlated_budget=has_corr_cap,
                         max_active_orders=profile.max_active_orders,
                         strategy_max_orders=risk_result.instance_order_limit,
                         strategy_max_risk_amount=risk_result.instance_open_risk_budget,

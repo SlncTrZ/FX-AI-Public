@@ -146,13 +146,17 @@ def test_missing_reference_equity_fails_closed():
     assert "MISSING_WEEKLY_REFERENCE_EQUITY" in result.reason_codes
 
 
-def test_total_and_correlated_open_risk_are_derived_from_exposures():
-    result = evaluate(ctx=context(
+def test_legacy_account_headroom_does_not_size_down_scan_lot():
+    p = profile(max_risk_per_trade_pct=D("2"), max_total_open_risk_amount=D("29"))
+    baseline = evaluate(p=p)
+    assert baseline.approved and baseline.normalized_volume == D("0.02")
+    ctx = context(
         existing_positions=(exposure("a", "20", "USD"), exposure("b", "5", "USD")), proposed_correlation_group="USD"
-    ))
-    assert not result.approved
-    assert "TOTAL_OPEN_RISK_LIMIT" in result.reason_codes
-    assert "CORRELATED_RISK_LIMIT" in result.reason_codes
+    )
+    result = evaluate(p=p, ctx=ctx)
+    assert result.approved, result.reason_codes
+    assert result.normalized_volume == baseline.normalized_volume
+    assert result.projected_loss_account_currency == D("20")
 
 
 def test_absolute_per_trade_cap_is_stricter_than_percentage_cap():
@@ -238,8 +242,11 @@ def test_existing_position_risk_is_recomputed_from_current_price_to_stop():
     assert result.approved
     tighter = exposure("a", "25", "USD")
     result_tighter = evaluate(ctx=context(existing_positions=(tighter,), proposed_correlation_group="USD"))
-    assert not result_tighter.approved
-    assert "TOTAL_OPEN_RISK_LIMIT" in result_tighter.reason_codes
+    assert result_tighter.approved
+    from forex_ai.risk.exposure_capacity import build_capacity_evidence
+    evidence = build_capacity_evidence(account=account(), profile=profile(), calc_profit=calc_profit,
+        context=context(existing_positions=(tighter,)))
+    assert evidence.exposures[0].risk == D("25")
 
 
 def test_unprotected_existing_position_fails_closed():
@@ -256,13 +263,13 @@ def test_pending_exposure_risk_is_derived_and_counts_once_for_quota():
         entry=D("1.1000"), stop_loss=D("1.0900"), take_profit=D("1.1200"), correlation_group="USD",
     )
     ctx = context(
-        active_intent_ids=("pending-a", "other"), pending_exposures=(pending,), proposed_correlation_group="USD"
+        active_intent_ids=("pending-a", "other"), existing_positions=(exposure("other"),),
+        pending_exposures=(pending,), proposed_correlation_group="USD"
     )
     assert ctx.active_orders == 2
     result = evaluate(ctx=ctx)
-    assert not result.approved
-    assert "TOTAL_OPEN_RISK_LIMIT" in result.reason_codes
-    assert "CORRELATED_RISK_LIMIT" in result.reason_codes
+    assert result.approved
+    assert result.normalized_volume == D("0.01")
 
 
 def test_unquantified_active_exposure_fails_closed():

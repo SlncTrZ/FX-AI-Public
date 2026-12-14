@@ -208,7 +208,7 @@ def test_apply_fixed_volume_enforces_hard_budgets_and_safe_calc():
     assert base.approved
     assert base.normalized_volume == D("0.02")
 
-    # Trying to force 0.01 lot when remaining total budget is only $3 (0.01 costs $5) must fail closed
+    # Legacy account headroom cannot veto an otherwise valid fixed lot.
     over_total = apply_fixed_volume(
         base,
         fixed_volume=D("0.01"),
@@ -217,10 +217,10 @@ def test_apply_fixed_volume_enforces_hard_budgets_and_safe_calc():
         calc_profit=_calc_profit,
         calc_margin=_calc_margin,
         remaining_total_budget=D("3"),
+        remaining_correlated_budget=D("2"),
     )
-    assert not over_total.approved
-    assert over_total.normalized_volume == D("0")
-    assert "TOTAL_OPEN_RISK_LIMIT" in over_total.reason_codes
+    assert over_total.approved
+    assert over_total.normalized_volume == D("0.01")
 
     # Nonlinear calc returning higher loss than result.risk_budget for 0.01 lot must fail closed
     over_trade = apply_fixed_volume(
@@ -517,6 +517,7 @@ def test_p6a_strategy_quotas_and_correlation_grouping():
         max_active_orders=10,
         max_total_open_risk_amount=D("100"),
         max_correlated_risk_amount=D("15"),
+        enforce_total_budget=False, enforce_correlated_budget=False,
         max_orders_per_strategy=1,
         max_risk_per_strategy_amount=D("10"),
         symbol_correlation_groups={
@@ -573,11 +574,11 @@ def test_p6a_strategy_quotas_and_correlation_grouping():
     ]
 
     res = arbiter.arbitrate(candidates, now_utc=NOW)
-    assert [d.candidate_id for d in res.admitted] == ["c1", "c4"]
+    assert [d.candidate_id for d in res.admitted] == ["c1", "c3", "c4"]
     by_id = {d.candidate_id: d for d in res.decisions}
     assert "STRATEGY_ORDER_QUOTA_EXCEEDED" in by_id["c2"].reason_codes
     assert "STRATEGY_RISK_QUOTA_EXCEEDED" in by_id["c2"].reason_codes
-    assert "CORRELATED_RISK_LIMIT" in by_id["c3"].reason_codes
+    assert res.correlated_risk_by_group["USD_MAJOR"] == D("18")
 
 
 def test_p6a_unknown_correlation_group_fail_closed_and_conservative():
@@ -614,9 +615,11 @@ def test_p6a_unknown_correlation_group_fail_closed_and_conservative():
     assert not res_fc.admitted
     assert "UNKNOWN_CORRELATION_GROUP" in res_fc.rejected[0].reason_codes
 
-    # Conservative mode: unknown group shares worst-case correlated capacity with known groups
+    # Conservative mode: unknown orders share the busiest known group's order slots.
     conservative_policy = PortfolioArbiterPolicy(
         max_active_orders=5,
+        max_correlated_orders=2,
+        enforce_total_budget=False, enforce_correlated_budget=False,
         max_total_open_risk_amount=D("100"),
         max_correlated_risk_amount=D("20"),
         symbol_correlation_groups={"EURUSD": "USD_MAJOR"},
@@ -638,7 +641,7 @@ def test_p6a_unknown_correlation_group_fail_closed_and_conservative():
                 symbol="FOOUSD",
                 side="BUY",
                 strategy_id="s1",
-                risk_amount=D("8"),  # 12 + 8 = 20 <= 20 -> allowed conservatively
+                risk_amount=D("9"),  # Over the reference amount, within two slots.
                 generated_at_utc=NOW,
                 score=D("0.9"),
             ),
@@ -647,7 +650,7 @@ def test_p6a_unknown_correlation_group_fail_closed_and_conservative():
                 symbol="BARUSD",
                 side="BUY",
                 strategy_id="s2",
-                risk_amount=D("1"),  # 12 + 8 + 1 = 21 > 20 -> blocked conservatively
+                risk_amount=D("1"),  # Third correlated order.
                 generated_at_utc=NOW,
                 score=D("0.8"),
             ),
@@ -656,7 +659,7 @@ def test_p6a_unknown_correlation_group_fail_closed_and_conservative():
         now_utc=NOW,
     )
     assert [d.candidate_id for d in res_cons.admitted] == ["unk-ok"]
-    assert "CORRELATED_RISK_LIMIT" in res_cons.rejected[0].reason_codes
+    assert "CORRELATED_ORDER_LIMIT" in res_cons.rejected[0].reason_codes
 
 
 # ==============================================================================
@@ -1288,9 +1291,10 @@ def test_p6b_thread_pool_concurrent_reservations_and_zero_double_release(tmp_pat
                 risk_amount=D("10"),
                 margin_required=D("10"),
                 per_trade_budget=D("15"),
-                total_risk_budget=D("30"),  # fits at most 3 * $10 = $30
+                total_risk_budget=D("30"),
                 correlated_risk_budget=D("30"),
                 max_active_orders=5,
+                max_correlated_orders=3,
                 lease_seconds=60,
                 conversion=conv,
             ),
@@ -1302,6 +1306,7 @@ def test_p6b_thread_pool_concurrent_reservations_and_zero_double_release(tmp_pat
 
     approved = [o for o in outcomes if o.approved]
     assert len(approved) == 3
+    assert all(o.reason_codes == ("CORRELATED_ORDER_LIMIT",) for o in outcomes if not o.approved)
     cap = store.account_capacity(acct_fp, now_utc=NOW)
     assert cap.active_orders == 3
     assert cap.reserved_risk_total == D("30")
@@ -1335,18 +1340,18 @@ def test_p6b_process_pool_concurrent_reservations_and_double_release(tmp_path):
     RiskReservationStore(db)
     acct_fp = derive_account_fingerprint(888, "Proc-Srv", "USD")
 
-    # Max active orders = 3, total_risk_budget = 25 (each takes 10 -> at most 2 fit!)
+    # Three slots fit despite a $25 reporting reference and $30 reserved risk.
     tasks = [(str(db), i, acct_fp, "25", "15") for i in range(8)]
     with ProcessPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(_process_pool_reserve_worker, tasks))
 
     approved_ids = [rid for ok, _, rid in results if ok and rid is not None]
-    assert len(approved_ids) == 2
+    assert len(approved_ids) == 3
 
     store = RiskReservationStore(db)
     cap = store.account_capacity(acct_fp, now_utc=NOW)
-    assert cap.active_orders == 2
-    assert cap.reserved_risk_total == D("20")
+    assert cap.active_orders == 3
+    assert cap.reserved_risk_total == D("30")
 
     # Cross-process concurrent double release on approved_ids[0]
     rel_tasks = [(str(db), approved_ids[0], acct_fp) for _ in range(4)]
@@ -1357,8 +1362,8 @@ def test_p6b_process_pool_concurrent_reservations_and_double_release(tmp_path):
     assert sum(1 for _, already_term, _ in rel_results if already_term) == 3
 
     cap_mid = store.account_capacity(acct_fp, now_utc=NOW + timedelta(seconds=30))
-    assert cap_mid.active_orders == 1
-    assert cap_mid.reserved_risk_total == D("10")
+    assert cap_mid.active_orders == 2
+    assert cap_mid.reserved_risk_total == D("20")
 
     # At exact lease expiry (+60s), remaining PENDING reservation expires and releases capacity.
     cap_expired = store.account_capacity(acct_fp, now_utc=NOW + timedelta(seconds=60))

@@ -10,7 +10,7 @@ Enforces:
 - Durable-only capacity calculations directly from SQLite state.
 - PENDING lease expiration vs INFLIGHT and OPEN fencing (never expire on timeout).
 - Account/basket identity, strategy/basket policies, and margin-reserve checks.
-- Hard broker min/max/step volume for all; legacy account financial quotas bind non-owned entries only.
+- Hard broker volume, per-trade, order, margin and instance limits apply to all entries.
 - Explicit USD/USC conversion metadata validation (never silently dividing USC equity by 100).
 - Explicit sqlite3 connection closure on every call for Windows concurrency safety.
 """
@@ -272,8 +272,9 @@ class ReservationRequest:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     strategy_owned_finance: bool = False  # Legacy input; never exempts hard limits.
     capacity_evidence: CapacityEvidence | None = None
-    enforce_total_budget: bool = True
-    enforce_correlated_budget: bool = True
+    # Compatibility inputs only; account aggregates do not gate reservations.
+    enforce_total_budget: bool = False
+    enforce_correlated_budget: bool = False
 
 
 @dataclass(frozen=True)
@@ -973,8 +974,6 @@ class RiskReservationStore:
                     reasons.append("PER_TRADE_RISK_LIMIT")
 
             active_orders = len(active_rows)
-            total_active_risk = D("0")
-            corr_active_risk = D("0")
             corr_active_orders = 0
             strat_active_orders = 0
             strat_active_risk = D("0")
@@ -984,9 +983,7 @@ class RiskReservationStore:
 
             for row in active_rows:
                 r_risk = D(str(row["risk_amount"]))
-                total_active_risk += r_risk
                 if str(row["correlation_group"]) == corr_grp:
-                    corr_active_risk += r_risk
                     corr_active_orders += 1
                 if str(row["strategy_id"]) == inst_id:
                     strat_active_orders += 1
@@ -1002,10 +999,6 @@ class RiskReservationStore:
             # so concurrent LAB admissions cannot consume the same last slot.
             if active_orders + 1 > int(req.max_active_orders):
                 reasons.append("MAX_ACTIVE_ORDERS")
-            if req.enforce_total_budget and total_active_risk + risk > total_budget:
-                reasons.append("TOTAL_OPEN_RISK_LIMIT")
-            if req.enforce_correlated_budget and corr_active_risk + risk > corr_budget:
-                reasons.append("CORRELATED_RISK_LIMIT")
             if req.max_correlated_orders is not None and corr_active_orders + 1 > int(req.max_correlated_orders):
                 reasons.append("CORRELATED_ORDER_LIMIT")
             if req.strategy_max_orders is not None and strat_active_orders + 1 > int(req.strategy_max_orders):

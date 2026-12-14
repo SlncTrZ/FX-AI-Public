@@ -174,7 +174,7 @@ def test_tiered_compound_broker_engine_integration_level_18():
 
 def test_tiered_compound_deep_drawdown_forced_min_lot():
     # Equity $150 (Level -18, Drawdown).
-    # Forced min-lot may exceed the per-trade budget, but not the portfolio cap.
+    # Forced sizing cannot bypass the per-trade hard cap.
     p_forced = make_profile(enable_tiered_compound=True, initial_deposit_v0=D("1000"), allow_forced_min_lot=True)
     engine_forced = BrokerAwareRiskEngine(p_forced)
     result = engine_forced.evaluate(
@@ -193,7 +193,7 @@ def test_tiered_compound_deep_drawdown_forced_min_lot():
         now_utc=NOW,
     )
     assert not result.approved
-    assert "TOTAL_OPEN_RISK_LIMIT" in result.reason_codes
+    assert "PER_TRADE_RISK_LIMIT" in result.reason_codes
 
     # With forced sizing disabled the per-trade budget also blocks the order.
     p_strict = make_profile(enable_tiered_compound=True, initial_deposit_v0=D("1000"), allow_forced_min_lot=False)
@@ -275,4 +275,3 @@ def test_high_water_mark_and_drawdown_limit_integration():
     )
     assert not res.approved
     assert "DRAWDOWN_LIMIT" in res.reason_codes
-

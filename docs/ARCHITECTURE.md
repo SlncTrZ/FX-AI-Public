@@ -32,7 +32,7 @@ Shadow Simulator (isolated)         Advisory Provider Registry (ADVISORY_ONLY)
                         Effective Capital Policy + Broker-Aware Sizing
                                              │
                                              ▼
-                        Deterministic Portfolio Arbiter (Ranking & Correlation Caps)
+                        Deterministic Portfolio Arbiter (Ranking, Order Counts & Instance Quotas)
                                              │
                                              ▼
                         Broker Exposure + Reservation Union (BEGIN IMMEDIATE)

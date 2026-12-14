@@ -233,7 +233,7 @@ def apply_fixed_volume(
 ) -> BrokerRiskResult:
     """Validate and apply an explicit fixed lot without ever bypassing hard risk budgets.
 
-    Updated: 2026-11-10 11:55
+    Legacy total and correlated headroom keywords are accepted but ignored.
     """
     if fixed_volume is None:
         return result
@@ -245,8 +245,6 @@ def apply_fixed_volume(
         raise ValueError("conservative_fee_per_lot must be finite and >= 0")
     for cap in (
         per_trade_budget,
-        remaining_total_budget,
-        remaining_correlated_budget,
         available_margin_above_reserve,
     ):
         if cap is not None and not D(str(cap)).is_finite():
@@ -307,10 +305,6 @@ def apply_fixed_volume(
             extra_reasons.append("MIN_VOLUME_EXCEEDS_RISK")
         extra_reasons.append("PER_TRADE_RISK_LIMIT")
         extra_reasons.append("FIXED_VOLUME_EXCEEDS_RISK_APPROVAL")
-    if remaining_total_budget is not None and projected_loss > D(str(remaining_total_budget)):
-        extra_reasons.append("TOTAL_OPEN_RISK_LIMIT")
-    if remaining_correlated_budget is not None and projected_loss > D(str(remaining_correlated_budget)):
-        extra_reasons.append("CORRELATED_RISK_LIMIT")
     if available_margin_above_reserve is not None and margin > D(str(available_margin_above_reserve)):
         extra_reasons.append("MARGIN_RESERVE_LIMIT")
     if extra_reasons:
@@ -773,8 +767,6 @@ class BrokerAwareRiskEngine:
             if caps.max_total_open_risk_pct is not None:
                 instance_open_risk_budget = self._pct_amount(basis_equity, caps.max_total_open_risk_pct)
             instance_order_limit = caps.max_active_orders
-        limits = p.portfolio_risk_limits(max(D(0), equity))
-        total_budget, correlated_budget = limits.total_budget, limits.correlated_budget
         daily_budget = self._bounded_budget(
             self._pct_amount(daily_reference, p.daily_loss_limit_pct), p.daily_loss_limit_amount
         )
@@ -783,8 +775,7 @@ class BrokerAwareRiskEngine:
         )
         dd_budget = self._bounded_budget(self._pct_amount(equity, p.max_drawdown_pct), p.max_drawdown_amount)
 
-        total_open_risk = D("0")
-        correlated_open_risk = D("0")
+        # Existing exposure must remain priceable even without an account risk ceiling.
         for existing in context.existing_positions:
             position = existing.position
             if position.sl <= 0:
@@ -799,37 +790,15 @@ class BrokerAwareRiskEngine:
             ))
             if remaining_pnl is None:
                 reasons.append("INVALID_EXISTING_RISK_CALC")
-                continue
-            remaining_loss = max(D("0"), -remaining_pnl)
-            remaining_loss += p.conservative_fee_per_lot * D(str(position.volume))
-            total_open_risk += remaining_loss
-            if context.proposed_correlation_group is not None and existing.correlation_group == context.proposed_correlation_group:
-                correlated_open_risk += remaining_loss
         for pending in context.pending_exposures:
             pending_pnl = self._calculated_decimal(lambda pending=pending: calc_profit(
                 pending.side, pending.symbol, pending.volume, pending.entry, pending.stop_loss,
             ))
             if pending_pnl is None:
                 reasons.append("INVALID_PENDING_RISK_CALC")
-                continue
-            pending_loss = max(D("0"), -pending_pnl)
-            pending_loss += p.conservative_fee_per_lot * pending.volume
-            total_open_risk += pending_loss
-            if context.proposed_correlation_group is not None and pending.correlation_group == context.proposed_correlation_group:
-                correlated_open_risk += pending_loss
-        has_total_cap, has_corr_cap = limits.enforce_total, limits.enforce_correlated
         has_daily_cap = (p.daily_loss_limit_pct < D("100")) or (p.daily_loss_limit_amount is not None)
         has_weekly_cap = (p.weekly_loss_limit_pct < D("100")) or (p.weekly_loss_limit_amount is not None)
         has_dd_cap = (p.max_drawdown_pct < D("100")) or (p.max_drawdown_amount is not None)
-        if has_total_cap and total_open_risk >= total_budget:
-            reasons.append("TOTAL_OPEN_RISK_LIMIT")
-        if has_total_cap and not is_fixed_lot and sizing_budget is not None:
-            # SSOT-02 size-down also respects the remaining aggregate headroom.
-            headroom = max(D("0"), total_budget - total_open_risk)
-            if headroom < sizing_budget:
-                sizing_budget = headroom
-        if has_corr_cap and context.proposed_correlation_group is not None and correlated_open_risk >= correlated_budget:
-            reasons.append("CORRELATED_RISK_LIMIT")
         effective_daily_loss = context.daily_realized_loss_amount + context.floating_loss_amount
         effective_weekly_loss = context.weekly_realized_loss_amount + context.floating_loss_amount
         if has_daily_cap and effective_daily_loss >= daily_budget:
@@ -1010,14 +979,6 @@ class BrokerAwareRiskEngine:
             reasons.append("PER_TRADE_RISK_LIMIT")
         if approved_limit_entry is not None and quote_entry != approved_limit_entry:
             reasons.append("APPROVED_LIMIT_ENTRY_CHANGED")
-        if has_total_cap and total_open_risk + effective_loss_for_caps > total_budget:
-            reasons.append("TOTAL_OPEN_RISK_LIMIT")
-        if (
-            has_corr_cap
-            and context.proposed_correlation_group is not None
-            and correlated_open_risk + effective_loss_for_caps > correlated_budget
-        ):
-            reasons.append("CORRELATED_RISK_LIMIT")
         reserve = equity * p.min_margin_reserve_pct / D("100")
         if D(str(account.margin_free)) - margin < reserve:
             reasons.append("MARGIN_RESERVE_LIMIT")

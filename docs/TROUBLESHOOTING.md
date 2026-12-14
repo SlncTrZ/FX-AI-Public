@@ -112,7 +112,7 @@ Follow [CI/CD](CI_CD.md) and [Update Runbook](UPDATE_RUNBOOK.md):
 | `CAPITAL_POLICY_CHANGED` / `CAPITAL_RISK_DECISION_CHANGED` | Compare frozen approval vs current effective policy. Re-evaluate known-unsent entry; never resize/replay. |
 | `FRESH_VOLUME_CHANGED` | Fresh sizing differs from approved lot. Verify current contract pricing and original approval. |
 | `CAPACITY_EVIDENCE_STALE` / `CAPACITY_ACCOUNT_MISMATCH` | Verify capture age, account binding, and symbol mapping; re-observe in bound context. |
-| `TOTAL_OPEN_RISK_LIMIT` / `CORRELATED_RISK_LIMIT` / `MARGIN_RESERVE_LIMIT` | Native broker + durable `PENDING`/`INFLIGHT`/`OPEN` ledger reached hard cap. No forced release. |
+| `MARGIN_RESERVE_LIMIT` | Free margin after the proposed order and outstanding margin reservations would fall below the reserve. Check broker and ledger exposure; never force release. Account total and correlated risk amounts are display references only. |
 | `HWM_ACCOUNT_HISTORY_INCOMPLETE` / `HWM_CHECKPOINT_MIGRATION_REQUIRED` | Missing contiguous same-account ledger or checkpoint fields; do not reset HWM or assume zero drawdown. |
 | `PACKAGE_RUN_MODE_INVALID` | Schema 4 persists only `shadow` or `trade` (`observe` is legacy display only). |
 | `DERISK_LOSS_STREAK_UNAVAILABLE` | Missing instance-attributable closed-position evidence; do not fabricate zero. |

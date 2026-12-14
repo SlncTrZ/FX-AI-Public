@@ -49,8 +49,8 @@ class CapacityEvidence:
     min_margin_reserve: D
     hard_trade_budget: D | None
     exposures: tuple[BrokerExposure, ...]
-    enforce_total_budget: bool = True
-    enforce_correlated_budget: bool = True
+    enforce_total_budget: bool = False
+    enforce_correlated_budget: bool = False
 
     def assert_current(self, *, account_fingerprint: str, currency: str, now: datetime):
         if self.account_fingerprint != account_fingerprint or self.currency.upper() != currency.upper():
@@ -180,27 +180,15 @@ def union_capacity_rows(rows, evidence: CapacityEvidence):
 
 def shared_capacity_reasons(rows, *, group: str, evidence: CapacityEvidence):
     """Account caps over the same transaction-local exposure union."""
-    totals={}
-    total=margin=D(0)
+    margin=D(0)
     for row in rows:
         risk=D(str(row["risk_amount"]))
         m=D(str(row["margin_required"]))
         if not risk.is_finite() or risk<0 or not m.is_finite() or m<0:
             raise ValueError("CAPACITY_LEDGER_INVALID")
-        total+=risk
-        g=str(row["correlation_group"] or UNKNOWN).upper()
-        if g in {"UNKNOWN","UNGROUPED"}:
-            g=UNKNOWN
-        totals[g]=totals.get(g,D(0))+risk
         if row["state"] in {"PENDING","INFLIGHT"}:
             margin+=m
-    unknown=totals.get(UNKNOWN,D(0))
-    # Check every group, including those not represented by the new entry.
-    # A pre-existing account breach is not a license to add new risk.
     reasons=[]
     if len(rows)>evidence.max_orders: reasons.append("MAX_ACTIVE_ORDERS")
-    if evidence.enforce_total_budget and total>evidence.total_budget: reasons.append("TOTAL_OPEN_RISK_LIMIT")
-    known_max=max((v for k,v in totals.items() if k!=UNKNOWN),default=D(0))
-    if evidence.enforce_correlated_budget and known_max+unknown>evidence.correlated_budget: reasons.append("CORRELATED_RISK_LIMIT")
     if evidence.margin_free-margin<evidence.min_margin_reserve: reasons.append("MARGIN_RESERVE_LIMIT")
     return tuple(reasons)
