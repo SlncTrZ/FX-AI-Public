@@ -62,7 +62,7 @@ Releases up to `v0.3.19` report only the port probe as `mt5_rpyc_port_open`/`rpy
 
 - One installation owns one operator home, configuration directory, journal, Wine volume and unit set. A demo environment and a live environment must not share any of them; use separate OS users (and preferably separate hosts) with separate account bindings.
 - Demo acceptance comes first: bind a demo account, prove the MT5/readiness statuses, news ingest, worker ACK and zero exposure, then obtain separate Owner authorization before any live binding or live control change.
-- The scheduled pull lane is demo-only. The supervised `UPDATE NOW`/`deploy_local.sh` lane is not demo-only but still requires a bound account, flat inventory and a drained journal. A demo-soaked host is not evidence of live eligibility.
+- Scheduled updates are demo-only; manual `UPDATE NOW` is not. Both allow open positions and pending orders protected by broker-side SL/TP. Both require a bound account and block unresolved execution (`SEND_STARTED`, `UNKNOWN`) or unverifiable broker inventory (`SCHEDULED_UPDATE_BROKER_UNVERIFIED`). See the [update runbook](UPDATE_RUNBOOK.md) for the separate supervised `deploy_local.sh` path. A demo-soaked host is not evidence of live eligibility.
 - Installation never changes the saved trading controls: a fresh journal starts `armed=0`, `kill_switch=1` with execution disabled, and no install or update step performs ARM, DISARM, KILL or a broker order.
 
 ## Installation acceptance

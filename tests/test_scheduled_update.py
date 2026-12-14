@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -68,10 +69,11 @@ def test_deploy_uses_verified_artifact_and_strips_ambient_package_opt_in(tmp_pat
 @pytest.mark.parametrize(("armed", "mode", "positions", "pending", "reason"), [
     (0, 0, [], [], None),
     (1, 0, [], [], None),
-    (1, 0, [{}], [], "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
+    (1, 0, [{}], [], None),
     (0, 2, [], [], "SCHEDULED_UPDATE_DEMO_REQUIRED"),
-    (0, 0, [{}], [], "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
-    (0, 0, [], [{}], "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
+    (0, 0, [{}], [], None),
+    (0, 0, [], [{}], None),
+    (0, 0, None, [], "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
     (0, 0, [], None, "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
 ])
 def test_scheduled_preflight_cannot_disable_controls_or_assume_flat(
@@ -93,7 +95,8 @@ def test_scheduled_preflight_cannot_disable_controls_or_assume_flat(
         with pytest.raises(RuntimeError, match=reason):
             preflight.verify_scheduled_preflight(db)
     else:
-        preflight.verify_scheduled_preflight(db)
+        assert preflight.verify_scheduled_preflight(db) == {
+            "observed_positions": len(positions), "observed_pending": len(pending)}
     with closing(sqlite3.connect(db)) as con:
         assert con.execute("SELECT armed FROM trading_control_state").fetchone() == (armed,)
 
@@ -148,7 +151,7 @@ def _manual_db(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize(("connected", "accounts", "bound", "positions", "pending", "reason"), [
     (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [], None),
-    # Manual UPDATE NOW is not demo-only, but live accounts still need a binding and a flat inventory.
+    # Manual UPDATE NOW also accepts bound live accounts.
     (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 2}], True, [], [], None),
     # A disarmed runtime must not silently pass an offline manual update.
     (False, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [],
@@ -156,10 +159,10 @@ def _manual_db(tmp_path: Path) -> Path:
     (True, [None], True, [], [], "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
     (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], False, [], [],
      "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
-    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [{}], [],
-     "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
-    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [{}],
-     "SCHEDULED_UPDATE_BROKER_EXPOSURE"),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [{}], [], None),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 2}], True, [], [{}], None),
+    (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], None,
+     "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
     # An inventory that spans an account switch is not evidence for the bound account.
     (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0},
             {"login": 2, "server": "fx", "currency": "USD", "trade_mode": 0}], True, [], [],
@@ -167,7 +170,7 @@ def _manual_db(tmp_path: Path) -> Path:
     (True, [{"login": 1, "server": "fx", "currency": "USD", "trade_mode": 0}], True, None, [],
      "SCHEDULED_UPDATE_BROKER_UNVERIFIED"),
 ])
-def test_manual_preflight_requires_broker_binding_and_flat_inventory(
+def test_manual_preflight_requires_broker_binding_and_readable_inventory(
     tmp_path, monkeypatch, connected, accounts, bound, positions, pending, reason,
 ):
     db = _manual_db(tmp_path)
@@ -179,7 +182,8 @@ def test_manual_preflight_requires_broker_binding_and_flat_inventory(
         with pytest.raises(RuntimeError, match=reason):
             preflight.verify_manual_update_preflight(db)
     else:
-        preflight.verify_manual_update_preflight(db)
+        assert preflight.verify_manual_update_preflight(db) == {
+            "observed_positions": len(positions), "observed_pending": len(pending)}
     assert broker.closed
 
 
@@ -262,17 +266,18 @@ def test_activation_passes_one_explicit_updater_lane_signal(tmp_path, monkeypatc
     python.parent.mkdir(parents=True)
     python.write_text("")
     verified = tmp_path / "verified"
-    verified.mkdir()
+    ui = verified / "dashboard/ui/dist"
+    ui.mkdir(parents=True)
+    stamp = json.dumps({"release_id": f"{TAG}:{SHA}"})
+    (ui / "build-integrity.json").write_text(stamp)
     captured: dict = {}
 
     def fake_run(command, **kwargs):
+        if "activate" in command:
+            captured.update(command=command, **kwargs)
+            output = json.dumps({"observed_positions": 1, "observed_pending": 2, "paths": {}})
+            return subprocess.CompletedProcess(command, 0, stdout=f"plan\n{output}\n", stderr="")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    def fake_copy(source, destination, **kwargs):
-        Path(destination).mkdir(parents=True)
-
-    def fake_activation(command, *, cwd, env):
-        captured.update(command=command, cwd=cwd, env=env)
 
     monkeypatch.setattr(update, "decide", lambda **_: "UPDATE_REQUIRED")
     monkeypatch.setattr(update, "_validate_effective_policies",
@@ -281,10 +286,8 @@ def test_activation_passes_one_explicit_updater_lane_signal(tmp_path, monkeypatc
     monkeypatch.setattr(preflight, "verify_scheduled_preflight", lambda _: None)
     monkeypatch.setattr(update.subprocess, "check_output", lambda *a, **k: str(python))
     monkeypatch.setattr(update.subprocess, "run", fake_run)
-    monkeypatch.setattr(update.shutil, "copytree", fake_copy)
-    monkeypatch.setattr(update, "_run_release_activation", fake_activation)
 
-    update.activate_verified_release(
+    counts = update.activate_verified_release(
         verified,
         {"wheel": str(tmp_path / "fx.whl"), "wheel_sha256": SHA},
         tag=TAG,
@@ -296,7 +299,58 @@ def test_activation_passes_one_explicit_updater_lane_signal(tmp_path, monkeypatc
         manual=manual,
     )
 
+    for layout in ("dashboard/ui/dist", "ui/dist"):
+        assert (captured["cwd"] / layout / "build-integrity.json").read_text() == stamp
+    assert counts == {"observed_positions": 1, "observed_pending": 2}
     assert captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == scheduled
     assert captured["env"]["FOREX_AI_MANUAL_UPDATE"] == manual_flag
     assert not (captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == "1"
                 and captured["env"]["FOREX_AI_MANUAL_UPDATE"] == "1")
+
+
+def test_owner_gateway_fallback_only_for_missing_same_release_stamp(tmp_path, monkeypatch):
+    from scripts.owner_gateway import _owner_ui_root
+
+    root = tmp_path.resolve()
+    dashboard = root / "dashboard/ui/dist"
+    dashboard.mkdir(parents=True)
+    legacy = root / "ui/dist"
+    monkeypatch.setenv("FOREX_AI_OWNER_UI_ROOT", str(legacy))
+    assert _owner_ui_root(root) == legacy
+    (dashboard / "build-integrity.json").write_text("{}")
+    assert _owner_ui_root(root) == dashboard
+    legacy.mkdir(parents=True)
+    (legacy / "build-integrity.json").write_text("invalid")
+    assert _owner_ui_root(root) == legacy
+    other = root / "other/ui/dist"
+    monkeypatch.setenv("FOREX_AI_OWNER_UI_ROOT", str(other))
+    assert _owner_ui_root(root) == other
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_updated_status_persists_observed_inventory(tmp_path, monkeypatch, manual):
+    root = tmp_path / "apps/forex-ai"
+    venv = tmp_path / "venv"
+    aliases = {root / "current", root.with_name("forex-ai-owner") / "current",
+               root.with_name("forex-ai-monitor") / "current", venv}
+    for path in aliases:
+        path.mkdir(parents=True)
+    monkeypatch.setenv("FOREX_AI_RUNTIME_ROOT", str(root))
+    monkeypatch.setenv("FOREX_AI_RUNTIME_VENV", str(venv))
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path in aliases)
+    bundles = iter([{"release_tag": "v0.3.12", "git_sha": "b" * 40}, {"release_id": f"{TAG}:{SHA}"}])
+    monkeypatch.setattr(update, "verify_artifacts", lambda *_: next(bundles))
+    monkeypatch.setattr(update, "decide", lambda **_: "ALREADY_CURRENT")
+    monkeypatch.setattr(update, "load_channel_config", lambda _: {"repository": "fixture", "requires_token": False})
+    monkeypatch.setattr(update, "check_remote_release", lambda *a, **kw: {
+        "tag": TAG, "sha": SHA, "archive": "bundle",
+        "assets": [{"name": name, "size": 1} for name in ("bundle", "bundle.sha256")]})
+    monkeypatch.setattr(update, "_download_asset", lambda *_: None)
+    monkeypatch.setattr(update.ci_release, "verify", lambda *_: {})
+    counts = {"observed_positions": 2, "observed_pending": 1}
+    monkeypatch.setattr(update, "activate_verified_release", lambda *a, **kw: counts)
+    result = update.run(tmp_path, token="", manual=manual)
+    status = json.loads((tmp_path / ".local/state/forex-ai/last-auto-update.json").read_text())
+    for payload in (result, status):
+        assert payload["status"] == "UPDATED"
+        assert counts.items() <= payload.items()

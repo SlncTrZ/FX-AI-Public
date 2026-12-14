@@ -392,9 +392,9 @@ def _validate_effective_policies(verified_root: Path, home: Path) -> tuple[Path,
     return resolved[0], resolved[1], resolved[2]
 
 
-def _run_release_activation(command: list[str], *, cwd: Path, env: dict[str, str]) -> None:
+def _run_release_activation(command: list[str], *, cwd: Path, env: dict[str, str]) -> dict[str, int]:
     try:
-        subprocess.run(command, cwd=cwd, env=env, check=True, timeout=300, capture_output=True, text=True)
+        result = subprocess.run(command, cwd=cwd, env=env, check=True, timeout=300, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
         # release_bundle.py ends stderr with its SystemExit reason. Keep only
         # allowlisted codes, never captured diagnostics or unit/detail suffixes.
@@ -407,6 +407,15 @@ def _run_release_activation(command: list[str], *, cwd: Path, env: dict[str, str
         if code in _ACTIVATION_WORKER_CODES or reason_line in _ACTIVATION_EXACT_CODES:
             raise _ReleaseActivationError(code) from None
         raise
+    # Older coordinators omit counts. Never forward arbitrary subprocess output.
+    try:
+        receipt = json.loads((result.stdout or "").rstrip().rpartition("\n")[2])
+    except ValueError:
+        return {}
+    keys = ("observed_positions", "observed_pending")
+    if isinstance(receipt, dict) and all(type(receipt.get(k)) is int and receipt[k] >= 0 for k in keys):
+        return {k: receipt[k] for k in keys}
+    return {}
 
 
 def activate_verified_release(
@@ -420,7 +429,7 @@ def activate_verified_release(
     runtime_venv: Path,
     db_path: Path,
     manual: bool = False,
-) -> None:
+) -> dict[str, int]:
     """Stage and activate a ci_release-verified bundle directly in Python (no gh/git/pytest)."""
     from scripts.release_account_preflight import (
         verify_manual_update_preflight,
@@ -435,15 +444,12 @@ def activate_verified_release(
             target_tag=tag, target_sha=sha,
         )
         if decision == "ALREADY_CURRENT":
-            return
+            return {}
         if decision != "UPDATE_REQUIRED":
             raise UpdateBlocked("UPDATE_DECISION_INVALID")
 
         sizing_cfg, obs_cfg, arch_cfg = _validate_effective_policies(verified_root, home)
-        if manual:
-            verify_manual_update_preflight(db_path)
-        else:
-            verify_scheduled_preflight(db_path)
+        observed = verify_manual_update_preflight(db_path) if manual else verify_scheduled_preflight(db_path)
 
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         release_folder = f"{tag}-{stamp}-{sha[:12]}"
@@ -468,6 +474,11 @@ def activate_verified_release(
                 ignore=shutil.ignore_patterns("wheels", "ci-artifact.json", "__pycache__", ".pytest_cache"),
             )
             staging_created = True
+            # first_install hosts still serve current/ui/dist through the Owner unit.
+            dashboard_ui = staging_dir / "dashboard/ui/dist"
+            owner_ui = staging_dir / "ui/dist"
+            if dashboard_ui.is_dir() and not owner_ui.exists():
+                shutil.copytree(dashboard_ui, owner_ui)
 
             active_py = runtime_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             base_py = subprocess.check_output(
@@ -528,7 +539,7 @@ def activate_verified_release(
                 if Path(f"{uid_dir}/bus").is_socket():
                     activate_env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={uid_dir}/bus")
 
-            _run_release_activation(
+            post_fence = _run_release_activation(
                 [
                     str(active_py), "-B", str(release_dir / "scripts/release_bundle.py"), "activate",
                     "--home", str(home),
@@ -540,6 +551,7 @@ def activate_verified_release(
                 ],
                 cwd=release_dir, env=activate_env,
             )
+            return post_fence or observed or {}
         finally:
             if not published and (staging_created or venv_created):
                 cleanup_unpublished_stages(
@@ -606,7 +618,7 @@ def run(home: Path, token: str | None = None, *, manual: bool = False) -> dict[s
                 asset = next(a for a in assets if a.get("name") == filename)
                 _download_asset(client, asset, temp / filename, int(asset["size"]), effective_token)
             receipt = ci_release.verify(temp / name, temp / (name + ".sha256"), tag, sha, temp / "verified")
-            activate_verified_release(
+            observed = activate_verified_release(
                 temp / "verified",
                 receipt,
                 tag=tag,
@@ -623,7 +635,8 @@ def run(home: Path, token: str | None = None, *, manual: bool = False) -> dict[s
     installed = verify_artifacts(active_paths[0].resolve(strict=True), venv.resolve(strict=True))
     if installed["release_id"] != f"{tag}:{sha}" or installed.get("local_hotfix") is not None:
         raise UpdateBlocked("SCHEDULED_RELEASE_READBACK_MISMATCH")
-    result = {"status": "UPDATED", "release_id": installed["release_id"], "repository": channel["repository"]}
+    result = {"status": "UPDATED", "release_id": installed["release_id"], "repository": channel["repository"],
+              **observed}
     _record_last_status(home, result)
     return result
 

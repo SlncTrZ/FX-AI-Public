@@ -23,15 +23,17 @@ def _verify_drained_journal(db: Path) -> bool:
             con.execute("BEGIN")
             unresolved = con.execute("""
                 SELECT EXISTS(SELECT 1 FROM order_intents_v1
-                              WHERE state NOT IN ('CLOSED','CANCELLED','REJECTED'))
+                              WHERE state NOT IN ('PARTIALLY_FILLED','FILLED','PROTECTION_VERIFIED',
+                                                  'RECONCILED','CLOSED','CANCELLED','REJECTED'))
                     OR EXISTS(SELECT 1 FROM execution_claims_v1
-                              WHERE state NOT IN ('CLOSED','CANCELLED','REJECTED','RELEASED','RECONCILED'))
+                              WHERE state NOT IN ('PARTIALLY_FILLED','FILLED','PROTECTION_VERIFIED',
+                                                  'RECONCILED','CLOSED','CANCELLED','REJECTED','RELEASED'))
                     OR EXISTS(SELECT 1 FROM execution_mutations_v1
                               WHERE state NOT IN ('REJECTED','CANCELLED','RECONCILED','READBACK_VERIFIED'))
-                    OR EXISTS(SELECT 1 FROM risk_reservations_v1 WHERE state IN ('PENDING','INFLIGHT','OPEN'))
+                    OR EXISTS(SELECT 1 FROM risk_reservations_v1 WHERE state IN ('PENDING','INFLIGHT'))
                     OR EXISTS(SELECT 1 FROM account_candidate_claims_v1
-                              WHERE claim_state IN ('CLAIMED','SEND_STARTED','UNKNOWN','SETTLED'))
-                    OR EXISTS(SELECT 1 FROM execution_risk_reservations_v1 WHERE status IN ('RESERVED','ACTIVE'))
+                              WHERE claim_state IN ('CLAIMED','SEND_STARTED','UNKNOWN'))
+                    OR EXISTS(SELECT 1 FROM execution_risk_reservations_v1 WHERE status='RESERVED')
             """).fetchone()
             if unresolved != (0,):
                 raise RuntimeError("SCHEDULED_UPDATE_UNRESOLVED_EXECUTION")
@@ -45,8 +47,8 @@ def _verify_drained_journal(db: Path) -> bool:
         raise RuntimeError("SCHEDULED_UPDATE_JOURNAL_UNAVAILABLE") from None
 
 
-def verify_scheduled_preflight(db: Path) -> None:
-    """Require a drained journal and a bound flat demo, regardless of ARM state."""
+def verify_scheduled_preflight(db: Path) -> dict[str, int]:
+    """Require resolved execution and readable bound DEMO inventory, regardless of ARM."""
     _verify_drained_journal(db)
 
     try:
@@ -77,14 +79,13 @@ def verify_scheduled_preflight(db: Path) -> None:
         raise RuntimeError("SCHEDULED_UPDATE_BROKER_UNVERIFIED") from None
     if mode != "DEMO":
         raise RuntimeError("SCHEDULED_UPDATE_DEMO_REQUIRED")
-    if positions or pending:
-        raise RuntimeError("SCHEDULED_UPDATE_BROKER_EXPOSURE")
+    return {"observed_positions": len(positions), "observed_pending": len(pending)}
 
 
-def verify_manual_update_preflight(db: Path) -> None:
-    """Owner-triggered UPDATE NOW preflight: drained journal, bound account and zero exposure.
+def verify_manual_update_preflight(db: Path) -> dict[str, int]:
+    """UPDATE NOW permits managed positions and pending orders on a bound account.
 
-    The manual lane must prove the same broker binding, flat inventory and
+    The manual lane must prove the same broker binding, readable inventory and
     drained journal as the scheduled lane. There is no implicit offline
     exception: a disconnected broker, missing account identity or absent owner
     binding fails closed. An offline update needs a separately documented Owner
@@ -113,8 +114,7 @@ def verify_manual_update_preflight(db: Path) -> None:
             client.close()
     except Exception:  # noqa: BLE001 - transport errors must fail closed
         raise RuntimeError("SCHEDULED_UPDATE_BROKER_UNVERIFIED") from None
-    if positions or pending:
-        raise RuntimeError("SCHEDULED_UPDATE_BROKER_EXPOSURE")
+    return {"observed_positions": len(positions), "observed_pending": len(pending)}
 
 
 def main() -> int:

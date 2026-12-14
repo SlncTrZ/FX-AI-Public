@@ -441,6 +441,16 @@ class Handler(auth.Handler):
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _reject_method
 
 
+def _owner_ui_root(root: Path) -> Path:
+    dashboard = root / "dashboard/ui/dist"
+    configured = Path(os.environ.get("FOREX_AI_OWNER_UI_ROOT", dashboard)).resolve()
+    if configured == root / "ui/dist" and not (configured / "build-integrity.json").exists():
+        stamp = dashboard / "build-integrity.json"
+        if stamp.is_file() and stamp.resolve() == stamp:
+            return dashboard
+    return configured
+
+
 def main():
     address, origin = endpoint()
     user = os.environ.get("FOREX_AI_OWNER_USERNAME", "")
@@ -448,7 +458,7 @@ def main():
     if not (1 <= len(user) <= 64 and 8 <= len(password) <= 256):
         raise SystemExit("OWNER_CREDENTIALS_REQUIRED")
     root = Path(__file__).resolve().parents[1]
-    ui_root = Path(os.environ.get("FOREX_AI_OWNER_UI_ROOT", root / "dashboard/ui/dist")).resolve()
+    ui_root = _owner_ui_root(root)
     from forex_ai.release_identity import read_running_bundle
     running_bundle = read_running_bundle(root, ui_root)
     if not (ui_root / "index.html").is_file():

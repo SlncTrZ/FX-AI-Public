@@ -355,18 +355,82 @@ def test_scheduled_cutover_preserves_owner_control(runtime, monkeypatch, armed):
         assert con.execute("SELECT * FROM trading_control_state").fetchone() == original
 
 
-def test_scheduled_cutover_rechecks_exposure_after_fence_and_leaves_active_bundle(runtime, monkeypatch):
+@pytest.fixture
+def managed_runtime(bare_runtime):
+    rt, _, _ = bare_runtime
+    with closing(sqlite3.connect(rt.db)) as con:
+        con.executescript("""
+            INSERT INTO order_intents_v1 (intent_id,candidate_id,idempotency_key,symbol,side,volume,
+                entry,stop_loss,take_profit,state,created_at_utc,filled_volume,updated_at_utc)
+            VALUES ('i','c','k','EURUSD','BUY','1','1','0.9','1.1','FILLED',CURRENT_TIMESTAMP,'1',CURRENT_TIMESTAMP);
+            INSERT INTO execution_claims_v1 (claim_id,account_fingerprint,candidate_id,intent_id,
+                idempotency_key,worker_id,fence_digest,state,lease_expires_at_utc,claimed_at_utc,updated_at_utc)
+            VALUES ('cl','a','c','i','k','w','f','PROTECTION_VERIFIED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+            INSERT INTO risk_reservations_v1 (reservation_id,account_fingerprint,account_currency,opportunity_id,
+                candidate_id,idempotency_key,strategy_id,canonical_symbol,broker_symbol,side,correlation_group,
+                volume,risk_amount,margin_required,state,created_at_utc,updated_at_utc,conversion_metadata_json,payload_json)
+            VALUES ('r','a','USD','o','c','k','s','EURUSD','EURUSD','BUY','g','1','1','1','OPEN',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'{}','{}');
+            INSERT INTO execution_risk_reservations_v1 (reservation_id,account_fingerprint,candidate_id,intent_id,
+                symbol,side,reserved_volume,reserved_risk_amount,reserved_margin,status,expires_at_utc,created_at_utc,updated_at_utc)
+            VALUES ('er','a','c','i','EURUSD','BUY','1','1','1','ACTIVE',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+            INSERT INTO account_candidate_claims_v1 (claim_id,account_fingerprint,candidate_id,intent_id,
+                idempotency_key,claim_state,claimer_token,claimed_at_utc,updated_at_utc)
+            VALUES ('ac','a','c','i','k','SETTLED','w',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+        """)
+    return bare_runtime
+
+
+@pytest.mark.parametrize('lane', ['scheduled', 'manual'])
+def test_managed_cutover_records_post_fence_inventory(managed_runtime, monkeypatch, lane):
+    rt, _, new = managed_runtime
+    account = {'login': 1, 'server': 'fixture', 'currency': 'USD', 'trade_mode': 0 if lane == 'scheduled' else 2}
+    protected = {'sl': 0.9, 'tp': 1.1}
+    broker = SimpleNamespace(connect=lambda: True, account_info=lambda: account, close=lambda: None,
+                             positions=lambda: [protected], active_orders=lambda: [protected] * (2 if rt.marker.exists() else 1))
+    monkeypatch.setenv(f'FOREX_AI_{lane.upper()}_UPDATE', '1')
+    monkeypatch.setattr(account_preflight, 'load_runtime_config', lambda: SimpleNamespace(db_path=rt.db))
+    monkeypatch.setattr(account_preflight, 'MT5Client', lambda _: broker)
+    monkeypatch.setattr(account_preflight, 'account_matches', lambda _: True)
+    import sys
+    monkeypatch.setitem(sys.modules, 'release_account_preflight', account_preflight)
+    receipt = rt.change(new, rollback=False)
+    assert rt.paths() == new and not rt.marker.exists()
+    with closing(sqlite3.connect(rt.db)) as con:
+        audit = json.loads(con.execute("SELECT payload_json FROM audit_events WHERE event_type='RELEASE_START'").fetchone()[0])
+    for payload in (receipt, audit):
+        assert (payload['observed_positions'], payload['observed_pending']) == (1, 2)
+
+
+@pytest.mark.parametrize('statement', [
+    "UPDATE order_intents_v1 SET state='SEND_STARTED'",
+    "UPDATE execution_claims_v1 SET state='UNKNOWN'",
+    "UPDATE risk_reservations_v1 SET state='INFLIGHT'",
+    "UPDATE risk_reservations_v1 SET state='PENDING'",
+    "UPDATE execution_risk_reservations_v1 SET status='RESERVED'",
+    "UPDATE account_candidate_claims_v1 SET claim_state='CLAIMED'",
+])
+def test_unresolved_execution_blocks_both_lanes(managed_runtime, statement):
+    rt, _, _ = managed_runtime
+    with closing(sqlite3.connect(rt.db)) as con:
+        con.execute(statement)
+        con.commit()
+    for verify in (account_preflight.verify_manual_update_preflight, account_preflight.verify_scheduled_preflight):
+        with pytest.raises(RuntimeError, match='SCHEDULED_UPDATE_UNRESOLVED_EXECUTION'):
+            verify(rt.db)
+
+
+def test_scheduled_cutover_rechecks_inventory_after_fence_and_leaves_active_bundle(runtime, monkeypatch):
     rt, old, new = runtime
     fence_states = []
 
     def check():
         fence_states.append(rt.marker.exists())
         if fence_states[-1]:
-            raise RuntimeError("SCHEDULED_UPDATE_BROKER_EXPOSURE")
+            raise RuntimeError("SCHEDULED_UPDATE_BROKER_UNVERIFIED")
 
     monkeypatch.setenv("FOREX_AI_SCHEDULED_UPDATE", "1")
     monkeypatch.setattr(rt, "verify_scheduled_preflight", check)
-    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_BROKER_EXPOSURE"):
+    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_BROKER_UNVERIFIED"):
         rt.change(new, rollback=False)
     assert fence_states == [False, True]
     assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
@@ -374,7 +438,7 @@ def test_scheduled_cutover_rechecks_exposure_after_fence_and_leaves_active_bundl
 
 
 @pytest.mark.parametrize("armed", [0, 1])
-def test_manual_cutover_rechecks_binding_and_flat_after_fence(bare_runtime, monkeypatch, armed):
+def test_manual_cutover_rechecks_binding_and_inventory_after_fence(bare_runtime, monkeypatch, armed):
     rt, _old, new = bare_runtime
     with closing(sqlite3.connect(rt.db)) as con:
         con.execute("""INSERT OR REPLACE INTO trading_control_state
@@ -401,7 +465,7 @@ def test_manual_cutover_rechecks_binding_and_flat_after_fence(bare_runtime, monk
     assert rt.paths() == new and not rt.marker.exists() and rt.timers == [TIMER]
 
 
-def test_manual_cutover_rechecks_exposure_after_fence_and_recovers_timer_without_alias_switch(
+def test_manual_cutover_rechecks_inventory_after_fence_and_recovers_timer_without_alias_switch(
     bare_runtime, monkeypatch,
 ):
     rt, old, new = bare_runtime
@@ -410,12 +474,12 @@ def test_manual_cutover_rechecks_exposure_after_fence_and_recovers_timer_without
     def check():
         fence_states.append(rt.marker.exists())
         if fence_states[-1]:
-            raise RuntimeError("SCHEDULED_UPDATE_BROKER_EXPOSURE")
+            raise RuntimeError("SCHEDULED_UPDATE_BROKER_UNVERIFIED")
 
     monkeypatch.delenv("FOREX_AI_SCHEDULED_UPDATE", raising=False)
     monkeypatch.setenv("FOREX_AI_MANUAL_UPDATE", "1")
     monkeypatch.setattr(rt, "verify_manual_preflight", check)
-    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_BROKER_EXPOSURE"):
+    with pytest.raises(RuntimeError, match="SCHEDULED_UPDATE_BROKER_UNVERIFIED"):
         rt.change(new, rollback=False)
     assert fence_states == [False, True]
     assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]

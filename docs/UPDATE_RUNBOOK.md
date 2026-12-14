@@ -115,8 +115,8 @@ off in `09 / OWNER CONTROLS`, backed by `GET/POST /api/owner/auto-update`); do n
 kill an in-flight cutover. Clicking **UPDATE NOW** (`{"action": "run_now"}`) checks
 whether a newer verified annotated release exists; if already current it reports
 `UP_TO_DATE`, otherwise it launches `fx-ai-update-now.service` asynchronously in an
-independent systemd cgroup (requiring a bound account, a drained journal and zero
-open broker positions/pending orders). Enabling or triggering from `09 / OWNER CONTROLS` requires
+independent systemd cgroup (requiring a bound account, a drained journal and
+readable broker inventory). Enabling or triggering from `09 / OWNER CONTROLS` requires
 Owner authentication, a matching `X-Forex-AI-Release` header, and an un-fenced
 runtime without an active local hotfix (plus `github-release-token` only when
 `requires_token: true`). A newer stable release must match the remote annotated tag,
@@ -126,18 +126,24 @@ user unit files), verification and recovery.
 
 Unattended installation is **demo-only** for this first rollout. Both **ARM**
 and **DISARM** are eligible: the updater never changes the operator's saved
-trading controls. It still requires a bound demo account with fresh zero
-positions and pending orders, a reconciled journal and a verified predecessor.
+trading controls. It still requires a bound demo account and a verified predecessor.
 
-**UPDATE NOW (manual lane)** proves the same broker binding, flat inventory and
+**UPDATE NOW (manual lane)** proves the same broker binding, readable inventory and
 drained journal but is **not** demo-only. It has no implicit offline exception:
 a disconnected broker, missing account identity or absent owner binding blocks
 the update. An offline update needs a separately documented Owner decision, not
 a silent pass.
 
+Both lanes allow open positions and pending orders with broker-side SL/TP.
+The updater counts them (`observed_positions`, `observed_pending`) without
+revalidating individual SL/TP levels. Unresolved execution (`SEND_STARTED`,
+`UNKNOWN`, in-flight reservations or a pending Owner close) still blocks cutover
+with `SCHEDULED_UPDATE_UNRESOLVED_EXECUTION`. Unverifiable broker identity or
+inventory blocks it with `SCHEDULED_UPDATE_BROKER_UNVERIFIED`.
+
 Both updater lanes select one explicit mode signal (`FOREX_AI_SCHEDULED_UPDATE`
 or `FOREX_AI_MANUAL_UPDATE`, never both) and repeat the full broker binding,
-flat-inventory and drained-journal check after the fence and worker drain,
+inventory and drained-journal check after the fence and worker drain,
 before any alias moves. The release fence temporarily blocks new entries during
 cutover. The fence is lifted only after verified activation or recovery. The
 historical direct supervised coordinator (`deploy_local.sh update`) and the

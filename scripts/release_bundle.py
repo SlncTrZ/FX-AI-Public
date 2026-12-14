@@ -33,7 +33,7 @@ ENTRY = "forex-ai-execute-pending.service"
 DIRECTORIES = ("scripts", "src", "config", "deploy")
 # Explicit updater-lane signals. Both lanes that can be triggered without an
 # operator watching (scheduled timer and UI UPDATE NOW) must prove the same
-# broker binding, flat inventory and drained journal after the fence. The
+# broker binding, readable inventory and drained journal after the fence. The
 # historical direct supervised coordinator sets neither and keeps its path.
 SCHEDULED_UPDATE_ENV = "FOREX_AI_SCHEDULED_UPDATE"
 MANUAL_UPDATE_ENV = "FOREX_AI_MANUAL_UPDATE"
@@ -456,6 +456,9 @@ class Runtime:
             if not isinstance(config, dict):
                 raise RuntimeError("RELEASE_UI_CONFIG_INVALID")
             atomic_json(target, config)
+            mirror = new / "ui/dist"
+            if (mirror / "build-integrity.json").is_file() and mirror.resolve() == mirror:
+                atomic_json(mirror / "assets/configUI.json", config)
 
     def install_entry_fence(self) -> None:
         if self._os_name == 'nt':
@@ -1098,18 +1101,19 @@ class Runtime:
                         entity_id=bundle["bundle_fingerprint"], payload={
                             "release_id": bundle["release_id"],
                             "bundle_fingerprint": bundle["bundle_fingerprint"],
+                            **{k: bundle[k] for k in ("observed_positions", "observed_pending") if k in bundle},
                         })
 
-    def verify_scheduled_preflight(self) -> None:
+    def verify_scheduled_preflight(self) -> dict[str, int]:
         # Import only on the scheduled path, keeping the normal coordinator unchanged.
         from release_account_preflight import verify_scheduled_preflight
-        verify_scheduled_preflight(self.db)
+        return verify_scheduled_preflight(self.db)
 
-    def verify_manual_preflight(self) -> None:
+    def verify_manual_preflight(self) -> dict[str, int]:
         # Import only on the manual updater path; the direct supervised
         # coordinator never imports the updater preflight.
         from release_account_preflight import verify_manual_update_preflight
-        verify_manual_update_preflight(self.db)
+        return verify_manual_update_preflight(self.db)
 
     def change(self, paths: dict | None, *, rollback: bool, resume: bool = False,
                local_hotfix: bool = False) -> dict | None:
@@ -1202,13 +1206,12 @@ class Runtime:
             switched = resume
             try:
                 self.drain(timers)
+                # Report the inventory observed after the fence, before any alias moves.
+                inventory = None
                 if lane == "scheduled":
-                    # Do not use the pre-fence broker snapshot as flat evidence.
-                    self.verify_scheduled_preflight()
+                    inventory = self.verify_scheduled_preflight()
                 elif lane == "manual":
-                    # The UI lane repeats the same post-fence proof before any
-                    # alias moves: binding, flat inventory and drained journal.
-                    self.verify_manual_preflight()
+                    inventory = self.verify_manual_preflight()
                 # Owner writes are fenced by the durable cutover marker; wait
                 # for any previously in-flight CAS and recheck actual refs.
                 if persist_reverse and rollback_receipt is None and not record.get("package_upgrade_backup"):
@@ -1234,10 +1237,11 @@ class Runtime:
                 self.restart(services)
                 self.verify(paths, services, timers, before)
                 self.resume(timers)
-                self.record("RELEASE_ROLLBACK" if rollback else "RELEASE_START", bundle)
+                receipt = {**bundle, **(inventory or {})}
+                self.record("RELEASE_ROLLBACK" if rollback else "RELEASE_START", receipt)
                 atomic_json(self.previous, previous)
                 self.finish_fenced_entry(record, paths)
-                return bundle
+                return receipt
             except Exception as error:
                 if not switched:
                     # Config can have changed even when no aliases switched. For a
@@ -1296,7 +1300,8 @@ def main() -> None:
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         raise SystemExit(str(exc)) from None
     print(json.dumps({"action": args.action, "paths": runtime.paths(),
-                      "release_id": bundle["release_id"] if bundle else None}))
+                      "release_id": bundle["release_id"] if bundle else None,
+                      **{k: bundle[k] for k in ("observed_positions", "observed_pending") if bundle and k in bundle}}))
 
 
 if __name__ == "__main__":
