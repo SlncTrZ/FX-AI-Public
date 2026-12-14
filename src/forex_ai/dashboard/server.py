@@ -1135,6 +1135,12 @@ class Handler(BaseHTTPRequestHandler):
                         heartbeat = time.monotonic()
                 except (sqlite3.Error, OSError):
                     # Transient DB errors should surface as unavailable; reconnect.
+                    self.close_connection = True
+                    try:
+                        self.wfile.write(b"event: error\ndata: {}\n\n")
+                        self.wfile.flush()
+                    except OSError:
+                        pass
                     break
                 time.sleep(.8)
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):

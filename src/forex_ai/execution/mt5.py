@@ -6,7 +6,7 @@ Wing: execution | Topic: mt5 | Updated: 2026-11-10 12:15
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Mapping
@@ -213,7 +213,10 @@ def build_limit_order_request(
                 or "ORDER_TIME_SPECIFIED" not in constants):
             raise MT5RequestError("SYMBOL_EXPIRATION_SPECIFIED_UNAVAILABLE")
         request["type_time"] = int(constants["ORDER_TIME_SPECIFIED"])
-        request["expiration"] = int(expires_at_utc.timestamp())
+        from forex_ai.integration.adapters import broker_utc_offset_seconds
+
+        broker_expiry = expires_at_utc + timedelta(seconds=broker_utc_offset_seconds())
+        request["expiration"] = int(broker_expiry.timestamp())
     return request
 
 
@@ -507,4 +510,3 @@ class MT5RetcodeClassifier:
             )
         prefix = "MT5_TRANSIENT_REJECT" if retcode in self._transient_reject else "MT5_REJECT"
         return SendOutcome(False, reason=f"{prefix}_{retcode}")
-

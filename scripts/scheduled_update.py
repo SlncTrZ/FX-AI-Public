@@ -418,6 +418,11 @@ def _run_release_activation(command: list[str], *, cwd: Path, env: dict[str, str
     return {}
 
 
+def _active_paths(root: Path, venv: Path) -> tuple[Path, ...]:
+    return (root / 'current', root.with_name(root.name + '-owner') / 'current',
+            root.with_name(root.name + '-monitor') / 'current', venv)
+
+
 def activate_verified_release(
     verified_root: Path,
     receipt: dict[str, Any],
@@ -431,6 +436,7 @@ def activate_verified_release(
     manual: bool = False,
 ) -> dict[str, int]:
     """Stage and activate a ci_release-verified bundle directly in Python (no gh/git/pytest)."""
+    from forex_ai.release_identity import cutover_marker
     from scripts.release_account_preflight import (
         verify_manual_update_preflight,
         verify_scheduled_preflight,
@@ -467,6 +473,7 @@ def activate_verified_release(
         staging_created = False
         venv_created = False
         published = False
+        renamed = False
         try:
             shutil.copytree(
                 verified_root,
@@ -524,7 +531,7 @@ def activate_verified_release(
             )
 
             os.replace(staging_dir, release_dir)
-            published = True
+            renamed = True
 
             activate_env = dict(
                 clean_env,
@@ -551,8 +558,20 @@ def activate_verified_release(
                 ],
                 cwd=release_dir, env=activate_env,
             )
+            published = True
             return post_fence or observed or {}
         finally:
+            if renamed and not published:
+                # A failed/ambiguous activation can still have live or recovery references.
+                targets = {release_dir.resolve(), staged_venv.resolve()}
+                referenced = cutover_marker(home).exists() or any(
+                    alias.resolve() in targets for alias in _active_paths(runtime_root, runtime_venv)
+                )
+                if not referenced:
+                    # Restore the private staging name required by the bounded cleanup helper.
+                    os.replace(release_dir, staging_dir)
+                else:
+                    staging_created = venv_created = False
             if not published and (staging_created or venv_created):
                 cleanup_unpublished_stages(
                     staging=staging_dir if staging_created else None,
@@ -578,12 +597,7 @@ def run(home: Path, token: str | None = None, *, manual: bool = False) -> dict[s
     root = Path(os.environ.get("FOREX_AI_RUNTIME_ROOT", home / "apps/forex-ai")).expanduser()
     venv = Path(os.environ.get("FOREX_AI_RUNTIME_VENV", home / ".venvs/forex-ai-runtime")).expanduser()
     db_path = Path(os.environ.get("FOREX_AI_DB_PATH", home / ".local/share/forex-ai/forex.db")).expanduser()
-    active_paths = (
-        root / "current",
-        root.with_name(root.name + "-owner") / "current",
-        root.with_name(root.name + "-monitor") / "current",
-        venv,
-    )
+    active_paths = _active_paths(root, venv)
     if not all(p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction()) for p in active_paths):
         raise UpdateBlocked("UPDATE_EXISTING_INSTALL_REQUIRED")
     try:

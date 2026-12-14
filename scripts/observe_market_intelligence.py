@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 from datetime import datetime, timezone
 
 from forex_ai.advisory.decision_provider import DecisionProvider, GateUnavailable
 from forex_ai.config import load_runtime_config
-from forex_ai.journal.db import initialize
+from forex_ai.journal.db import initialize, log_audit_event
 from forex_ai.market.intelligence import observe_symbol, observe_unavailable
 from forex_ai.market.signal_matrix import build_matrix, observe_matrix
 from forex_ai.market.shadow_scoring import score_matrix, observe_score
@@ -35,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     default_monitors = tuple(dict.fromkeys((*DEFAULT_MONITORS, *getattr(cfg, "symbols", ()))))
     monitors = tuple(x.strip() for x in os.getenv(
         "FOREX_AI_MONITOR_SYMBOLS", ",".join(default_monitors)).split(",") if x.strip())
-    if not monitors or len(monitors) > 6 or any(not s.isalnum() or len(s) > 32 for s in monitors):
+    if not monitors or len(monitors) > 6 or any(not s.replace('.', '').replace('_', '').isalnum() or len(s) > 32 for s in monitors):
         raise ValueError("INVALID_MONITOR_SYMBOLS")
     now = datetime.now(UTC)
     try:
@@ -115,9 +116,14 @@ def main(argv: list[str] | None = None) -> int:
                         observe_score(cfg.db_path, score_matrix(
                             matrix, regime=result, now_utc=datetime.now(UTC),
                         ))
-                    except Exception:
-                        # Never interrupt independent market observation.
-                        pass
+                    except Exception as exc:
+                        reason = type(exc).__name__[:64]
+                        logging.warning("SIGNAL_MATRIX_OBSERVATION_FAILED %s: %s", actual, reason)
+                        try:
+                            log_audit_event(cfg.db_path, event_type="SIGNAL_MATRIX_OBSERVATION_FAILED",
+                                            source="market_intelligence", symbol=actual, payload={"reason": reason})
+                        except Exception:
+                            pass  # Never interrupt independent market observation.
             except Exception:
                 observe_unavailable(actual, reason="OBSERVATION_FAILED", db_path=cfg.db_path, now_utc=sampled_at)
                 statuses.append({"symbol": actual, "reason_code": "OBSERVATION_FAILED"})

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from forex_ai.strategy.config import load_strategy_snapshot
-
 import json
+import logging
 import os
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
+
+RELEASE_SRC = Path(__file__).resolve().parent.parent / "src"
+sys.path.insert(0, str(RELEASE_SRC))
 
 from forex_ai.config import load_execution_enabled, load_reduce_only_enabled, load_runtime_config
 from forex_ai.execution.close_service import GuardedCloseService
@@ -20,8 +24,25 @@ from forex_ai.mt5.client import MT5Client
 from forex_ai.risk.account_guard import assert_account_matches
 from forex_ai.runtime.resilience import MT5ResyncCoordinator
 from forex_ai.runtime.strategy_worker import serial_invocation
+from forex_ai.strategy.config import load_strategy_snapshot
 
 UTC = timezone.utc
+
+
+def _reconcile_intents(db_path, intents, reconcile_intent) -> list[str]:
+    failed = []
+    for intent in intents:
+        try:
+            reconcile_intent(intent)
+        except Exception as exc:
+            failed.append(intent.intent_id)
+            try:
+                log_audit_event(db_path, event_type="RECONCILE_INTENT_FAILED", source="execution_reconciler",
+                                entity_id=intent.intent_id, symbol=intent.symbol,
+                                payload={"error_type": type(exc).__name__})
+            except Exception as audit_error:
+                logging.warning("RECONCILE_INTENT_FAILED audit unavailable: %s", type(audit_error).__name__)
+    return failed
 
 
 def _trace_position_truth(cfg) -> tuple[tuple[dict, ...], str]:
@@ -327,8 +348,7 @@ def main() -> int:
             )
         recovery_error = None
         try:
-            for intent in intents:
-                reconcile_intent(intent)
+            intent_errors = _reconcile_intents(cfg.db_path, intents, reconcile_intent)
             reconcile_grid()
         finally:
             try:
@@ -366,12 +386,14 @@ def main() -> int:
         )
         blockers = load_fill_risk_blockers(cfg.db_path, account_fingerprint=bound_account_fp, downgrade_proven_overruns=True)
         orphans = _unprotected_orphans(tuple(reconciled_intents), broker.positions)
-        if recovery.degraded or cancellation_errors or blockers or orphans:
+        if recovery.degraded or cancellation_errors or blockers or orphans or intent_errors:
             print(json.dumps({
                 "status": "degraded",
                 "reason": ("CANCEL_RECONCILIATION_REQUIRED" if cancellation_errors else
                            "INFLIGHT_RECOVERY_QUARANTINED" if recovery.degraded else
-                           "UNPROTECTED_ORPHAN_POSITION" if orphans else "ACTUAL_FILL_RISK_RECONCILIATION_REQUIRED"),
+                           "UNPROTECTED_ORPHAN_POSITION" if orphans else
+                           "ACTUAL_FILL_RISK_RECONCILIATION_REQUIRED" if blockers else "RECONCILE_INTENT_FAILED"),
+                "failed_intent_ids": intent_errors,
                 "unprotected_orphan_tickets": orphans,
                 "fill_risk_blockers": [{"intent_id": iid, "reason": reason} for iid, reason in blockers],
                 "cancellation_error_count": len(cancellation_errors),

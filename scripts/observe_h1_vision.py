@@ -6,7 +6,9 @@ Owner-approved read-only cadence; PNG is always ephemeral in process RAM.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sqlite3
 from datetime import datetime,timezone
 
 from forex_ai.advisory.ollama_safety_gate import D3DecisionSafetyGate,GateUnavailable
@@ -72,7 +74,8 @@ def main()->int:
                 output=analyze_h1(cfg.db_path,symbol=symbol,raw_h1=raw,
                                   vision=vision,d3=d3,now_utc=datetime.now(timezone.utc))
                 result[symbol]=output["status"]
-            except (ValueError,VisionUnavailable,TypeError,KeyError,RuntimeError,OSError):
+            except (ValueError,VisionUnavailable,TypeError,KeyError,RuntimeError,OSError,sqlite3.Error) as exc:
+                logging.warning("NO_VALID_H1_REVIEW %s: %s", symbol, type(exc).__name__)
                 result[symbol]="NO_VALID_H1_REVIEW"
         print(json.dumps({"component":"h1_vision_research",
                           "states":result,"diagnostic_only":True,

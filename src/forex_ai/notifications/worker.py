@@ -9,6 +9,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from forex_ai.notifications.spooler import DEFAULT_SPOOL_DIR
@@ -58,6 +59,7 @@ class NotificationWorker:
         self.keep_archive = keep_archive
         self.max_file_retries = max_file_retries
         self._retry_counts: dict[str, int] = {}
+        self._next_attempt_at: dict[str, float] = {}
 
         self.spool_dir.mkdir(parents=True, exist_ok=True)
         if self.keep_archive:
@@ -103,6 +105,9 @@ class NotificationWorker:
             return False
 
         file_key = file_path.name
+        if monotonic() < self._next_attempt_at.get(file_key, 0.0):
+            return False
+        self._next_attempt_at.pop(file_key, None)
 
         try:
             content = file_path.read_text(encoding="utf-8")
@@ -162,6 +167,9 @@ class NotificationWorker:
                 )
                 self._move_file(file_path, self.failed_dir)
                 self._retry_counts.pop(file_key, None)
+            else:
+                delay = min(60.0, 2.0 ** min(current_attempts, 6))
+                self._next_attempt_at[file_key] = monotonic() + delay
             return False
 
     async def process_spool_once(self, limit: int = 50) -> int:
@@ -170,9 +178,11 @@ class NotificationWorker:
             return 0
 
         # Only process .json files, ignore .tmp or subdirectories
+        now = monotonic()
         candidates = [
             p for p in self.spool_dir.iterdir()
             if p.is_file() and p.suffix.lower() == ".json" and not p.name.endswith(".tmp")
+            and self._next_attempt_at.get(p.name, 0.0) <= now
         ]
 
         # Sort by filename (timestamp_priority_...)

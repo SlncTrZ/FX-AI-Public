@@ -704,17 +704,17 @@ class UniversalDecisionProvider:
         if override is not None:
             budget = min(budget, max(1.0, float(override)))
         deadline = time.monotonic() + budget
-        timeout = min(self.timeout_seconds, budget) if override is not None else self.timeout_seconds
+        timeout = min(self.timeout_seconds, budget)
         acquired = self._shed_guard.acquire(blocking=False)
         if not acquired:
             if self.burst_fallback and self.fallback_providers:
                 return self._run_fallback_chain_with_meta(
                     safe_state, q_dict, BURST_SHED_REASON, deadline
                 )
-            if not self._shed_guard.acquire(timeout=budget if override is not None else None):
+            rem = deadline - time.monotonic()
+            if rem < 1.0 or not self._shed_guard.acquire(timeout=max(0.1, min(budget, rem))):
                 raise GateUnavailable("D3_PROVIDER_TIMEOUT")
-            if override is not None:
-                timeout = min(timeout, deadline - time.monotonic())
+            timeout = min(timeout, deadline - time.monotonic())
         try:
             if timeout < 1.0:
                 raise GateUnavailable("D3_PROVIDER_TIMEOUT")

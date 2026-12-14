@@ -308,6 +308,39 @@ def test_activation_passes_one_explicit_updater_lane_signal(tmp_path, monkeypatc
                 and captured["env"]["FOREX_AI_MANUAL_UPDATE"] == "1")
 
 
+@pytest.mark.parametrize('reference', [None, 'fence', 'core', 'venv'])
+def test_activation_error_cleans_only_unreferenced_stages(tmp_path, monkeypatch, reference):
+    from forex_ai.release_identity import cutover_marker
+
+    verified, root = tmp_path / 'verified', tmp_path / 'runtime'
+    verified.mkdir()
+    monkeypatch.setattr(update, 'decide', lambda **kw: 'UPDATE_REQUIRED')
+    monkeypatch.setattr(update, '_validate_effective_policies', lambda *_: (tmp_path,) * 3)
+    monkeypatch.setattr(preflight, 'verify_scheduled_preflight', lambda _: {})
+    monkeypatch.setattr(update.subprocess, 'check_output', lambda *a, **kw: 'python')
+
+    def stage(command, **kw):
+        if 'venv' in command:
+            Path(command[-1]).mkdir()
+
+    def fail(command, *, cwd, env):
+        assert cwd.is_dir() and Path(command[-1]).is_dir()
+        if reference == 'fence':
+            cutover_marker(tmp_path).write_text('{}')
+        elif reference:
+            target = cwd if reference == 'core' else Path(command[-1])
+            monkeypatch.setattr(update, '_active_paths', lambda *_: (target,))
+        raise RuntimeError('activation failed')
+
+    monkeypatch.setattr(update.subprocess, 'run', stage)
+    monkeypatch.setattr(update, '_run_release_activation', fail)
+    with pytest.raises(RuntimeError, match='activation failed'):
+        update.activate_verified_release(verified, {'wheel': 'test.whl'}, tag=TAG, sha=SHA,
+            home=tmp_path, runtime_root=root, runtime_venv=tmp_path / 'active', db_path=tmp_path / 'db')
+    for folder in ('releases', 'venvs'):
+        assert len(list((root / folder).iterdir())) == int(reference is not None)
+
+
 def test_owner_gateway_fallback_only_for_missing_same_release_stamp(tmp_path, monkeypatch):
     from scripts.owner_gateway import _owner_ui_root
 

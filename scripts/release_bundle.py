@@ -955,6 +955,14 @@ class Runtime:
                 _atomic_write(path, data)
                 assert_transaction_complete(path)
 
+    @staticmethod
+    def _target_units(record: dict) -> tuple[list[str], list[str]]:
+        # Retain the full predecessor inventory for fenced recovery.
+        retired = {name for name, entry in record.get('systemd_unit_backup', {}).items()
+                   if entry.get('retired')}
+        return ([name for name in record['timers'] if name not in retired],
+                [name for name in record['services'] if name not in retired])
+
     def sync_systemd_units(self, prior_root: Path, target_root: Path, record: dict) -> None:
         """Install newly-shipped units and update unmodified shipped units on POSIX cutover.
 
@@ -970,14 +978,47 @@ class Runtime:
             p for p in sorted(target_deploy.iterdir())
             if p.is_file() and not p.is_symlink() and p.name.endswith((".service", ".timer"))
         ]
-        if not candidates:
-            return
         prior_deploy = prior_root / "deploy"
         user_dir = self.home / ".config/systemd/user"
         user_dir.mkdir(parents=True, exist_ok=True)
         saved: dict[str, Any] = dict(record.get("systemd_unit_backup") or {})
         backup_dir: Path | None = None
-        pending_writes: list[tuple[Path, bytes]] = []
+        pending_writes: list[tuple[Path, bytes | None]] = []
+
+        def backup(name: str, data: bytes) -> None:
+            nonlocal backup_dir
+            if backup_dir is None:
+                backup_dir = self.state / "unit-backups" / f"{target_root.name}-{time.time_ns()}"
+                backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path = backup_dir / name
+            path.write_bytes(data)
+            saved[name] = {"existed": True, "path": str(path), "sha256": hashlib.sha256(data).hexdigest()}
+
+        # Only retire drained units whose installed bytes still belong to the predecessor.
+        drained = set(record.get('timers', ())) | set(record.get('services', ()))
+        for name in sorted(drained):
+            if Path(name).name != name or not name.endswith(('.timer', '.service')):
+                continue
+            target, prior, dest = target_deploy / name, prior_deploy / name, user_dir / name
+            if target.exists() or target.is_symlink() or prior.is_symlink() or not prior.is_file():
+                continue
+            if dest.is_symlink() or not dest.is_file():
+                continue
+            data = dest.read_bytes()
+            if data != prior.read_bytes():
+                continue
+            if name in (DASHBOARD, OWNER):
+                raise RuntimeError('RELEASE_DASHBOARD_AND_OWNER_REQUIRED')
+            if name not in saved:
+                backup(name, data)
+                links = {}
+                for pattern in ('*.wants', '*.requires'):
+                    for directory in user_dir.glob(pattern):
+                        link = directory / name
+                        if not directory.is_symlink() and link.is_symlink() and link.resolve() == dest.resolve():
+                            links[str(link.relative_to(user_dir))] = os.readlink(link)
+                saved[name].update(retired=True, links=links)
+            pending_writes.append((dest, None))
 
         for unit_file in candidates:
             dest = user_dir / unit_file.name
@@ -1000,16 +1041,7 @@ class Runtime:
                     # Preserve intentional operator rollback/override in ~/.config/systemd/user.
                     continue
                 if unit_file.name not in saved:
-                    if backup_dir is None:
-                        backup_dir = self.state / "unit-backups" / f"{target_root.name}-{time.time_ns()}"
-                        backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    backup_path = backup_dir / unit_file.name
-                    backup_path.write_bytes(current_bytes)
-                    saved[unit_file.name] = {
-                        "existed": True,
-                        "path": str(backup_path),
-                        "sha256": hashlib.sha256(current_bytes).hexdigest(),
-                    }
+                    backup(unit_file.name, current_bytes)
                 pending_writes.append((dest, new_bytes))
 
         if not pending_writes:
@@ -1018,6 +1050,13 @@ class Runtime:
         self.marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_json(self.marker, record)
         for dest, new_bytes in pending_writes:
+            if new_bytes is None:
+                for relative, target in saved[dest.name]['links'].items():
+                    link = user_dir / relative
+                    if link.is_symlink() and os.readlink(link) == target:
+                        link.unlink()
+                dest.unlink()
+                continue
             tmp = dest.with_name(f".{dest.name}.next.{os.getpid()}")
             try:
                 tmp.write_bytes(new_bytes)
@@ -1051,6 +1090,10 @@ class Runtime:
             try:
                 tmp.write_bytes(data)
                 os.replace(tmp, dest)
+                for relative, target in entry.get('links', {}).items():
+                    link = user_dir / relative
+                    if not link.is_symlink() and not link.exists():
+                        link.symlink_to(target)
                 changed = True
             finally:
                 tmp.unlink(missing_ok=True)
@@ -1186,7 +1229,7 @@ class Runtime:
                 elif version(bundle["release_tag"]) <= version(prior["release_tag"]):
                     raise RuntimeError("RELEASE_TAG_MUST_ADVANCE")
             if resume:
-                timers, services = record["timers"], record["services"]
+                timers, services = self._target_units(record)
             else:
                 timers = self.active("timer")
                 if self._os_name == 'nt':
@@ -1198,7 +1241,8 @@ class Runtime:
                 raise RuntimeError("RELEASE_DASHBOARD_AND_OWNER_REQUIRED")
             self.assert_unit_paths(services, timers)
             before = self.start_times(services)
-            record.update(old=old, new=paths, timers=timers, services=services)
+            if not resume:
+                record.update(old=old, new=paths, timers=timers, services=services)
             if rollback_receipt is not None:
                 record["package_rollback"] = rollback_receipt
             self.install_entry_fence()
@@ -1234,6 +1278,7 @@ class Runtime:
                 self.stop_services(services)
                 self.switch(paths)
                 self.sync_systemd_units(Path(old["core"]), Path(paths["core"]), record)
+                timers, services = self._target_units(record)
                 self.restart(services)
                 self.verify(paths, services, timers, before)
                 self.resume(timers)

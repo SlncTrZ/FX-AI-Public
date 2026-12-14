@@ -739,3 +739,34 @@ def test_sync_systemd_units_installs_new_updates_unmodified_preserves_custom_and
     assert (user_dir / "forex-ai-economic-calendar.timer").read_bytes() == b"OnCalendar=daily\n"
     assert (user_dir / "forex-ai-signal-wall-research.service").read_bytes() == b"TimeoutStartSec=60\n"
     assert not (user_dir / "fx-ai-auto-update.timer").exists()
+
+
+def test_retire_only_predecessor_units_and_restore_on_rollback(tmp_path):
+    rt = FakeSystemd(tmp_path / 'home', tmp_path / 'db', os_name='posix')
+    old, new = tmp_path / 'old', tmp_path / 'new'
+    user = rt.home / '.config/systemd/user'
+    for directory in (old / 'deploy', new / 'deploy', user):
+        directory.mkdir(parents=True)
+    timer, service = 'forex-ai-old.timer', 'forex-ai-old.service'
+    custom, local = 'forex-ai-custom.timer', 'forex-ai-local.timer'
+    for name in (timer, service, custom):
+        (old / 'deploy' / name).write_bytes(b'prior')
+        (user / name).write_bytes(b'prior')
+    for name in (custom, local):
+        (user / name).write_bytes(b'operator')
+    link = user / 'timers.target.wants' / timer
+    if os.name != 'nt':
+        link.parent.mkdir()
+        link.symlink_to('../' + timer)
+    record = {'timers': [timer, custom, local], 'services': [service]}
+    rt.sync_systemd_units(old, new, record)
+    assert not (user / timer).exists() and not (user / service).exists()
+    assert not link.is_symlink()
+    assert all((user / name).read_bytes() == b'operator' for name in (custom, local))
+    durable = json.loads(rt.marker.read_text())
+    assert rt._target_units(durable) == ([custom, local], [])
+    assert durable['timers'] == [timer, custom, local] and durable['services'] == [service]
+    rt._restore_systemd_units(durable)
+    assert all((user / name).read_bytes() == b'prior' for name in (timer, service))
+    if os.name != 'nt':
+        assert link.is_symlink() and link.read_bytes() == b'prior'

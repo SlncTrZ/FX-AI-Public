@@ -1377,6 +1377,17 @@ def _mt5_ipc_status(
     return 'MT5_IPC_UNAVAILABLE'
 
 
+def _probe_external_mt5(runtime_python: Path | None) -> dict:
+    host = os.environ.get('MT5_HOST', '').strip() or '127.0.0.1'
+    port = _configured_mt5_port()
+    opened = _tcp_port_open(host, port, timeout=1.0)
+    status = 'MT5_PORT_CLOSED'
+    if opened:
+        probe = _mt5_ipc_status(runtime_python, host=host, port=port)
+        status = 'MT5_READY' if probe == 'MT5_READY' else 'MT5_EXTERNAL_UNVERIFIED'
+    return {'status': status, 'tcp_port_open': opened, 'rpyc_ready': status == 'MT5_READY'}
+
+
 def provision_mt5(
     *,
     source_root: Path,
@@ -1387,12 +1398,14 @@ def provision_mt5(
 ) -> dict:
     """Provision MT5: persistent loopback container (Linux) or native terminal (Windows).
 
-    Linux starts the ``forex-mt5`` Docker container and waits for the RPyC
+    Linux probes an external engine or starts ``forex-mt5`` and waits for the RPyC
     port. Windows verifies the native terminal, credentials and MetaTrader5
     package (PLAT-M08) — the terminal itself is not started here.
     """
     if (os_name or os.name) == "nt":
         return _provision_mt5_windows(config_dir=config_dir, runtime_python=runtime_python)
+    if os.environ.get('MT5_ENGINE', '').strip().lower() == 'external':
+        return _probe_external_mt5(runtime_python)
     config_dir = Path(os.path.abspath(os.path.expanduser(str(config_dir))))
     config_dir.mkdir(parents=True, exist_ok=True)
     pw_file = config_dir / 'mt5_ui_password'
@@ -2060,6 +2073,9 @@ def verify(
         # terminal, credentials and package instead of probing 18812.
         mt5_status = _provision_mt5_windows(config_dir=cfg_dir, runtime_python=python)['status']
         mt5_native_ready = mt5_status == 'MT5_NATIVE_READY'
+    elif effective_os != 'nt' and os.environ.get('MT5_ENGINE', '').strip().lower() == 'external':
+        external = _probe_external_mt5(python)
+        mt5_open, mt5_status = external['tcp_port_open'], external['status']
     else:
         mt5_port = _configured_mt5_port()
         mt5_open = _tcp_port_open('127.0.0.1', mt5_port, timeout=1.0)
