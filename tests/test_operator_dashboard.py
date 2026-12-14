@@ -322,6 +322,7 @@ def test_read_equity_history_endpoint(site, tmp_path, monkeypatch):
 
 
 def test_equity_history_http_returns_four_hour_samples(site, tmp_path, monkeypatch):
+    from datetime import timedelta
     from forex_ai.journal.equity_samples import record_equity_4h_sample
     from forex_ai.risk.account_guard import bind_account
     from forex_ai.risk import account_guard
@@ -329,10 +330,11 @@ def test_equity_history_http_returns_four_hour_samples(site, tmp_path, monkeypat
     db = tmp_path / "dashboard_4h.db"
     initialize(db)
     bind_account(identity, path=account_guard.DEFAULT_FINGERPRINT_PATH)
+    sample_day = (datetime.now(UTC) - timedelta(days=2)).date()
     for hour, eq, bal in ((0, 1000, 1000), (4, 1015, 1000), (12, 1030, 1018)):
         record_equity_4h_sample(
             db, {**identity, "balance": bal, "equity": eq},
-            observed_at_utc=datetime(2026, 11, 13, hour, 2, tzinfo=UTC),
+            observed_at_utc=datetime(sample_day.year, sample_day.month, sample_day.day, hour, 2, tzinfo=UTC),
         )
     monkeypatch.setattr(server, "load_runtime_config", lambda: SimpleNamespace(db_path=db))
     monkeypatch.setattr(server.LIVE_ACCOUNT, "snapshot", lambda: {
@@ -345,5 +347,5 @@ def test_equity_history_http_returns_four_hour_samples(site, tmp_path, monkeypat
     assert len(data["sampled_points"]) == 3
     assert data["sampled_points"][1]["balance"] == 1000
     assert data["sampled_points"][1]["equity"] == 1015
-    assert "2026-11-13T08:00:00Z" in data["missing_buckets"]
+    assert f"{sample_day.isoformat()}T08:00:00Z" in data["missing_buckets"]
     assert data["trades"] == []
