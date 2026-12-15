@@ -29,7 +29,7 @@ NOW = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
 
 
 def test_reconciliation_matching_and_missingness_explanation(tmp_path: Path):
-    """Reconciliation matches candidate IDs, categorizes missingness, and verifies 0 observe broker calls."""
+    """Reconciliation matches candidate IDs, categorizes missingness, without inferring broker sends."""
     db_path = tmp_path / "journal.db"
     initialize(db_path)
 
@@ -77,12 +77,21 @@ def test_reconciliation_matching_and_missingness_explanation(tmp_path: Path):
             ("intent-003", "cand-003", "key-3", "BTCUSDm", "BUY", "0.01", "68000", "67000", "70000",
              "FILLED", NOW.isoformat(), "0.01", NOW.isoformat()),
         )
+        con.execute(
+            """INSERT INTO order_intents_v1(
+                intent_id, candidate_id, idempotency_key, symbol, side, volume,
+                entry, stop_loss, take_profit, state, created_at_utc, filled_volume, updated_at_utc
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("intent-003-retry", "cand-003", "key-3-retry", "BTCUSDm", "BUY", "0.01", "68000", "67000", "70000",
+             "CANCELLED", NOW.isoformat(), "0", NOW.isoformat()),
+        )
+
 
     report = reconcile_streams(db_path=db_path, research_candidates=research_candidates)
 
     assert report.total_research_candidates == 3
     assert report.total_observe_candidates == 1
-    assert report.total_broker_intents == 1
+    assert report.total_broker_intents == 2
     assert report.matched_candidate_count == 2
     assert report.broker_calls_in_observe is None
     assert report.audit_pass is None

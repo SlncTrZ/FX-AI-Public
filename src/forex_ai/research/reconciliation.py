@@ -9,7 +9,7 @@ Wing: research | Topic: reconciliation | Updated: 2026-11-02 15:45
 Nguyên tắc bắt buộc:
 - TUYỆT ĐỐI KHÔNG CỘNG DỒN returns/PnL của các tài khoản độc lập.
 - Giải thích missingness rõ ràng (risk cap, run mode, slippage, data age).
-- Khẳng định 0 broker order calls trong observe mode.
+- Không suy số lần gửi broker từ intent ghi trong DB.
 """
 from __future__ import annotations
 
@@ -74,8 +74,8 @@ def reconcile_streams(
     research_ids = {str(c["candidate_id"]): c for c in research_cands if "candidate_id" in c}
 
     observe_setups: dict[str, dict[str, Any]] = {}
-    broker_intents: dict[str, dict[str, Any]] = {}
-    observe_intents = 0
+    broker_candidate_ids: set[str] = set()
+    broker_intent_count = 0
     errors: list[str] = []
 
     if db_path.is_file():
@@ -91,28 +91,20 @@ def reconcile_streams(
 
             # 2. Đọc broker intents từ order_intents_v1
             try:
-                rows_brk = con.execute("SELECT * FROM order_intents_v1").fetchall()
-                for rb in rows_brk:
-                    cid = str(rb["candidate_id"])
-                    broker_intents[cid] = dict(rb)
-                    # Kiểm tra xem có intent nào sinh ra từ observe strategy không
-                    cand_row = con.execute("SELECT strategy_id FROM candidate_decisions WHERE candidate_id=?", (cid,)).fetchone()
-                    if cand_row:
-                        sid = str(cand_row["strategy_id"])
-                        admiss_row = con.execute("SELECT run_mode FROM admissibility_decisions_v1 WHERE candidate_id=?", (cid,)).fetchone()
-                        if admiss_row and str(admiss_row["run_mode"]) == "observe":
-                            observe_intents += 1
+                rows_brk = con.execute("SELECT candidate_id FROM order_intents_v1").fetchall()
+                broker_intent_count = len(rows_brk)
+                broker_candidate_ids = {str(row["candidate_id"]) for row in rows_brk}
             except Exception as exc:
                 errors.append(type(exc).__name__)
 
-    all_candidate_ids = set(research_ids.keys()) | set(observe_setups.keys()) | set(broker_intents.keys())
+    all_candidate_ids = set(research_ids.keys()) | set(observe_setups.keys()) | broker_candidate_ids
     missingness_counts: dict[str, int] = {}
     matched_count = 0
 
     for cid in all_candidate_ids:
         in_res = cid in research_ids
         in_obs = cid in observe_setups
-        in_brk = cid in broker_intents
+        in_brk = cid in broker_candidate_ids
 
         if in_res and (in_obs or in_brk):
             matched_count += 1
@@ -129,18 +121,18 @@ def reconcile_streams(
             missingness_counts["BROKER_EXECUTION_ONLY"] = missingness_counts.get("BROKER_EXECUTION_ONLY", 0) + 1
 
     notes = ["NOT_TESTED: broker send coverage and cash accounting are not supplied.",
-             f"OBSERVE_INTENTS:{observe_intents}"]
+             "NOT_TESTED: observe-mode attribution requires an intent-level, as-of decision join."]
     if not db_path.is_file():
         notes.append("UNKNOWN: DATABASE_ABSENT")
     if errors:
         notes.append("ERROR: " + ",".join(errors))
-    audit_pass = False if errors or observe_intents else None
+    audit_pass = False if errors else None
 
     return ReconciliationReport(
         timestamp_utc=now,
         total_research_candidates=len(research_ids),
         total_observe_candidates=len(observe_setups),
-        total_broker_intents=len(broker_intents),
+        total_broker_intents=broker_intent_count,
         matched_candidate_count=matched_count,
         missingness_breakdown=missingness_counts,
         broker_calls_in_observe=None,

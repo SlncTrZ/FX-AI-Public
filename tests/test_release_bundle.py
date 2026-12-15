@@ -164,8 +164,10 @@ class FakeSystemd(Runtime):
         if unit == OWNER and self.paths()["core"] in self.fail_on:
             raise RuntimeError("OWNER_START_FAILED")
 
-    def ctl(self, *args: str) -> str:
+    def ctl(self, *args: str, timeout: float = 90.0) -> str:
         action, *names = args
+        if action == "list-units":
+            return "\n".join(self.services)
         if action == "daemon-reload":
             return ""
         if action == "show":
@@ -808,7 +810,9 @@ def test_drain_stops_slow_readonly_research_oneshots_without_restarting_as_persi
         "forex-ai-execution-reconcile.service": "inactive",
     }
 
-    def fake_ctl(*args: str) -> str:
+    def fake_ctl(*args: str, timeout: float = 90.0) -> str:
+        if args[0] == "list-units":
+            return "\n".join(k for k, v in states.items() if v == "activating")
         if args[:3] == ("show", "-p", "Triggers"):
             timer = args[-1]
             return timer.replace(".timer", ".service")
@@ -829,3 +833,69 @@ def test_drain_stops_slow_readonly_research_oneshots_without_restarting_as_persi
     assert "forex-ai-signal-wall-research.service" in stopped
     assert "forex-ai-execution-reconcile.service" not in stopped
     assert rt._drained_persistent_services == []
+
+
+def test_drain_waits_for_standalone_operational_oneshot(tmp_path, monkeypatch):
+    rt = FakeSystemd(tmp_path / "home", tmp_path / "db", os_name="posix")
+    manual = "forex-ai-execution-reconcile.service"
+    entry = "forex-ai-execute-pending.service"
+    clock = [100.0]
+    stopped: set[str] = set()
+    states_read: list[str] = []
+
+    def fake_ctl(*args, timeout=90.0):
+        assert 0 < timeout <= 50
+        if args[0] == "list-units":
+            assert "activating" in args[1]
+            return manual if clock[0] < 101.0 else ""
+        if args[0] == "stop":
+            stopped.update(args[1:])
+            return ""
+        if args[:3] == ("show", "-p", "Type"):
+            assert args[-1] == manual
+            return "oneshot"
+        if args[:3] == ("show", "-p", "ActiveState"):
+            states_read.append(args[-1])
+            return "activating" if args[-1] == manual and clock[0] < 101.0 else "inactive"
+        raise AssertionError(args)
+
+    monkeypatch.setattr(rt, "ctl", fake_ctl)
+    monkeypatch.setattr("scripts.release_bundle.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("scripts.release_bundle.time.sleep", lambda n: clock.__setitem__(0, clock[0] + n))
+    rt.drain([])
+    assert clock[0] == 101.0
+    assert manual in states_read and manual not in stopped
+    assert entry in stopped
+
+
+def test_drain_rejects_systemctl_that_finishes_after_wall_budget(tmp_path, monkeypatch):
+    rt = FakeSystemd(tmp_path / "home", tmp_path / "db", os_name="posix")
+    clock = [0.0]
+    budgets: list[float] = []
+
+    def fake_ctl(*args, timeout=90.0):
+        budgets.append(timeout)
+        if args == ("stop", TIMER):
+            clock[0] += 31
+            return ""
+        # Even a successful result is not accepted after the release deadline.
+        clock[0] += 21
+        return ""
+
+    monkeypatch.setattr(rt, "ctl", fake_ctl)
+    monkeypatch.setattr("scripts.release_bundle.time.monotonic", lambda: clock[0])
+    with pytest.raises(RuntimeError, match="RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT"):
+        rt.drain([TIMER])
+    assert budgets == [50.0, 19.0]
+
+
+def test_pre_switch_check_rejects_newly_started_oneshot(tmp_path, monkeypatch):
+    rt = FakeSystemd(tmp_path / "home", tmp_path / "db", os_name="posix")
+    manual = "forex-ai-execution-reconcile.service"
+
+    def fake_ctl(*args, timeout=90.0):
+        return manual if args[0] == "list-units" else "oneshot"
+
+    monkeypatch.setattr(rt, "ctl", fake_ctl)
+    with pytest.raises(RuntimeError, match="RELEASE_ONESHOT_STARTED_AFTER_DRAIN"):
+        rt.verify_oneshots_quiet()

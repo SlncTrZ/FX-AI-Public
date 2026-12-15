@@ -7,6 +7,7 @@ its reviewed package dependency pin.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -221,7 +222,7 @@ class TwoPhaseMacroFlowStore(MacroFlowStore):
             con.execute("DELETE FROM macro_pass1_pending_v2 WHERE news_id=?", (news_id,))
 
     def record_pass1_asset(self, **kwargs) -> str:
-        from forex_ai.journal.db import log_audit_event
+        from forex_ai.journal.db import utc_now_parts
         from forex_ai.macro.two_pass import (
             EVENT_MACRO_FLOW_STAGE_CHANGED,
             EVENT_MACRO_PASS1_APPROVED,
@@ -240,6 +241,34 @@ class TwoPhaseMacroFlowStore(MacroFlowStore):
         now_iso = datetime.now(UTC).isoformat()
         imp_clean = to_probability(kwargs["impact_score"])
         conf_clean = to_probability(kwargs["direction_confidence"])
+        payload = {
+            "policy_version": POLICY_VERSION_V2,
+            "news_id": kwargs["news_id"],
+            "asset": norm_asset,
+            "macro_flow_id": flow_id,
+            "meteor_id": meteor_id,
+            "headline": sanitize_text(kwargs["headline"])[:220],
+            "source_title": sanitize_text(kwargs["source_title"])[:80],
+            "published_at_utc": pub_iso,
+            "ingested_at_utc": ing_iso,
+            "direction": normalize_direction(kwargs["direction"]),
+            "impact_score": imp_clean,
+            "direction_confidence": conf_clean,
+            "confidence_origin": kwargs.get("confidence_origin"),
+            "status": kwargs["status"],
+            "passed": bool(kwargs["passed"]),
+            "reason": sanitize_text(kwargs["reason"])[:160],
+            "model_fingerprint": kwargs["model_fingerprint"],
+            "latency_ms": int(kwargs["latency_ms"]),
+        }
+        events = [(EVENT_MACRO_PASS1_DECISION, payload)]
+        if kwargs["passed"]:
+            events.append((EVENT_MACRO_PASS1_APPROVED, payload))
+        events.append((EVENT_MACRO_FLOW_STAGE_CHANGED, {
+            "macro_flow_id": flow_id, "news_id": kwargs["news_id"], "asset": norm_asset,
+            "meteor_id": meteor_id, "candidate_id": None, "stage": stage,
+            "reason": sanitize_text(kwargs["reason"])[:160], "seq": 1,
+        }))
         with closing(self._connect()) as con:
             con.execute("BEGIN IMMEDIATE")
             try:
@@ -271,35 +300,20 @@ class TwoPhaseMacroFlowStore(MacroFlowStore):
                         stage, sanitize_text(kwargs["reason"])[:160], now_iso,
                     ),
                 )
+                # A failed audit insert leaves the original PENDING row retryable.
+                timestamp_utc, epoch_ms = utc_now_parts()
+                con.executemany(
+                    """INSERT INTO audit_events(
+                        timestamp_utc,epoch_ms,event_type,source,symbol,entity_id,payload_json
+                    ) VALUES(?,?,?,?,?,?,?)""",
+                    [(timestamp_utc, epoch_ms, event_type, source, norm_asset, flow_id,
+                      json.dumps(body, ensure_ascii=False, default=str)) for event_type, body in events],
+                )
                 con.commit()
             except Exception:
                 if con.in_transaction:
                     con.rollback()
                 raise
-        payload = {
-            "policy_version": POLICY_VERSION_V2,
-            "news_id": kwargs["news_id"],
-            "asset": norm_asset,
-            "macro_flow_id": flow_id,
-            "meteor_id": meteor_id,
-            "headline": sanitize_text(kwargs["headline"])[:220],
-            "source_title": sanitize_text(kwargs["source_title"])[:80],
-            "published_at_utc": pub_iso,
-            "ingested_at_utc": ing_iso,
-            "direction": normalize_direction(kwargs["direction"]),
-            "impact_score": imp_clean,
-            "direction_confidence": conf_clean,
-            "confidence_origin": kwargs.get("confidence_origin"),
-            "status": kwargs["status"],
-            "passed": bool(kwargs["passed"]),
-            "reason": sanitize_text(kwargs["reason"])[:160],
-            "model_fingerprint": kwargs["model_fingerprint"],
-            "latency_ms": int(kwargs["latency_ms"]),
-        }
-        log_audit_event(self.db_path, event_type=EVENT_MACRO_PASS1_DECISION, source=source, symbol=norm_asset, entity_id=flow_id, payload=payload)
-        if kwargs["passed"]:
-            log_audit_event(self.db_path, event_type=EVENT_MACRO_PASS1_APPROVED, source=source, symbol=norm_asset, entity_id=flow_id, payload=payload)
-        log_audit_event(self.db_path, event_type=EVENT_MACRO_FLOW_STAGE_CHANGED, source=source, symbol=norm_asset, entity_id=flow_id, payload={"macro_flow_id": flow_id, "news_id": kwargs["news_id"], "asset": norm_asset, "meteor_id": meteor_id, "candidate_id": None, "stage": stage, "reason": sanitize_text(kwargs["reason"])[:160], "seq": 1})
         return flow_id
 
     def _restore_pending(self, flow_id: str, **kwargs) -> None:

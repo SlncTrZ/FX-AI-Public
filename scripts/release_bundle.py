@@ -30,17 +30,19 @@ OWNER = "forex-ai-owner-gateway.service"
 EXTERNAL = "forex-ai-kronos.service"
 GATEWAYS = {OWNER, "forex-ai-lan-gateway.service"}
 ENTRY = "forex-ai-execute-pending.service"
-# Read-only LLM/D3 research oneshots can run >2 minutes (exceeding the 50s drain
-# window) and hold no broker/execution write state; stop them during cutover
-# drain while still letting operational/DB-writing oneshots finish cleanly.
+# These research oneshots can be interrupted without touching execution state.
+# Some persist research via SQLite; that is not the same as being read-only.
+# Let all other oneshots finish, including daily-audit's non-atomic output.
 STOPPABLE_RESEARCH_ONESHOTS = frozenset({
     "forex-ai-signal-wall-research.service",
     "forex-ai-h1-vision-5min.service",
     "forex-ai-experience-research.service",
-    "forex-ai-daily-audit.service",
     "forex-ai-market-intelligence.service",
     "forex-ai-steward-agent.service",
 })
+DRAIN_TIMEOUT_SECONDS = 50.0
+DRAIN_TIMEOUT = "RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT"
+BUSY_SERVICE_STATES = "active,activating,reloading,deactivating"
 DIRECTORIES = ("scripts", "src", "config", "deploy")
 # Explicit updater-lane signals. Both lanes that can be triggered without an
 # operator watching (scheduled timer and UI UPDATE NOW) must prove the same
@@ -391,11 +393,11 @@ class Runtime:
         self.state = self.marker.parent
         self.previous = self.state / "release-previous.json"
 
-    def ctl(self, *args: str) -> str:
+    def ctl(self, *args: str, timeout: float = 90.0) -> str:
         if self._os_name == 'nt':
             raise RuntimeError("RELEASE_SYSTEMCTL_UNAVAILABLE_ON_WINDOWS")
         return subprocess.check_output(["systemctl", "--user", *args], text=True,
-                                       stderr=subprocess.PIPE, timeout=90).strip()
+                                       stderr=subprocess.PIPE, timeout=timeout).strip()
 
     def active(self, kind: str) -> list[str]:
         if self._os_name == 'nt':
@@ -613,15 +615,54 @@ class Runtime:
                     raise RuntimeError("RELEASE_JOURNAL_BACKUP_INVALID")
             backup.chmod(0o600)
 
-    def scheduled(self, timers: list[str]) -> set[str]:
+    def scheduled(self, timers: list[str], *, control=None) -> set[str]:
         if self._os_name == 'nt':
             # A Windows timer task triggers the service task of the same stem.
             present = set(self._control.query_tasks())
             return {timer.removesuffix(".timer") + ".service" for timer in timers
                     if timer in present}
+        ctl = self.ctl if control is None else control
         return {service for timer in timers for service in
-                self.ctl("show", "-p", "Triggers", "--value", timer).split()
+                ctl("show", "-p", "Triggers", "--value", timer).split()
                 if service.endswith(".service")}
+
+    def _busy_oneshots(self, control) -> set[str]:
+        # An independently started oneshot is absent from timer Triggers and
+        # is often "activating" for its entire execution. The fx-ai-* release
+        # coordinators and external services are outside this managed set.
+        rows = control("list-units", f"--state={BUSY_SERVICE_STATES}", "--plain",
+                       "--no-legend", "forex-ai-*.service")
+        names = {line.split()[0] for line in rows.splitlines() if line.strip()}
+        oneshots = set()
+        for name in sorted(names - {EXTERNAL}):
+            unit_type = control("show", "-p", "Type", "--value", name)
+            if unit_type == "oneshot":
+                oneshots.add(name)
+            elif unit_type not in {"simple", "exec", "forking", "dbus",
+                                  "notify", "notify-reload", "idle"}:
+                raise RuntimeError("RELEASE_UNCLASSIFIED_BUSY_SERVICE:" + name)
+        return oneshots
+
+    def _remaining_drain(self, deadline: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(DRAIN_TIMEOUT)
+        return remaining
+
+    def _drain_ctl(self, deadline: float, *args: str) -> str:
+        try:
+            value = self.ctl(*args, timeout=self._remaining_drain(deadline))
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(DRAIN_TIMEOUT) from exc
+        self._remaining_drain(deadline)
+        return value
+
+    def verify_oneshots_quiet(self) -> None:
+        if self._os_name != "nt":
+            deadline = time.monotonic() + DRAIN_TIMEOUT_SECONDS
+            busy = self._busy_oneshots(lambda *args: self._drain_ctl(deadline, *args))
+            if busy:
+                raise RuntimeError("RELEASE_ONESHOT_STARTED_AFTER_DRAIN:" + ",".join(sorted(busy)))
 
     def drain(self, timers: list[str]) -> None:
         self._drained_persistent_services = []
@@ -634,35 +675,42 @@ class Runtime:
                     return
                 time.sleep(1)
             raise RuntimeError("RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT")
+        deadline = time.monotonic() + DRAIN_TIMEOUT_SECONDS
+
+        def ctl(*args: str) -> str:
+            return self._drain_ctl(deadline, *args)
+
         if timers:
-            self.ctl("stop", *timers)
-        services = sorted(self.scheduled(timers) | {ENTRY})
-        # Timer stops do not quiesce persistent workers. Let operational oneshots
-        # finish, but actively stop slow read-only research oneshots so they
-        # cannot starve the drain timeout during cutover or rollback.
-        persistent = [name for name in services if name == ENTRY or
-                      self.ctl("show", "-p", "Type", "--value", name) != "oneshot"]
-        research_oneshots = [
-            name for name in services
-            if name not in persistent and name in STOPPABLE_RESEARCH_ONESHOTS
-        ]
+            ctl("stop", *timers)
+        scheduled = self.scheduled(timers, control=ctl) | {ENTRY}
+        persistent = {name for name in scheduled if name == ENTRY or
+                      ctl("show", "-p", "Type", "--value", name) != "oneshot"}
         # Save the running set before stop, which can fail after stopping some units.
         self._drained_persistent_services = [
-            name for name in persistent if name != ENTRY and
-            self.ctl("show", "-p", "ActiveState", "--value", name)
+            name for name in sorted(persistent - {ENTRY}) if
+            ctl("show", "-p", "ActiveState", "--value", name)
             in ("active", "activating", "reloading")
         ]
-        stop_targets = [*persistent, *research_oneshots]
-        try:
-            self.ctl("stop", *stop_targets)
-        except subprocess.CalledProcessError:
-            pass
-        for _ in range(50):
-            if all(self.ctl("show", "-p", "ActiveState", "--value", name)
-                   in ("inactive", "failed") for name in services):
-                return
-            time.sleep(1)
-        raise RuntimeError("RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT")
+
+        def stop(targets: set[str]) -> None:
+            if targets:
+                try:
+                    ctl("stop", *sorted(targets))
+                except subprocess.CalledProcessError:
+                    # Verify quiescence below even when stop fails partway through.
+                    pass
+
+        stop(persistent)
+        while True:
+            busy = self._busy_oneshots(ctl)
+            stop(busy & STOPPABLE_RESEARCH_ONESHOTS)
+            if all(ctl("show", "-p", "ActiveState", "--value", name)
+                   in ("inactive", "failed") for name in sorted(scheduled | busy)):
+                # Re-read inventory to catch manual starts during the preceding
+                # per-unit state checks. Also recheck just before alias movement.
+                if not self._busy_oneshots(ctl):
+                    return
+            time.sleep(min(1.0, self._remaining_drain(deadline)))
 
     def stop_services(self, services: list[str]) -> None:
         if self._os_name == 'nt':
@@ -1131,6 +1179,7 @@ class Runtime:
         self.check_journal(record["old"], record["new"])
         before = self.start_times(record["services"])
         self.stop_services(record["services"])
+        self.verify_oneshots_quiet()
         self.switch(record["old"])
         self.restart(record["services"])
         bundle = self.verify(record["old"], record["services"], record["timers"], before)
@@ -1311,6 +1360,7 @@ class Runtime:
                 self.preserve_ui_config(Path(old["core"]), Path(paths["core"]))
                 switched = True
                 self.stop_services(services)
+                self.verify_oneshots_quiet()
                 self.switch(paths)
                 self.sync_systemd_units(Path(old["core"]), Path(paths["core"]), record)
                 timers, services = self._target_units(record)

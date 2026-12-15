@@ -172,3 +172,32 @@ def test_receipt_failure_rolls_back_dedupe_and_retry_is_atomic(db, research):
     assert ingest_news(db, payload, now=NOW)["status"] == "DUPLICATE"
     assert _count(db, "SELECT COUNT(*) FROM audit_events") == 1
     assert _count(db, "SELECT COUNT(*) FROM macro_pass1_pending_v2") == (0 if research else 1)
+
+
+def test_pass1_approval_audit_failure_preserves_pending_for_retry(db):
+    import sqlite3
+    from contextlib import closing
+
+    news_id = ingest_news(db, _payload(), now=NOW)["news_id"]
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("""CREATE TRIGGER interrupt_pass1_approval BEFORE INSERT ON audit_events
+                       WHEN NEW.event_type='MACRO_PASS1_APPROVED' AND NEW.symbol='XAUUSD'
+                       BEGIN SELECT RAISE(ABORT, 'approval interrupted'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="approval interrupted"):
+        run_cycle(db, _FakeProvider(), now=NOW + timedelta(minutes=3))
+
+    assert _count(db, "SELECT COUNT(*) FROM macro_pass1_pending_v2 WHERE news_id=?", news_id) == 1
+    assert _count(db, "SELECT COUNT(*) FROM macro_flows_v2 WHERE news_id=? AND asset='XAUUSD'"
+                      " AND pass1_status='PENDING'", news_id) == 1
+    assert _count(db, "SELECT COUNT(*) FROM audit_events WHERE symbol='XAUUSD'"
+                      " AND event_type LIKE 'MACRO_PASS1_%'") == 0
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("DROP TRIGGER interrupt_pass1_approval")
+
+    assert run_cycle(db, _FakeProvider(), now=NOW + timedelta(minutes=6)) == 1
+    assert run_cycle(db, _FakeProvider(), now=NOW + timedelta(minutes=10)) == 0
+    assert _count(db, "SELECT COUNT(*) FROM macro_pass1_pending_v2 WHERE news_id=?", news_id) == 0
+    assert _count(db, "SELECT COUNT(*) FROM audit_events WHERE event_type='MACRO_PASS1_APPROVED'"
+                      " AND symbol='XAUUSD'") == 1
+    assert _count(db, "SELECT COUNT(*) FROM audit_events WHERE event_type='MACRO_PASS1_DECISION'"
+                      " AND symbol='XAUUSD'") == 1

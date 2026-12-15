@@ -27,12 +27,13 @@ EVENT_KEYS = ("ENG", "PIN", "STAR", "INS", "BOS", "SWP", "FVG")
 UTC = timezone.utc
 
 
-def _parse(document: Any) -> tuple[str, float, float]:
+def _parse_with_provenance(document: Any) -> tuple[str, float, float, bool]:
     """Parse decision provider classification response.
     
     Tolerates downstream models without full calibrated distributions (e.g. LAYA
     or uncalibrated router) by synthesizing a valid probability distribution
-    from confidence instead of raising INVALID_PROBABILITIES.
+    from confidence instead of raising INVALID_PROBABILITIES. The final flag
+    requires independently supplied confidence and a complete distribution.
     """
     if not isinstance(document, dict):
         raise ValueError("INVALID_RESPONSE")
@@ -56,6 +57,7 @@ def _parse(document: Any) -> tuple[str, float, float]:
         conf_val = float(confidence) if (
             isinstance(confidence, (int, float)) and math.isfinite(confidence) and 0 <= float(confidence) <= 1
         ) else None
+        supplied_confidence = conf_val is not None and type(confidence) in (int, float)
 
         probs = answer.get("probabilities")
         if isinstance(probs, dict):
@@ -66,13 +68,13 @@ def _parse(document: Any) -> tuple[str, float, float]:
             if all_present:
                 values = [float(probs[k]) for k in VALID_CHOICES]
                 total = sum(values)
-                if total > 0:
+                if math.isfinite(total) and total > 0:
                     probs_norm = {k: float(probs[k]) / total for k in VALID_CHOICES}
                     if probs_norm[choice] + 1e-6 < max(probs_norm.values()):
                         raise ValueError("INVALID_PROBABILITIES")
                     if conf_val is None:
                         conf_val = probs_norm[choice]
-                    return choice, round(conf_val, 5), round(probs_norm[choice], 5)
+                    return choice, round(conf_val, 5), round(probs_norm[choice], 5), supplied_confidence
 
         # Relaxed parser: synthesize valid probabilities distribution from confidence
         # when downstream model does not supply complete or calibrated probabilities
@@ -85,9 +87,15 @@ def _parse(document: Any) -> tuple[str, float, float]:
         p_choice = max(conf_val, 0.25)
         rem = (1.0 - p_choice) / (len(VALID_CHOICES) - 1)
         synth_probs = {k: (p_choice if k == choice else rem) for k in VALID_CHOICES}
-        return choice, round(conf_val, 5), round(synth_probs[choice], 5)
+        return choice, round(conf_val, 5), round(synth_probs[choice], 5), False
 
     raise ValueError("MISSING_SIGNAL")
+
+
+def _parse(document: Any) -> tuple[str, float, float]:
+    """Return diagnostic display scores, including fallback scores."""
+    choice, confidence, probability, _ = _parse_with_provenance(document)
+    return choice, confidence, probability
 
 
 def evidence_packet(wall: dict) -> dict:

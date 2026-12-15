@@ -28,9 +28,12 @@ from typing import Callable, Mapping
 from forex_ai.advisory.decision_provider import DecisionProviderProtocol, GateUnavailable, review_timeout_kwargs
 from forex_ai.advisory.usage import measured_usage
 from forex_ai.journal.db import log_audit_event, session
-from forex_ai.market.signal_wall_decision import _parse
+from forex_ai.market.signal_wall_decision import _parse_with_provenance
 
 POLICY = "strategy-conditions-observe-v1"
+# Keep the dashboard protocol, but rotate fingerprints so the first new
+# snapshot cannot match reviews from the permissive parser.
+_SCORE_EVIDENCE_POLICY = "provider-confidence-and-distribution-v1"
 EVENT = "STRATEGY_CONDITION_REVIEW"
 TRIGGER_RATIO = .40
 UTC = timezone.utc
@@ -111,7 +114,8 @@ def evaluate_conditions(wall: dict, strategy_id: str, side: str, *,
     # four legitimate observations before requesting costly model inference.
     eligible = bool(wall.get("market_state") == "ACTIVE" and
                     available >= 4 and ratio >= TRIGGER_RATIO)
-    signature = {"policy": POLICY, "symbol": wall["symbol"], "strategy_id":strategy_id,
+    signature = {"policy": POLICY, "score_evidence_policy": _SCORE_EVIDENCE_POLICY,
+                 "symbol": wall["symbol"], "strategy_id":strategy_id,
                  "side":side, "checks":checks}
     digest = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
     return {"policy_version":POLICY, "symbol":wall["symbol"],
@@ -264,6 +268,7 @@ def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProvid
             compatible = (stored.get("evaluation_policy") == evaluation_policy
                           and stored.get("input_fingerprint") == input_fp
                           and stored.get("model_fingerprint") == model_fp
+                          and stored.get("score_evidence_policy") == _SCORE_EVIDENCE_POLICY
                           and 0 <= age)
             # Reviewed low-confidence results are just as immutable as high ones.
             if compatible and stored.get("status") == "REVIEWED":
@@ -274,6 +279,7 @@ def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProvid
             pass
 
     choice, confidence, probability = None, None, None
+    provider_scores = False
     status = "D3_UNAVAILABLE"
     usage = measured_usage({}, source="NO_PROVIDER_CALL")
     used_model = None
@@ -309,14 +315,14 @@ def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProvid
             else:
                 doc = provider.decide_questions(state=state, questions=questions,
                                                 **review_timeout_kwargs(provider.decide_questions, timeout_override))
-            choice, confidence, probability = _parse(doc)
+            choice, confidence, probability, provider_scores = _parse_with_provenance(doc)
             status = "REVIEWED"
         except GateUnavailable as exc:
             reason = str(exc)
             error_code = reason if reason.startswith("D3_") and reason.isascii() and reason.replace("_", "").isalnum() and len(reason) <= 64 else "D3_UNAVAILABLE"
         except (ValueError, TypeError, OverflowError):
             error_code = "D3_INVALID_REVIEW"
-    confirmed = bool(status == "REVIEWED" and choice ==
+    confirmed = bool(status == "REVIEWED" and provider_scores and choice ==
                      ("BULLISH" if evidence["side"] == "BUY" else "BEARISH") and
                      confidence is not None and probability is not None and
                      confidence >= confidence_floor and probability >= confidence_floor)
@@ -337,6 +343,9 @@ def review_conditions(db_path: Path, *, evidence: dict, provider: DecisionProvid
               "model_fingerprint": model_fp, "used_model": used_model, **usage,
               "status": status, "error_code": error_code, "choice": choice,
               "confidence": confidence, "choice_probability": probability,
+              "score_evidence_policy": _SCORE_EVIDENCE_POLICY,
+              "score_provenance": ("PROVIDER_CONFIDENCE_AND_DISTRIBUTION" if provider_scores
+                                   else "DIAGNOSTIC_ONLY" if status == "REVIEWED" else "UNAVAILABLE"),
               "confirmed": confirmed}
     log_audit_event(db_path, event_type=EVENT, source="condition_observer",
                     symbol=evidence["symbol"], entity_id=identity, payload=result)

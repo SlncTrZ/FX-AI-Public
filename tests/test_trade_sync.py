@@ -95,6 +95,35 @@ def test_sync_trades_from_deals(tmp_path):
         assert linked["initial_risk_amount"] == "5"
         assert linked["risk_evidence_status"] == "LINKED"
 
+    # A late reconciliation attaches a second intent without changing any deal.
+    with connect(db_file) as con:
+        con.execute("INSERT INTO order_intents_v1 VALUES('b',101,'2023-11-14T22:13:20Z','id-b','FILLED')")
+    before_correction = datetime.now(timezone.utc)
+    assert sync_trades_from_deals(db_file) == 1
+    assert sync_trades_from_deals(db_file) == 0
+    with connect(db_file) as con:
+        corrected = con.execute("SELECT * FROM trades").fetchone()
+        unavailable = json.loads(corrected["payload_json"])
+        assert unavailable["risk_evidence_status"] == "UNAVAILABLE"
+        assert "initial_risk_amount" not in unavailable
+        assert unavailable["deals_known_at_utc"] == previous["outcome_known_at_utc"]
+        assert unavailable["deals_sha256"] == linked["deals_sha256"]
+        assert datetime.fromisoformat(unavailable["outcome_known_at_utc"]) >= before_correction
+        for field in ("gross_pnl", "net_pnl", "commission", "swap", "entry_price", "exit_price", "close_time"):
+            assert corrected[field] == rows[0][field]
+        con.execute("DELETE FROM order_intents_v1 WHERE intent_id='id-b'")
+
+    # Resolving the ambiguity lets the same settled deals acquire risk evidence again.
+    before_relink = datetime.now(timezone.utc)
+    assert sync_trades_from_deals(db_file) == 1
+    assert sync_trades_from_deals(db_file) == 0
+    with connect(db_file) as con:
+        relinked = json.loads(con.execute("SELECT payload_json FROM trades").fetchone()[0])
+        assert relinked["deals_known_at_utc"] == previous["outcome_known_at_utc"]
+        assert datetime.fromisoformat(relinked["outcome_known_at_utc"]) >= before_relink
+        assert relinked["initial_risk_amount"] == "5"
+        assert relinked["risk_evidence_status"] == "LINKED"
+
 
 def test_reversal_reopens_position_and_only_settles_when_flat(tmp_path):
     import json

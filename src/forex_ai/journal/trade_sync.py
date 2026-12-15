@@ -7,6 +7,7 @@ import hashlib
 import math
 from datetime import datetime, timezone
 from decimal import Decimal
+from itertools import groupby
 
 from forex_ai.journal.db import connect
 
@@ -40,37 +41,43 @@ def _position_volumes(deals):
     return (entries, exits, open_volume) if entries else None
 
 
-def _initial_risk(con, pos_id):
-    # A broker ticket can be attached by reconciliation after the deals settle.
-    # Never assign one intent's risk to an ambiguous multi-intent position.
+def _initial_risks(con):
+    # Reconciliation can attach another intent after settlement. Use one
+    # snapshot query, rather than rescanning the full intent/risk history per position.
     rows = con.execute("""
-        SELECT candidate_id, created_at_utc FROM order_intents_v1
-        WHERE broker_position_ticket=? LIMIT 2
-    """, (pos_id,)).fetchall()
-    if len(rows) != 1:
-        return None
-    try:
-        intent_at = datetime.fromisoformat(rows[0]["created_at_utc"])
-        if intent_at.tzinfo is None:
-            return None
-        # SQLite julianday rounds to milliseconds; keep full timestamp precision.
-        evidence = [
-            (datetime.fromisoformat(row["created_at_utc"]), row["payload_json"])
-            for row in con.execute("""
-                SELECT created_at_utc, payload_json FROM risk_decisions_v1
-                WHERE candidate_id=? AND approved=1
-            """, (rows[0]["candidate_id"],))
-        ]
-        latest = max((at for at, _ in evidence if at <= intent_at), default=None)
-        eligible = [raw for at, raw in evidence if at == latest]
-        if len(eligible) != 1:
-            return None
-        amount = json.loads(eligible[0])["projected_loss_account_currency"]
-        if not isinstance(amount, bool) and math.isfinite(float(amount)) and float(amount) > 0:
-            return str(amount)
-    except (KeyError, TypeError, ValueError, OverflowError):
-        pass
-    return None
+        WITH unique_intents AS (
+            SELECT broker_position_ticket AS position_id,
+                   MIN(candidate_id) AS candidate_id,
+                   MIN(created_at_utc) AS intent_created_at
+            FROM order_intents_v1
+            WHERE broker_position_ticket > 0
+            GROUP BY broker_position_ticket
+            HAVING COUNT(*) = 1
+        )
+        SELECT i.position_id, i.intent_created_at, r.created_at_utc, r.payload_json
+        FROM unique_intents i JOIN risk_decisions_v1 r
+          ON r.candidate_id = i.candidate_id AND r.approved = 1
+        ORDER BY i.position_id
+    """)
+    amounts = {}
+    for pos_id, evidence_rows in groupby(rows, key=lambda row: row["position_id"]):
+        try:
+            evidence = list(evidence_rows)
+            intent_at = datetime.fromisoformat(evidence[0]["intent_created_at"])
+            if intent_at.tzinfo is None:
+                continue
+            # SQLite julianday rounds to milliseconds; retain full timestamp precision.
+            parsed = [(datetime.fromisoformat(row["created_at_utc"]), row["payload_json"]) for row in evidence]
+            latest = max((at for at, _ in parsed if at <= intent_at), default=None)
+            eligible = [raw for at, raw in parsed if at == latest]
+            if len(eligible) != 1:
+                continue
+            amount = json.loads(eligible[0])["projected_loss_account_currency"]
+            if not isinstance(amount, bool) and math.isfinite(float(amount)) and float(amount) > 0:
+                amounts[pos_id] = str(amount)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return amounts
 
 
 def sync_trades_from_deals(db_path) -> int:
@@ -95,6 +102,7 @@ def sync_trades_from_deals(db_path) -> int:
 
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         can_link = {"order_intents_v1", "risk_decisions_v1"} <= tables
+        risks = _initial_risks(con) if can_link else {}
         synced = 0
         for pos_id, symbol in closed_pos_rows:
             # Check if trade already exists
@@ -132,21 +140,25 @@ def sync_trades_from_deals(db_path) -> int:
                     )
                 continue
             if previous.get("deals_sha256") == evidence_hash and previous.get("position_lifecycle") == "CLOSED":
-                if can_link and "initial_risk_amount" not in previous and not any(d["entry"] == 2 for d in deals):
-                    amount = _initial_risk(con, pos_id)
-                    if amount is not None:
-                        # The R outcome is not knowable until the link is observed.
-                        # Preserve the original deals timestamp for audit, without
-                        # backdating evidence for as-of consumers.
-                        previous["deals_known_at_utc"] = previous.get("outcome_known_at_utc")
-                        previous.update(
-                            initial_risk_amount=amount,
-                            risk_evidence_status="LINKED",
-                            outcome_known_at_utc=datetime.now(timezone.utc).isoformat(),
-                        )
-                        con.execute("UPDATE trades SET payload_json=? WHERE id=?",
-                                    (json.dumps(previous, ensure_ascii=False), existing["id"]))
-                        synced += 1
+                # Deal bytes alone cannot prove that the previously attributed risk is
+                # still unique: reconciliation can attach another intent after settlement.
+                amount = risks.get(pos_id) if not any(d["entry"] == 2 for d in deals) else None
+                status = "LINKED" if amount is not None else "UNAVAILABLE"
+                stale_amount = "initial_risk_amount" in previous if amount is None else previous.get("initial_risk_amount") != amount
+                if stale_amount or previous.get("risk_evidence_status") != status:
+                    # Advance only the evidence clock; leave raw deal P&L and close_time intact.
+                    previous.setdefault("deals_known_at_utc", previous.get("outcome_known_at_utc"))
+                    previous.update(
+                        risk_evidence_status=status,
+                        outcome_known_at_utc=datetime.now(timezone.utc).isoformat(),
+                    )
+                    if amount is None:
+                        previous.pop("initial_risk_amount", None)
+                    else:
+                        previous["initial_risk_amount"] = amount
+                    con.execute("UPDATE trades SET payload_json=? WHERE id=?",
+                                (json.dumps(previous, ensure_ascii=False), existing["id"]))
+                    synced += 1
                 continue
 
             entries, exits, _ = lifecycle
@@ -180,7 +192,7 @@ def sync_trades_from_deals(db_path) -> int:
                 "comment": last_exit["comment"] or first_entry["comment"],
             }
 
-            amount = _initial_risk(con, pos_id) if can_link and not has_reversal else None
+            amount = risks.get(pos_id) if not has_reversal else None
             payload["risk_evidence_status"] = "UNAVAILABLE"
             if amount is not None:
                 payload["initial_risk_amount"] = amount
