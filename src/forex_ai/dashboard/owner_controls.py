@@ -378,6 +378,7 @@ def apply_instance_config(
     """
     from forex_ai.dashboard.strategy_controls import (
         _atomic_write,
+        _wait_for_strategy_ack,
         read_strategy_controls,
         strategy_mode_lock,
     )
@@ -751,27 +752,9 @@ def apply_instance_config(
             if ack_verifier is not None:
                 ack_ok, ack_details = ack_verifier(after_snap, active)
             else:
-                deadline = time.monotonic() + timeout_s
-                while True:
-                    cur = read_strategy_controls(db_path=db, path=active)
-                    if cur["applied"] and cur["revision"] == after_snap.fingerprint:
-                        ack_ok = True
-                        break
-                    # Immediate mismatch if any worker ACKed a newer timestamp with wrong revision
-                    mismatched = [
-                        w
-                        for w, info in cur.get("workers", {}).items()
-                        if info.get("revision") and info.get("revision") != after_snap.fingerprint and info.get("revision") != before_snap.fingerprint
-                    ]
-                    if mismatched:
-                        ack_details = {"mismatched_workers": mismatched, "workers": cur.get("workers")}
-                        ack_ok = False
-                        break
-                    if time.monotonic() >= deadline:
-                        ack_details = {"reason": "ACK_TIMEOUT_OR_MISMATCH", "workers": cur.get("workers")}
-                        ack_ok = False
-                        break
-                    time.sleep(0.05)
+                ack_ok, ack_details = _wait_for_strategy_ack(
+                    db=db, active=active, previous=before_snap.fingerprint, target=after_snap.fingerprint,
+                    timeout_s=timeout_s, clock=time)
 
             if not ack_ok:
                 with durable_config_update(active, previous, revision=before_snap.fingerprint):

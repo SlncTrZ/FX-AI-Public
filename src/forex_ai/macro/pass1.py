@@ -103,27 +103,32 @@ def parse_d3_results(doc: dict) -> dict[str, Any]:
                 return val
         return None
 
-    def get_choice_and_conf(ans: Any) -> tuple[str, float | None]:
+    def get_choice_and_conf(ans: Any) -> tuple[str, float | None, str | None]:
         if not isinstance(ans, dict):
-            return "NONE", None
+            return "NONE", None, None
         direction = normalize_direction(ans.get("choice"))
         conf = to_probability(ans.get("confidence"))
-        if conf is None and isinstance(ans.get("probabilities"), dict):
+        if conf is not None:
+            return direction, conf, "provider-confidence-v1"
+        if ans.get("confidence") is None and isinstance(ans.get("probabilities"), dict):
             raw_choice = str(ans.get("choice") or "")
-            conf = to_probability(ans["probabilities"].get(raw_choice) or ans["probabilities"].get(direction))
-        return direction, conf
+            probabilities = ans["probabilities"]
+            conf = to_probability(probabilities.get(raw_choice, probabilities.get(direction)))
+            if conf is not None:
+                return direction, conf, "provider-distribution-v1"
+        return direction, None, None
 
     fields = {}
     decisions = {}
     legacy_bias = {"BUY": "BULLISH", "SELL": "BEARISH", "NONE": "NEUTRAL"}
     for key, asset in MACRO_SYMBOLS.items():
         rel = get_score(answers.get(f"{key}_relevance"))
-        direction, conf = get_choice_and_conf(answers.get(f"{key}_bias"))
+        direction, conf, origin = get_choice_and_conf(answers.get(f"{key}_bias"))
         passed, reason = evaluate_pass1_gate(direction=direction, impact_score=rel, direction_confidence=conf)
         fields.update({f"{key}_relevance": rel or 0.0, f"{key}_bias": legacy_bias[direction],
                        f"{key}_direction": direction, f"{key}_direction_confidence": conf})
         decisions[key] = dict(asset=asset, direction=direction, impact_score=rel,
-                              direction_confidence=conf, passed=passed, reason=reason)
+                              direction_confidence=conf, confidence_origin=origin, passed=passed, reason=reason)
     impact_score = max(d["impact_score"] or 0.0 for d in decisions.values())
     if impact_score >= 0.75:
         level = "CRITICAL"
@@ -201,6 +206,7 @@ def run_cycle(db_path: Any, provider: Any, *, now: datetime | None = None) -> in
                 direction=str(p1.get("direction") or "NONE"),
                 impact_score=p1.get("impact_score"),
                 direction_confidence=p1.get("direction_confidence"),
+                confidence_origin=p1.get("confidence_origin"),
                 status=status, passed=bool(p1.get("passed")) and status == "REVIEWED",
                 reason=str(p1.get("reason") or status), model_fingerprint=model_fp,
                 latency_ms=latency_ms, source="fx_news",

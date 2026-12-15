@@ -103,3 +103,76 @@ def test_only_transient_provider_failures_are_retried(tmp_path, reason, status):
     assert result is not None
     assert result['status'] == status
     assert result['confidence'] is None
+
+
+def test_retry_waits_after_long_timeout(tmp_path):
+    db = tmp_path / "late.db"
+    initialize(db)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    candidate = CandidateEnvelope("late", "corr", "s", "1", "XAUUSD", "BUY",
+                                  100, 90, 120, now, 1, now + timedelta(minutes=5), "ev", "m")
+    queue = CandidateAdvisoryQueue(db)
+    queue.enqueue(candidate, evidence={}, now_utc=now)
+
+    class Provider:
+        protocol_name = "decision_v1"
+        def decide_questions(self, state, questions):
+            raise GateUnavailable("D3_PROVIDER_TIMEOUT")
+
+    provider: Any = Provider()
+    finish = now + timedelta(seconds=45)
+    queue.run_once(provider=provider, now_utc=now, clock=lambda: finish)
+    result = queue.get("late")
+    assert result is not None
+    assert result["assessed_at_utc"] == finish.isoformat()
+    assert result["next_retry_at_utc"] == (finish + timedelta(seconds=10)).isoformat()
+    assert queue.run_once(provider=provider, now_utc=finish) is None
+
+
+@pytest.mark.parametrize("outcome", ["success", "auth", "timeout", "no_route", "client"])
+def test_candidate_prefilters_chain_without_replaying_failed_chain(tmp_path, monkeypatch, outcome):
+    from forex_ai.advisory.decision_provider import UniversalDecisionProvider
+
+    db = tmp_path / "chain.db"
+    initialize(db)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    candidate = CandidateEnvelope("chain", "corr", "s", "1", "XAUUSD", "BUY",
+                                  100, 90, 120, now, 1, now + timedelta(minutes=5), "ev", "m")
+    queue = CandidateAdvisoryQueue(db)
+    queue.enqueue(candidate, evidence={}, now_utc=now)
+    calls = []
+
+    def fake_post(self, state, questions, *, timeout_override):
+        calls.append(self.model)
+        assert 0 < timeout_override <= 8
+        if outcome == "client":
+            import httpx
+            from forex_ai.advisory.decision_provider import _classify_http_status
+            _classify_http_status(httpx.Response(422))
+        if outcome == "auth":
+            raise GateUnavailable("D3_PROVIDER_AUTH_ERROR")
+        if outcome == "timeout":
+            raise GateUnavailable("D3_PROVIDER_TIMEOUT")
+        return {"action": {"choice": "support", "confidence": .76}}
+
+    monkeypatch.setattr(UniversalDecisionProvider, "_post_questions", fake_post)
+    incompatible = UniversalDecisionProvider(endpoint="https://skip.invalid", model="skip",
+                                             protocol="systemone_v1", api_key="fake")
+    compatible = UniversalDecisionProvider(endpoint="https://valid.invalid", model="valid", api_key="fake")
+    routes = (incompatible,) if outcome == "no_route" else (incompatible, compatible)
+    provider = UniversalDecisionProvider(endpoint="https://primary.invalid", model="primary",
+                                         protocol="systemone_v1", api_key="fake",
+                                         fallback_providers=routes, total_timeout_budget_seconds=8)
+    queue.run_once(provider=provider, now_utc=now)
+    result = queue.get("chain")
+    assert result is not None
+    assert calls == ([] if outcome == "no_route" else ["valid"])
+    if outcome == "success":
+        assert result["status"] == "COMPLETED" and result["confidence"] == .76
+        assert result["fallback_used"] and result["model_name"] == "valid"
+        assert result["model_fingerprint"] == compatible.fingerprint
+        assert result["protocol"] == "decision_v1"
+        assert result["fallback_reason"] == "CONFIDENCE_PROVENANCE_UNAVAILABLE"
+    else:
+        assert result["confidence"] is None
+        assert result["status"] == ("PENDING" if outcome == "timeout" else "UNAVAILABLE")

@@ -4,6 +4,7 @@ from contextlib import closing
 import os
 import shutil
 import sqlite3
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -33,7 +34,7 @@ class OpsHealth:
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=5000")
     return con
@@ -165,29 +166,50 @@ def ensure_disk_headroom(db_path: Path, *, min_free_bytes: int = 512 * 1024 * 10
 
 def _discard_sqlite_files(base: Path) -> None:
     """Xoá base và mọi sidecar WAL của nó để không bỏ lại rác khi backup thất bại."""
-    for suffix in ("", "-shm", "-wal"):
+    for suffix in ("", "-shm", "-wal", "-journal"):
         base.with_name(base.name + suffix).unlink(missing_ok=True)
+
+
+def _validate_backup(con: sqlite3.Connection) -> None:
+    from forex_ai.journal.db import SCHEMA_VERSION
+    from forex_ai.journal.migrations import assert_connection_compatible
+    from forex_ai.risk.account_guard import assert_account_matches
+
+    assert_connection_compatible(con, expected_version=SCHEMA_VERSION, allow_uninitialized=False)
+    snapshot = con.execute(
+        "SELECT login,server,currency FROM accounts ORDER BY snapshot_id DESC LIMIT 1"
+    ).fetchone()
+    if snapshot is None:
+        raise RuntimeError("BACKUP_ACCOUNT_SNAPSHOT_MISSING")
+    assert_account_matches(dict(snapshot), require_binding=True)
 
 
 def backup_database(source: Path, destination: Path) -> Path:
     if source.resolve() == destination.resolve():
         raise ValueError("backup destination must differ from source")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    tmp = destination.with_name(destination.name + ".tmp")
-    _discard_sqlite_files(tmp)
-    src = sqlite3.connect(source, timeout=10)
-    dst = sqlite3.connect(tmp)
+    if not source.is_file():
+        raise FileNotFoundError("BACKUP_SOURCE_MISSING")
+    if any(destination.with_name(destination.name + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        raise RuntimeError("BACKUP_DESTINATION_IN_USE")
+    # Each writer owns its staging file; keep the legacy forex-*.db.tmp
+    # suffix so crash leftovers are still covered by the stale-file sweeper.
+    with tempfile.NamedTemporaryFile(
+        dir=destination.parent, prefix=destination.stem + ".",
+        suffix=destination.suffix + ".tmp", delete=False,
+    ) as staging:
+        tmp = Path(staging.name)
     try:
-        try:
-            src.backup(dst)
-            dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            result = str(dst.execute("PRAGMA integrity_check").fetchone()[0])
-            if result != "ok":
-                raise RuntimeError(f"BACKUP_INTEGRITY_FAILED:{result}")
-            dst.commit()
-        finally:
-            dst.close()
-            src.close()
+        with closing(_connect_readonly(source)) as src:
+            _validate_backup(src)
+            with closing(sqlite3.connect(tmp)) as dst:
+                dst.row_factory = sqlite3.Row
+                src.backup(dst)
+                dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                result = str(dst.execute("PRAGMA integrity_check").fetchone()[0])
+                if result != "ok":
+                    raise RuntimeError(f"BACKUP_INTEGRITY_FAILED:{result}")
+                _validate_backup(dst)
         os.replace(tmp, destination)
     except BaseException:
         _discard_sqlite_files(tmp)
@@ -196,7 +218,7 @@ def backup_database(source: Path, destination: Path) -> Path:
 
 
 def verify_database(path: Path) -> str:
-    with _connect_readonly(path) as con:
+    with closing(_connect_readonly(path)) as con:
         return str(con.execute("PRAGMA integrity_check").fetchone()[0])
 
 

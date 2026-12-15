@@ -770,3 +770,30 @@ def test_retire_only_predecessor_units_and_restore_on_rollback(tmp_path):
     assert all((user / name).read_bytes() == b'prior' for name in (timer, service))
     if os.name != 'nt':
         assert link.is_symlink() and link.read_bytes() == b'prior'
+
+
+@pytest.mark.parametrize("has_previous", [True, False])
+def test_final_entry_failure_restores_exact_previous_pointer(runtime, monkeypatch, tmp_path, has_previous):
+    rt, old, new = runtime
+    predecessor, _ = staged(tmp_path / "predecessor", "v0.1.2")
+    if has_previous:
+        rt.previous.parent.mkdir(parents=True, exist_ok=True)
+        rt.previous.write_text(json.dumps(predecessor))
+    original = rt.finish_fenced_entry
+
+    def fail_once(record, paths):
+        if paths == new:
+            assert json.loads(rt.previous.read_text()) == old
+            raise RuntimeError("INJECTED_ENTRY_FAILURE")
+        original(record, paths)
+
+    monkeypatch.setattr(rt, "finish_fenced_entry", fail_once)
+    with pytest.raises(RuntimeError, match="RELEASE_ROLLED_BACK:INJECTED_ENTRY_FAILURE"):
+        rt.change(new, rollback=False)
+    assert rt.paths() == old and not rt.marker.exists()
+    assert rt.events[-1] == "RELEASE_ROLLBACK:v0.1.3"
+    if has_previous:
+        assert json.loads(rt.previous.read_text()) == predecessor
+        assert rt.change(None, rollback=True)["release_tag"] == "v0.1.2"
+    else:
+        assert not rt.previous.exists()

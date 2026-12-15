@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from forex_ai.runtime.worker_heartbeat import heartbeat
-import os
 from pathlib import Path
 from datetime import datetime, timezone
 from forex_ai.runtime.observation_schedule import schedule_candidates
@@ -13,7 +12,7 @@ import math
 import time
 from typing import Any, Callable
 
-from forex_ai.advisory.decision_provider import DecisionProvider, GateUnavailable, D3DecisionSafetyGate
+from forex_ai.advisory.decision_provider import observation_model_id, DecisionProvider, GateUnavailable, D3DecisionSafetyGate
 from forex_ai.config import load_runtime_config, load_observation_config
 from forex_ai.journal.db import initialize
 from forex_ai.runtime.ops import ensure_runtime_indexes
@@ -136,7 +135,7 @@ def main():
         logging.getLogger(__name__).warning("d3_observation: provider unavailable at startup: %s", reason)
         gate = None
         client = None
-        model_id = os.environ.get("FOREX_AI_SAFETY_GATE_MODEL", "d3:4b")
+        model_id = observation_model_id()
 
     # Existing request model IDs must match worker model, never mislabel inference.
     settings = load_observation_config()

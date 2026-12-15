@@ -57,6 +57,12 @@ def review_timeout_kwargs(method, seconds: float | None) -> dict[str, float]:
     return {}
 
 
+def observation_model_id() -> str:
+    """Resolve the unscoped worker route without constructing a provider."""
+    return (os.getenv("DECISION_MODEL_NAME") or os.getenv("ADVISORY_MODEL_NAME")
+            or os.getenv("FOREX_AI_SAFETY_GATE_MODEL") or EXPECTED_MODEL).strip()
+
+
 class GateUnavailable(RuntimeError):
     """Unavailable or unusable decision response. Must fail closed / stay advisory."""
 
@@ -345,6 +351,10 @@ def decode_decision_verdict_payload(payload: Mapping[str, Any]) -> dict[str, Any
 decode_d3_verdict_payload = decode_decision_verdict_payload
 
 
+class _TerminalClientError(GateUnavailable):
+    """Keep legacy classification for non-candidate callers."""
+
+
 def _classify_http_status(response: httpx.Response) -> None:
     code = response.status_code
     if 300 <= code < 400:
@@ -358,6 +368,8 @@ def _classify_http_status(response: httpx.Response) -> None:
         raise GateUnavailable("D3_PROVIDER_AUTH_ERROR")
     if code == 429:
         raise GateUnavailable("D3_PROVIDER_RATE_LIMITED")
+    if 400 <= code < 500 and code != 408:
+        raise _TerminalClientError("D3_PROVIDER_UNAVAILABLE")
     if code >= 400:
         raise GateUnavailable("D3_PROVIDER_UNAVAILABLE")
 
@@ -699,6 +711,12 @@ class UniversalDecisionProvider:
         safe_state = sanitize_text(str(state))
         if len(safe_state) > _MAX_STATE_CHARS:
             raise GateUnavailable("D3_INPUT_TOO_LARGE")
+        required_protocol = kwargs.get("required_protocol")
+        skip_primary = bool(required_protocol and self.protocol != required_protocol)
+        compatible_fallback = any(not required_protocol or fb.protocol == required_protocol
+                                  for fb in self.fallback_providers)
+        if skip_primary and not compatible_fallback:
+            raise GateUnavailable("CONFIDENCE_PROVENANCE_UNAVAILABLE")
         override = kwargs.get("timeout_override")
         budget = self.total_timeout_budget_seconds
         if override is not None:
@@ -707,9 +725,9 @@ class UniversalDecisionProvider:
         timeout = min(self.timeout_seconds, budget)
         acquired = self._shed_guard.acquire(blocking=False)
         if not acquired:
-            if self.burst_fallback and self.fallback_providers:
+            if self.burst_fallback and compatible_fallback and not skip_primary:
                 return self._run_fallback_chain_with_meta(
-                    safe_state, q_dict, BURST_SHED_REASON, deadline
+                    safe_state, q_dict, BURST_SHED_REASON, deadline, required_protocol=required_protocol
                 )
             rem = deadline - time.monotonic()
             if rem < 1.0 or not self._shed_guard.acquire(timeout=max(0.1, min(budget, rem))):
@@ -718,14 +736,21 @@ class UniversalDecisionProvider:
         try:
             if timeout < 1.0:
                 raise GateUnavailable("D3_PROVIDER_TIMEOUT")
+            if skip_primary:
+                return self._run_fallback_chain_with_meta(
+                    safe_state, q_dict, "CONFIDENCE_PROVENANCE_UNAVAILABLE", deadline,
+                    required_protocol=required_protocol,
+                )
             parsed = self._post_questions(safe_state, q_dict, timeout_override=timeout)
             meta = self._record_used_provider(self, fallback_used=False, fallback_reason="")
             return dict(parsed), {**meta, **getattr(parsed, "usage", measured_usage({}))}
         except GateUnavailable as primary_exc:
+            if required_protocol and isinstance(primary_exc, _TerminalClientError):
+                raise GateUnavailable("D3_PROVIDER_CLIENT_ERROR") from primary_exc
             reason = str(primary_exc)
-            if reason not in _FALLBACK_ELIGIBLE_REASONS or not self.fallback_providers:
+            if skip_primary or reason not in _FALLBACK_ELIGIBLE_REASONS or not compatible_fallback:
                 raise
-            return self._run_fallback_chain_with_meta(safe_state, q_dict, reason, deadline, primary_exc)
+            return self._run_fallback_chain_with_meta(safe_state, q_dict, reason, deadline, primary_exc, required_protocol=required_protocol)
         finally:
             self._shed_guard.release()
 
@@ -761,8 +786,11 @@ class UniversalDecisionProvider:
         reason: str,
         deadline: float,
         last_exc: GateUnavailable | None = None,
+        *, required_protocol: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         for fb in self.fallback_providers:
+            if required_protocol and fb.protocol != required_protocol:
+                continue
             remaining = deadline - time.monotonic()
             if remaining < 1.0:
                 if last_exc is not None:
@@ -773,6 +801,8 @@ class UniversalDecisionProvider:
                 meta = self._record_used_provider(fb, fallback_used=True, fallback_reason=reason)
                 return dict(parsed), {**meta, **getattr(parsed, "usage", measured_usage({}))}
             except GateUnavailable as fb_exc:
+                if required_protocol and isinstance(fb_exc, _TerminalClientError):
+                    raise GateUnavailable("D3_PROVIDER_CLIENT_ERROR") from fb_exc
                 last_exc = fb_exc
                 if str(fb_exc) not in _FALLBACK_ELIGIBLE_REASONS:
                     raise

@@ -602,9 +602,27 @@ def test_m16_execution_workflow_distinguishes_sent_vs_filled_and_projects_macro_
     assert wf_sent["macro_flow"]["pass2"]["confidence"] == 0.81
     assert wf_sent["macro_flow"]["pass2"]["threshold"] == 0.50
     assert wf_sent["macro_flow"]["pass2"]["threshold_basis"] == "DECISION_AUDIT"
-    assert wf_sent["confidence_history"][-1]["threshold"] == 0.50
-    assert wf_sent["confidence_history"][-1]["macro"]["stage"] == "ORDER_SENT"
-    assert wf_sent["confidence_history"][-1]["confidence"] == 0.81
+    point = wf_sent["confidence_history"][-1]
+    assert point["macro"] == wf_sent["macro_flow"]
+    assert point["macro"]["stage"] == "ORDER_SENT"
+    assert point["confidence"] is None and point["threshold"] is None
+    assert point["decision"] == "UNKNOWN"
+    assert point["assessment_status"] == "NOT_ASSESSED"
+
+    with closing(sqlite3.connect(str(db_path))) as con:
+        con.execute(
+            "INSERT INTO audit_events(timestamp_utc,epoch_ms,event_type,source,entity_id,payload_json) VALUES(?,?,?,?,?,?)",
+            (now.isoformat(), int(now.timestamp() * 1000), "CANDIDATE_ADVISORY_ASSESSMENT", "candidate_advisory", cid,
+             json.dumps({"candidate_id": cid, "status": "COMPLETED", "confidence": 0.67,
+                         "threshold": 0.80, "decision": "OPPOSE"})),
+        )
+        con.commit()
+    reviewed = _read_execution_workflow(db_path, cohort=cohort, now=now + timedelta(seconds=5))
+    assessed = reviewed["confidence_history"][-1]
+    assert assessed["macro"]["pass2"] == point["macro"]["pass2"]
+    assert assessed["confidence"] == 0.67 and assessed["threshold"] == 0.80
+    assert assessed["decision"] == "OPPOSE"
+    assert assessed["assessment_status"] == "COMPLETED"
 
     # Now mark broker fill confirmed
     with closing(sqlite3.connect(str(db_path))) as con:

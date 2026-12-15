@@ -151,3 +151,24 @@ def test_pending_survives_store_restart(db):
     assert pending["source_id"] == "fx_news"
     assert pending["external_id"] == "tg-1"
     assert pending["chat_id"] is None
+
+
+@pytest.mark.parametrize("research", [True, False])
+def test_receipt_failure_rolls_back_dedupe_and_retry_is_atomic(db, research):
+    import sqlite3
+    from contextlib import closing
+
+    payload = _payload(external_id="research-retry" if research else "normal-retry")
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("""CREATE TRIGGER interrupt_receipt BEFORE INSERT ON audit_events
+                       BEGIN SELECT RAISE(ABORT, 'receipt interrupted'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="receipt interrupted"):
+        ingest_news(db, payload, now=NOW)
+    for table in ("macro_news_dedupe_v2", "macro_flows_v2", "macro_pass1_pending_v2", "audit_events"):
+        assert _count(db, f"SELECT COUNT(*) FROM {table}") == 0
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("DROP TRIGGER interrupt_receipt")
+    assert ingest_news(db, payload, now=NOW)["status"] == "ACCEPTED"
+    assert ingest_news(db, payload, now=NOW)["status"] == "DUPLICATE"
+    assert _count(db, "SELECT COUNT(*) FROM audit_events") == 1
+    assert _count(db, "SELECT COUNT(*) FROM macro_pass1_pending_v2") == (0 if research else 1)

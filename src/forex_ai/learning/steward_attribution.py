@@ -225,6 +225,9 @@ def read_outcomes(db_path: Path, *, calendar_path: Path | None = None, now_utc: 
             closed += """ OR mt5_position_id IN (SELECT i.broker_position_ticket FROM order_intents_v1 i
                 JOIN trade_closures_v1 c USING(intent_id) WHERE NULLIF(c.closed_at_utc,'') IS NOT NULL)"""
         for row in rows("trades", closed):
+            known_at = instant(payload(row).get("outcome_known_at_utc"))
+            if now_utc is not None and known_at is not None and known_at > now_utc:
+                continue
             intent = intents.get(row.get("mt5_position_id"), {})
             cid = intent.get("candidate_id")
             closure = closures.get(intent.get("intent_id"), {})
@@ -249,6 +252,7 @@ def read_outcomes(db_path: Path, *, calendar_path: Path | None = None, now_utc: 
                 pnl,
                 (pnl or 0) < 0
                 and (number(shadows.get(cid, {}).get("realized_r")) or 0) > 0,
+                known_at=known_at,
             )
         return output
 

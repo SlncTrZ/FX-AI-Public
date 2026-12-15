@@ -11,9 +11,10 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 import uuid
+from time import monotonic
 
 from forex_ai.advisory.decision_provider import (
-    ADVISORY_CONFIDENCE_REFERENCE, DecisionProviderProtocol, GateUnavailable,
+    ADVISORY_CONFIDENCE_REFERENCE, DecisionProviderProtocol, GateUnavailable, UniversalDecisionProvider,
 )
 from forex_ai.journal.db import session
 
@@ -131,7 +132,7 @@ class CandidateAdvisoryQueue:
                               (candidate_id,)).fetchone()
         return json.loads(row["result_json"]) if row else None
 
-    def run_once(self, *, provider: DecisionProviderProtocol | None, now_utc=None):
+    def run_once(self, *, provider: DecisionProviderProtocol | None, now_utc=None, clock=None):
         now = now_utc or datetime.now(UTC)
         token = uuid.uuid4().hex
         with session(self.db_path) as con:
@@ -150,9 +151,18 @@ class CandidateAdvisoryQueue:
         attempt = int(result.get("attempt_count", 0)) + 1
         result.update(attempt_count=attempt, started_at_utc=now.astimezone(UTC).isoformat(),
                       next_retry_at_utc=None)
+        started = monotonic()
+        result.update(queue_age_ms=max(0, int((now - datetime.fromisoformat(row["enqueued_at_utc"])).total_seconds()*1000)),
+                      budget_seconds=getattr(provider, "total_timeout_budget_seconds", None),
+                      model_name=None, protocol=None, model_fingerprint=None,
+                      fallback_used=False, fallback_reason="")
+        retry = False
         try:
             if provider is None:
                 raise ValueError("PROVIDER_UNAVAILABLE")
+            if (not isinstance(provider, UniversalDecisionProvider)
+                    and getattr(provider, "protocol_name", None) != "decision_v1"):
+                raise ValueError("CONFIDENCE_PROVENANCE_UNAVAILABLE")
             questions = {"action": {
                 "type": "choice",
                 "instructions": "Assess this candidate using supplied strategy evidence and price levels only. "
@@ -164,6 +174,7 @@ class CandidateAdvisoryQueue:
             state_json = _compact_advisory_state(row["input_json"])
             if hasattr(provider, "decide_questions_with_meta"):
                 document, meta = provider.decide_questions_with_meta(
+                    **({"required_protocol": "decision_v1"} if isinstance(provider, UniversalDecisionProvider) else {}),
                     state=state_json,
                     questions=questions,
                 )
@@ -208,6 +219,8 @@ class CandidateAdvisoryQueue:
             safe_reason = str(exc) if str(exc) in {
                 "PROVIDER_UNAVAILABLE", "CONFIDENCE_PROVENANCE_UNAVAILABLE",
                 "INVALID_CANDIDATE_RESPONSE", "D3_INPUT_TOO_LARGE",
+                "D3_PROVIDER_TIMEOUT", "D3_PROVIDER_RATE_LIMITED",
+                "D3_PROVIDER_UNAVAILABLE", "D3_PROVIDER_AUTH_ERROR", "D3_INVALID_RESPONSE", "D3_PROVIDER_CLIENT_ERROR",
             } else "CANDIDATE_ASSESSMENT_" + type(exc).__name__
             transient = provider is None or isinstance(exc, (TimeoutError, ConnectionError))
             if isinstance(exc, GateUnavailable):
@@ -216,9 +229,12 @@ class CandidateAdvisoryQueue:
                 }
             retry = transient and attempt < MAX_ATTEMPTS
             result.update(status="PENDING" if retry else "UNAVAILABLE", confidence=None,
-                          confidence_source=None, choice=None, reason=safe_reason,
-                          next_retry_at_utc=(now + timedelta(seconds=RETRY_DELAYS_SECONDS[attempt - 1])).astimezone(UTC).isoformat()
-                          if retry else None)
+                          confidence_source=None, choice=None, reason=safe_reason)
+        now = clock() if clock else (now_utc or datetime.now(UTC))
+        result["latency_ms"] = int((monotonic() - started) * 1000)
+        if retry:
+            delay = timedelta(seconds=RETRY_DELAYS_SECONDS[attempt - 1])
+            result["next_retry_at_utc"] = (now + delay).astimezone(UTC).isoformat()
         result["decision"] = (result["choice"].upper() if result["status"] == "COMPLETED"
                               else result["status"])
         result["assessed_at_utc"] = now.astimezone(UTC).isoformat()

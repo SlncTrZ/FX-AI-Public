@@ -1,6 +1,7 @@
+import {aiStatus} from "./ai-status";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {operatorRequestError} from "./http";
-import {OwnerErrorNotice} from "./OwnerErrorNotice";
+import {AiPanelError} from "./AiPanelError";
 import {ownerErrorCode} from "./owner-messages";
 import type {NewsItem,NewsPass1Asset,NewsResponse} from "./types";
 import type {UIConfig} from "./ui-config";
@@ -106,8 +107,8 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
   return <span className={cls}>{label} {pct(score)}</span>;
  };
  return <section className="lc-panel lc-news-panel" aria-label="D3 analyzed news terminal">
-   <div className="lc-panel-title"><span>04 / NEWS</span><span className="lc-news-head-state">{state==="LIVE"?"● READY":state==="CONNECTING"?"○ CONNECTING":"○ Lỗi tải tin"}</span></div>
-   {loadError ? <OwnerErrorNotice error={loadError} fallback="Không tải được bảng tin."/> : null}
+   <div className="lc-panel-title"><span>04 / NEWS</span><span className="lc-news-head-state">{state==="LIVE"?"● READY":state==="CONNECTING"?"○ CONNECTING":"○ UNAVAILABLE"}</span></div>
+   {loadError ? <AiPanelError error={loadError} message="News unavailable"/> : null}
    <div className="lc-news-viewport" ref={viewport} role="log" aria-live="off" aria-relevant="additions">
     {items.length===0?(state!=="UNAVAILABLE"&&<div className="lc-news-empty">AWAITING REVIEWED NEWS</div>):
     items.map(item=>{
@@ -127,7 +128,7 @@ export function NewsTerminal({onMeteor,config}:{onMeteor:(fingerprint:string,ass
       <span className="lc-news-title">{item.headline}{item.status==="RESEARCH_ONLY"&&item.research_text&&<small style={{display:"block",whiteSpace:"normal"}}>{item.research_text}</small>}</span>
       <span className="lc-news-scores">
        {reviewed?<>{renderPass1Badge("Au","xau",x,p1x,gold)}{renderPass1Badge("₿","btc",b,p1b,cyan)}</>:
-         <span>{item.status==="RESEARCH_ONLY"?"RESEARCH ONLY":item.status==="INGESTED"?"D3 PENDING":"NO AI SCORE"}</span>}
+         <span>{aiStatus(item.status)}</span>}
       </span>
      </div>;
     })

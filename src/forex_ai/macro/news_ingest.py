@@ -6,11 +6,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import hashlib
+import json
 import re
+import sqlite3
 import unicodedata
 from typing import Any
 
-from forex_ai.journal.db import log_audit_event
+from forex_ai.journal.db import utc_now_parts
 from forex_ai.macro.observation_symbols import MACRO_SYMBOLS
 from forex_ai.macro.two_phase import TwoPhaseMacroFlowStore
 
@@ -109,6 +111,40 @@ def ingest_news(db_path: Any, data: Any, *, now: datetime | None = None) -> dict
     store = TwoPhaseMacroFlowStore(db_path)
     research_only = (payload["external_id"].startswith("research-")
                      or any(_RESEARCH.match(payload[field]) for field in ("title", "text")))
+
+    def record_receipt(con: sqlite3.Connection) -> None:
+        pending_pass1 = {
+            key: {"asset": asset, "direction": "NONE", "impact_score": None,
+                  "direction_confidence": None, "passed": False,
+                  "reason": "RESEARCH_ONLY" if research_only else "AWAITING_D3"}
+            for key, asset in MACRO_SYMBOLS.items()
+        }
+        receipt = {
+            "policy_version": "news-relevance-v2",
+            "news_id": news_id,
+            "fingerprint": digest,
+            "model_fingerprint": "NOT_APPLICABLE" if research_only else "PENDING",
+            "status": "RESEARCH_ONLY" if research_only else "INGESTED",
+            "headline": payload["title"][:220],
+            **({"research_text": payload["text"][:600]} if research_only else {}),
+            "source": payload["source_id"],
+            "published_at": published.isoformat(),
+            "reviewed_at": normalized_now.isoformat(),
+            "relevance": dict.fromkeys(MACRO_SYMBOLS),
+            "pass1": pending_pass1,
+            "latency_ms": 0,
+            "diagnostic_only": True,
+        }
+        # Dedupe, receipt and optional Pass 1 rows must share one commit.
+        timestamp, epoch_ms = utc_now_parts()
+        con.execute(
+            """INSERT INTO audit_events(
+                timestamp_utc,epoch_ms,event_type,source,symbol,entity_id,payload_json
+            ) VALUES(?,?,?,?,?,?,?)""",
+            (timestamp, epoch_ms, EVENT_NEWS_RELEVANCE, "fx_news", "MACRO",
+             f"{digest}:ingested", json.dumps(receipt, ensure_ascii=False)),
+        )
+
     outcome, stored_id = store.register_webhook_news(
         news_id=news_id,
         source_id=payload["source_id"],
@@ -121,37 +157,8 @@ def ingest_news(db_path: Any, data: Any, *, now: datetime | None = None) -> dict
         headline=payload["title"],
         text=payload["text"],
         research_only=research_only,
+        record_receipt=record_receipt,
     )
     if outcome == "CONFLICT":
         raise IngestError("NEWS_INGEST_CONFLICT", 409)
-    if outcome == "ACCEPTED":
-        pending_pass1 = {
-            key: {"asset": asset, "direction": "NONE", "impact_score": None,
-                  "direction_confidence": None, "passed": False,
-                  "reason": "RESEARCH_ONLY" if research_only else "AWAITING_D3"}
-            for key, asset in MACRO_SYMBOLS.items()
-        }
-        log_audit_event(
-            db_path,
-            event_type=EVENT_NEWS_RELEVANCE,
-            source="fx_news",
-            symbol="MACRO",
-            entity_id=f"{digest}:ingested",
-            payload={
-                "policy_version": "news-relevance-v2",
-                "news_id": stored_id,
-                "fingerprint": digest,
-                "model_fingerprint": "NOT_APPLICABLE" if research_only else "PENDING",
-                "status": "RESEARCH_ONLY" if research_only else "INGESTED",
-                "headline": payload["title"][:220],
-                **({"research_text": payload["text"][:600]} if research_only else {}),
-                "source": payload["source_id"],
-                "published_at": published.isoformat(),
-                "reviewed_at": normalized_now.isoformat(),
-                "relevance": dict.fromkeys(MACRO_SYMBOLS),
-                "pass1": pending_pass1,
-                "latency_ms": 0,
-                "diagnostic_only": True,
-            },
-        )
     return {"news_id": stored_id, "status": outcome}

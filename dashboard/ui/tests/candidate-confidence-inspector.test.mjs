@@ -26,7 +26,7 @@ test('selected advisory inspector is truthful, readable and local at desktop and
    {candidate_id:'missing',confidence:null,assessment_status:'NOT_ASSESSED',decision:'UNKNOWN'},
    {candidate_id:'error',confidence:null,assessment_status:'UNAVAILABLE',decision:'UNKNOWN',reason:'Provider timed out.'},
    {candidate_id:'pending',confidence:null,assessment_status:'PENDING',decision:'UNKNOWN'},
-   {candidate_id:'complete',confidence:1,assessment_status:'COMPLETED',decision:'INSUFFICIENT',reason:'Spread evidence does not support this candidate.',model_name:'fixture-model',assessed_at_utc:assessed,protocol:'candidate_advisory_v1',source:'fixture'}
+   {candidate_id:'complete',macro:{pass1:{},pass2:{status:'REVIEWED',verdict:'SUITABLE',confidence:.42,threshold:.3}},confidence:1,assessment_status:'COMPLETED',decision:'INSUFFICIENT',reason:'Spread evidence does not support this candidate.',model_name:'fixture-model',assessed_at_utc:assessed}
   ].map(p=>({strategy_id:'fixture-strategy',symbol:'EURUSD',side:'BUY',generated_at_utc:generated,threshold:.8,...p}))});
   await page.route('**/api/execution-workflow',r=>r.fulfill({json:fixture()}));
   await page.goto(server.resolvedUrls.local[0]+'confidence-fixture');
@@ -45,10 +45,12 @@ test('selected advisory inspector is truthful, readable and local at desktop and
   const stratGeo=await panel.evaluate(el=>{const pr=el.getBoundingClientRect(),sr=el.querySelector('.lc-confidence-strategy').getBoundingClientRect(),sp=el.querySelector('.lc-confidence-split').getBoundingClientRect();return {leftOffset:sr.left-pr.left,belowSplit:sr.top>=sp.bottom-1,withinPanel:sr.bottom<=pr.bottom+1};});
   assert.ok(stratGeo.leftOffset<=20&&stratGeo.belowSplit&&stratGeo.withinPanel,JSON.stringify(stratGeo));
   assert.equal(await panel.locator('.lc-dial-needle').getAttribute('data-value'),'1');
+  assert.equal(await panel.getByRole('img').getAttribute('aria-label'),'AI confidence 1.00, scale 0 to 1; reference 0.80');
+  assert.equal(await panel.getByRole('status').textContent(),'Candidate AI · Macro P2 0.42');
   await panel.getByRole('button').nth(1).click();assert.equal(await panel.locator('.lc-dial-needle').count(),0);
-  assert.match(await panel.getByRole('status').textContent(),/AI PENDING · WORKER NO HEARTBEAT/);
+  assert.match(await panel.getByRole('status').textContent(),/Worker offline/);
   await panel.getByRole('button').nth(2).click();assert.equal(await panel.locator('.lc-dial-needle').count(),0);
-   assert.equal(await panel.getByRole('status').textContent(),'Không đánh giá được bằng AI.');
+   assert.equal(await panel.getByRole('status').textContent(),'AI unavailable');
    assert.equal(await panel.getByRole('status').getAttribute('title'),'AI_ASSESSMENT_UNAVAILABLE');
    assert.equal(await panel.getByRole('status').getAttribute('data-ai-assessment-status'),'UNAVAILABLE');
   await panel.getByRole('button').nth(3).click();assert.equal(await panel.locator('.lc-dial-needle').count(),0);

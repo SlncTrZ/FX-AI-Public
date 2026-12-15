@@ -1,7 +1,8 @@
-"""Exercise the actual isolated wheel builder against stale build output."""
+"""Exercise the release wheel command in a disposable source tree."""
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -11,9 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize("polluted", [True, False])
 def test_wheel_refuses_to_publish_orphan_python_modules(tmp_path, polluted):
-    uv = shutil.which("uv")
-    if uv is None:
-        pytest.skip("uv required for isolated offline wheel acceptance")
     (tmp_path / "pyproject.toml").write_text(
         '[build-system]\nrequires=["setuptools==84.0.0", "wheel==0.48.0"]\n'
         'build-backend="setuptools.build_meta"\n'
@@ -29,8 +27,13 @@ def test_wheel_refuses_to_publish_orphan_python_modules(tmp_path, polluted):
     hook = ROOT / "setup.py"
     if hook.exists():
         shutil.copy2(hook, tmp_path / "setup.py")
-    result = subprocess.run([uv, "build", "--offline", "--wheel", "--out-dir", "dist"],
-        cwd=tmp_path, capture_output=True, text=True, timeout=90)
+    # Both platform locks install the exact build backend. Use it offline,
+    # as in release.yml, rather than relying on a pre-populated uv cache.
+    result = subprocess.run(
+        [sys.executable, "-m", "pip", "wheel", "--no-index", "--no-cache-dir",
+         "--no-deps", "--no-build-isolation", "--wheel-dir", "dist", "."],
+        cwd=tmp_path, capture_output=True, text=True, timeout=90,
+    )
     wheels = list((tmp_path / "dist").glob("*.whl"))
     if result.returncode:
         assert polluted

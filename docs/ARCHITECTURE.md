@@ -77,14 +77,15 @@ history_planner ──► pure package evaluator ──► candidate / shadow / 
 ## 3. News Ingest & Macro Pipeline
 
 ```text
-fx-news container (passthrough: true -> 1s flush for urgent channels)
+fx-news (sender cadence depends on channel configuration)
   └─► HTTPS POST /api/news/ingest (Bearer key, single Host, 250 KB cap, no cookies)
         └─► OwnerGateway allowlist & key verification
               └─► Dashboard backend (BEGIN IMMEDIATE)
-                    macro_news_dedupe_v2 + macro_flows_v2(PENDING) + macro_pass1_pending_v2
-                      └─► HTTP 202 ACCEPTED | DUPLICATE (never blocks on model latency)
-                            └─► forex-ai-macro-pass1 (2s poll, 3 retries, 2h window)
-                                  └─► Pass 1 verdict -> NEWS_D3_RELEVANCE / MACRO_SIGNAL
+                    ├─► Existing key: same hash → 202 DUPLICATE; changed hash → 409
+                    └─► New key: dedupe + NEWS_D3_RELEVANCE receipt
+                          ├─► RESEARCH_ONLY: commit → 202 ACCEPTED; no Pass 1
+                          └─► INGESTED: add two flows + one pending job, commit → 202 ACCEPTED
+                                └─► forex-ai-macro-pass1 (2s poll, ≤3 attempts, 2h window)
 ```
 
 - Webhook ingestion has zero `ENTRY` authority: it never creates candidates, order intents, or control state mutations.

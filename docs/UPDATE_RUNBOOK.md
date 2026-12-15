@@ -25,14 +25,31 @@ A release whose reviewed package bytes changed for a package that is already ins
 - The rewrite of `strategy.yaml` and `strategy.last-good.yaml` happens only after the durable cutover fence and drain, is guarded by the strategy control lock and the config transaction barrier, and records `RELEASE_PACKAGE_UPGRADE` in the journal. The exact predecessor bytes are preserved in the cutover record; recovery restores them before validating the predecessor, so an old release is never paired with new pins.
 - Explicit rollback after a successful pin upgrade requires the matching pair of verified bundles, unchanged active/last-good config hashes and a new positive drain. It rewrites the affected pins/presets to match the predecessor and keeps the affected instances in SHADOW; it does not restore old TRADE modes. If config changed after cutover, the matching receipt is missing, or drain cannot be proven, stop and review; do not force the rollback.
 
+### Backup and recovery evidence
+
+The scheduled journal backup (`scripts/backup_db.py`) opens the source
+read-only. It requires the supported physical schema, an account snapshot and
+matching Owner binding. Missing, empty or unrelated databases must not replace
+a good backup. Each writer owns a temporary file beside the destination and
+validates the copy before publication. Check the actual result before relying
+on retention. Restore a copy in isolation and compare identity, journal and
+risk data; an integrity check alone does not establish recoverability.
+
+The cutover coordinator performs a separate schema and journal check. New
+cutover records preserve the pre-change `release-previous.json` pointer or
+its absence. If final entry startup fails, verify the restored pointer,
+active aliases, configuration, journal and worker identities together.
+Do not infer that a second rollback is safe from a successful restart alone.
+Older records without a saved pointer need independent predecessor evidence.
+
 ### News ingest cutover (webhook replaces the Telethon producer)
 
-This release changes the news producer and its worker. Treat the unit set as part of the cutover, not a config detail:
+When crossing from a legacy news daemon to the webhook, the producer and its worker both change. Treat the unit set as part of the cutover, not a config detail:
 
 - **Units:** the Telegram news daemon unit (`forex-ai-telegram-news.service`) is disabled/removed; `forex-ai-macro-pass1.service` (`scripts/run_macro_pass1.py`) is enabled as the only Pass 1 consumer. Verify the actual enabled/active set before and after cutover; do not leave both running — the daemon would write the legacy pending table the new worker never reads.
 - **Migration:** `macro_pass1_pending_v2` and the `(source_id, external_id)` unique index are additive; first open of the store carries any in-flight legacy `macro_pass1_pending_v1` rows forward. Nothing rewrites `macro_news_dedupe_v2` news content and no news/article table is dropped, so this is not a cross-schema rollback.
-- **Secrets:** `$HOME/.config/forex-ai/news.env` (mode `600`, `NEWS_INGEST_API_KEY`) is operator-owned; the update must not overwrite, print or relocate it. The sender is reconfigured with the same key in the same window; until then the route returns `401` or `503`, and no news is lost from FX-AI's perspective because none was accepted.
-- **Rollback:** restoring the previous bundle brings back the Telethon daemon and a gateway without `/api/news/ingest`, so the sender gets a gateway 4xx and stops by contract. News rows and `macro_flows_v2` stay readable, but pending `macro_pass1_pending_v2` work is not consumed by the old worker and there is no automatic replay; re-delivery after a later forward cutover answers `202 DUPLICATE` without re-queuing Pass 1. Decide explicitly whether to drain Pass 1 before rollback, and keep the frozen bundle + positive `202` readback as the acceptance evidence. A failed news cutover does not authorize ARM, execution enablement or a DB restore.
+- **Secrets:** `$HOME/.config/forex-ai/news.env` (mode `600`, `NEWS_INGEST_API_KEY`) is operator-owned; the update must not overwrite, print or relocate it. The sender is reconfigured with the same key in the same window; until then the route returns `401` or `503`. Reconcile the sender outbox before and after rotation; a rejected request is not persisted by the receiver.
+- **Rollback to a pre-webhook bundle:** this brings back the Telethon daemon and a gateway without `/api/news/ingest`, so the sender gets a gateway 4xx and stops by contract. News rows and `macro_flows_v2` stay readable, but pending `macro_pass1_pending_v2` work is not consumed by the old worker and there is no automatic replay; re-delivery after a later forward cutover answers `202 DUPLICATE` without re-queuing Pass 1. Decide explicitly whether to drain Pass 1 before rollback, and keep the frozen bundle + positive `202` readback as the acceptance evidence. A failed news cutover does not authorize ARM, execution enablement or a DB restore.
 
 ## Release-to-update lifecycle
 

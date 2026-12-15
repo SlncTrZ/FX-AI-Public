@@ -1,3 +1,5 @@
+import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from forex_ai.journal.db import connect
 from forex_ai.journal.trade_sync import sync_trades_from_deals
@@ -70,6 +72,28 @@ def test_sync_trades_from_deals(tmp_path):
         assert row["exit_price"] == 2010.0
         assert row["gross_pnl"] == 10.0
         assert row["net_pnl"] == 9.9
+        previous = json.loads(row["payload_json"])
+        assert previous["risk_evidence_status"] == "UNAVAILABLE"
+        con.execute("CREATE TABLE order_intents_v1(candidate_id,broker_position_ticket,created_at_utc,intent_id,state)")
+        con.execute("CREATE TABLE risk_decisions_v1(candidate_id,created_at_utc,approved,payload_json)")
+        con.execute("INSERT INTO order_intents_v1 VALUES('a',101,'2023-11-14T22:13:20Z','id','FILLED')")
+        con.execute("""INSERT INTO risk_decisions_v1 VALUES
+                       ('a','2023-11-14T22:13:20.000001Z',1,'{"projected_loss_account_currency":99}')""")
+    assert sync_trades_from_deals(db_file) == 0  # risk created after the intent
+    with connect(db_file) as con:
+        con.execute("""INSERT INTO risk_decisions_v1 VALUES
+                       ('a','2023-11-14T22:13:19Z',1,'{"projected_loss_account_currency":5}')""")
+    before = datetime.now(timezone.utc)
+    assert sync_trades_from_deals(db_file) == 1
+    assert sync_trades_from_deals(db_file) == 0
+    with connect(db_file) as con:
+        rows = con.execute("SELECT * FROM trades").fetchall()
+        assert len(rows) == 1 and rows[0]["net_pnl"] == 9.9
+        linked = json.loads(rows[0]["payload_json"])
+        assert linked["deals_known_at_utc"] == previous["outcome_known_at_utc"]
+        assert datetime.fromisoformat(linked["outcome_known_at_utc"]) >= before
+        assert linked["initial_risk_amount"] == "5"
+        assert linked["risk_evidence_status"] == "LINKED"
 
 
 def test_reversal_reopens_position_and_only_settles_when_flat(tmp_path):

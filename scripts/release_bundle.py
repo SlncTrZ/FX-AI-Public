@@ -1117,6 +1117,14 @@ class Runtime:
         self.restart(record["services"])
         bundle = self.verify(record["old"], record["services"], record["timers"], before)
         self.resume(record["timers"])
+        # New cutovers journal the pre-change pointer, including its absence.
+        # Recovery must be idempotent even after a crash between publication
+        # of release-previous.json and the final entry worker check.
+        if "prior_previous" in record:
+            if record["prior_previous"] is None:
+                self.previous.unlink(missing_ok=True)
+            else:
+                atomic_json(self.previous, record["prior_previous"])
         self.record("RELEASE_ROLLBACK", bundle)
         self.finish_fenced_entry(record, record["old"])
 
@@ -1242,7 +1250,16 @@ class Runtime:
             self.assert_unit_paths(services, timers)
             before = self.start_times(services)
             if not resume:
-                record.update(old=old, new=paths, timers=timers, services=services)
+                try:
+                    prior_previous = json.loads(self.previous.read_text())
+                    if not isinstance(prior_previous, dict):
+                        raise ValueError("invalid previous release record")
+                except FileNotFoundError:
+                    prior_previous = None
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError("RELEASE_PREVIOUS_UNREADABLE") from exc
+                record.update(old=old, new=paths, timers=timers, services=services,
+                              prior_previous=prior_previous)
             if rollback_receipt is not None:
                 record["package_rollback"] = rollback_receipt
             self.install_entry_fence()

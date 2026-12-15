@@ -1,7 +1,8 @@
+import {aiStatus} from "./ai-status";
 import {Fragment,useEffect,useState} from "react";
 import {operatorRequestError} from "./http";
-import {OwnerErrorNotice} from "./OwnerErrorNotice";
-import {ownerErrorCode,ownerMessage} from "./owner-messages";
+import {AiPanelError} from "./AiPanelError";
+import {ownerErrorCode} from "./owner-messages";
 import {TITLES} from "./StrategyControls";
 import type {MacroFlowProjection} from "./types";
 import {canonicalSymbol} from "./symbol-contract.mjs";
@@ -77,10 +78,10 @@ export function ExecutionWorkflow(){
  const last=stop<0?stages.length-1:stop;
  let summaryError: {cause:unknown; message:string}|undefined;
  if (!candidate) {
-  if (loadError) summaryError={cause:loadError,message:"Không đọc được dữ liệu thực thi."};
-  else if (selectedCandidateId&&available) summaryError={cause:"CANDIDATE_UNAVAILABLE",message:"Không tìm thấy tín hiệu đã chọn."};
-  else if (data?.status==='ACCOUNT_UNAVAILABLE') summaryError={cause:data.status,message:"Không xác minh được tài khoản giao dịch."};
-  else if (data?.status==='TELEMETRY_UNAVAILABLE') summaryError={cause:data.status,message:"Không đọc được dữ liệu thực thi."};
+  if (loadError) summaryError={cause:loadError,message:"Telemetry unavailable"};
+  else if (selectedCandidateId&&available) summaryError={cause:"CANDIDATE_UNAVAILABLE",message:"Candidate unavailable"};
+  else if (data?.status==='ACCOUNT_UNAVAILABLE') summaryError={cause:data.status,message:"Account unverified"};
+  else if (data?.status==='TELEMETRY_UNAVAILABLE') summaryError={cause:data.status,message:"Telemetry unavailable"};
  }
  useEffect(()=>{
   if(!candidate){setCursor(0);return}
@@ -131,8 +132,8 @@ export function ExecutionWorkflow(){
  const fiber=(index:number)=>{const a=positions[index],b=positions[index+1];return a.y===b.y?`M${a.x+(b.x>a.x?65:-65)} ${a.y} L${b.x+(b.x>a.x?-65:65)} ${b.y}`:`M${a.x} ${a.y+19} C${a.x} ${a.y+27} ${b.x} ${b.y-27} ${b.x} ${b.y-19}`};
  return <div className="lc-workflow-stack"><section className="lc-panel lc-workflow" aria-label="Execution workflow" data-send-observed={String(Boolean(projection?.send_observed))} data-broker-filled={String(Boolean(projection?.broker_fill_confirmed))}>
   <div className="lc-panel-title"><span>07 / EXECUTION WORKFLOW</span></div>
-   {summaryError ? <OwnerErrorNotice error={summaryError.cause} fallback={summaryError.message}/> :
-    <small className="lc-workflow-summary">{candidate?`${displaySymbol} - ${strategyTitle(candidate.strategy_id)}`:available?"WAITING FOR CANDIDATE":"Đang tải dữ liệu thực thi"}</small>}
+   {summaryError ? <AiPanelError error={summaryError.cause} message={summaryError.message}/> :
+    <small className="lc-workflow-summary">{candidate?`${displaySymbol} - ${strategyTitle(candidate.strategy_id)}`:available?"WAITING FOR CANDIDATE":"Loading telemetry"}</small>}
   <div className="lc-workflow-split"><svg className="lc-workflow-chart" viewBox="0 0 160 270" role="img" aria-label="Candidate execution states">
    <defs><linearGradient id="workflow-glass" x2="0.3" y2="1"><stop stopColor="#c9b8ef" stopOpacity=".24"/><stop offset=".45" stopColor="#372347" stopOpacity=".65"/><stop offset="1" stopColor="#100d20" stopOpacity=".88"/></linearGradient><marker id="workflow-direction" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#ccb0ed"/></marker></defs>
    {positions.slice(0,-1).map((_,index)=>{
@@ -186,8 +187,8 @@ function ConfidenceHistory({points,available,loadError,worker,selected,onSelect}
  const completed=(p:ConfidencePoint|undefined)=>p?.assessment_status==='COMPLETED'||(!p?.assessment_status&&unit(p?.confidence));
  const macroP2Score=macroPoint?.pass2.status==='REVIEWED'&&unit(macroPoint.pass2.confidence)?macroPoint.pass2.confidence:null;
  const rawScore=available&&completed(point)&&unit(point?.confidence)?point.confidence:null;
- const score=available&&macroP2Score!==null?macroP2Score:rawScore;
- const reference=available?(unit(macroPoint?.pass2.threshold)?macroPoint.pass2.threshold:(unit(point?.threshold)?point.threshold:null)):null;
+ const score=rawScore;
+ const reference=available&&unit(point?.threshold)?point.threshold:null;
  const DIAL_COLORS=['#64d697','#b4d566','#ebce67','#ed995d','#e86a7c'];
  const dialColor=(val:number|null)=>{
   if(val===null)return'#b9a9cb';
@@ -225,14 +226,10 @@ function ConfidenceHistory({points,available,loadError,worker,selected,onSelect}
  },[score,point?.candidate_id]);
  const assessmentStatus=point?.assessment_status??(unit(point?.confidence)?'COMPLETED':'NOT_ASSESSED');
  const assessmentFailure=ownerErrorCode(point?.reason)??'AI_ASSESSMENT_UNAVAILABLE';
- const telemetryLabel=loadError?ownerMessage(loadError,"Không đọc được dữ liệu thực thi."):"Đang tải dữ liệu thực thi";
+ const telemetryLabel=loadError?'Telemetry unavailable':'Loading telemetry';
  const evidenceLabel=!available?telemetryLabel:
-   (macroP2Score!==null&&rawScore===null)?'MACRO PASS 2 · NOT CANDIDATE ADVISORY':
-   score!==null?'CANDIDATE ADVISORY · COMPLETED':
-    assessmentStatus==='UNAVAILABLE'?ownerMessage(assessmentFailure,"Không đánh giá được bằng AI."):
-   assessmentStatus==='PENDING'&&worker==='NO_HEARTBEAT'?'AI PENDING · WORKER NO HEARTBEAT':
-   assessmentStatus==='PENDING'?'AI ASSESSMENT PENDING':
-   'NOT ASSESSED · NO AI CONFIDENCE';
+   (score!==null?'Candidate AI':aiStatus(assessmentStatus,worker))+
+   (macroP2Score===null?'':' · Macro P2 '+macroP2Score.toFixed(2));
  const displayScore=score===null?null:(prefersReducedMotion()?score:dialAnimVal);
  const needle=displayScore===null?null:polar(displayScore,70);
  const shortSymbol=(raw:string)=>{

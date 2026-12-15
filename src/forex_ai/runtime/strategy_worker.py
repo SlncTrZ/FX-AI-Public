@@ -47,42 +47,49 @@ def socket_path(worker,config_path=None):
     return root / (worker+"-"+suffix+".sock")
 
 
+def _start_worker_if_available(worker, os_name):
+    if (os_name or os.name) == "nt" or not shutil.which("systemctl"):
+        return
+    service = ("forex-ai-candidate-scan.service" if worker == "candidate_scanner"
+               else "forex-ai-execute-pending.service")
+    try:
+        subprocess.Popen(["systemctl", "--user", "start", service],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def notify_workers(config_path=None, *, os_name=None):
-    """Wake workers: Unix datagram socket on Linux, loopback UDP on Windows (PLAT-H03)."""
-    delivered={}
+    """Best-effort wake only; callers must still verify the applied revision."""
+    delivered = {}
     for worker in WORKERS:
-        kind, address = worker_endpoint(socket_path=socket_path(worker, config_path), os_name=os_name)
-        if kind == 'unix':
-            if not hasattr(socket, "AF_UNIX"):
-                delivered[worker]=False
-                if (os_name or os.name) != "nt" and shutil.which("systemctl"):
-                    svc_name = "forex-ai-candidate-scan.service" if worker == "candidate_scanner" else "forex-ai-execute-pending.service"
-                    try:
-                        subprocess.Popen(["systemctl", "--user", "start", svc_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    except Exception:
-                        pass
-                continue
-            family, target = socket.AF_UNIX, str(address)
-        else:
-            # UDP sendto succeeds even with no listener, so delivery is
-            # only claimed when the daemon replies with an ACK datagram.
-            family, target = socket.AF_INET, address
-        with socket.socket(family, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(.05)
-            try:
-                sock.sendto(b"reload", target)
-                if kind == 'udp':
-                    delivered[worker] = sock.recv(64) == b"ack"
-                else:
-                    delivered[worker]=True
-            except OSError:
-                delivered[worker]=False  # Original timers remain a supported fallback.
-                if (os_name or os.name) != "nt" and shutil.which("systemctl"):
-                    svc_name = "forex-ai-candidate-scan.service" if worker == "candidate_scanner" else "forex-ai-execute-pending.service"
-                    try:
-                        subprocess.Popen(["systemctl", "--user", "start", svc_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    except Exception:
-                        pass
+        delivered[worker] = False
+        try:
+            kind, address = worker_endpoint(socket_path=socket_path(worker, config_path), os_name=os_name)
+            if kind == "unix":
+                if not hasattr(socket, "AF_UNIX"):
+                    _start_worker_if_available(worker, os_name)
+                    continue
+                family, target = socket.AF_UNIX, str(address)
+            else:
+                family, target = socket.AF_INET, address
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(.05)
+                try:
+                    sock.sendto(b"reload", target)
+                except PermissionError:
+                    continue
+                except OSError:
+                    # An absent listener may be started, but is not an ACK.
+                    _start_worker_if_available(worker, os_name)
+                    continue
+                # A UDP send can succeed with no listener. Its ACK confirms
+                # transport only, never that the strategy revision was applied.
+                delivered[worker] = kind != "udp" or sock.recv(64) == b"ack"
+        except OSError:
+            # Opening/configuring a socket can fail before sendto. Never
+            # interrupt a caller's post-write ACK deadline or rollback.
+            delivered[worker] = False
     return delivered
 
 

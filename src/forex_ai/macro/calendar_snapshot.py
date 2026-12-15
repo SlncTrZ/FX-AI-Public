@@ -128,6 +128,7 @@ def refresh(path: Path, now: datetime, rows: list) -> dict:
         if not (0 <= pre <= 120 and 0 <= post <= 120):
             raise ValueError("CALENDAR_INVALID_WINDOW")
         events = {}
+        verified_at = now.isoformat()
         has_current_week = False
         has_next_week = False
         for row in rows:
@@ -153,8 +154,11 @@ def refresh(path: Path, now: datetime, rows: list) -> dict:
             # Feed rolled over early before Sunday 00:00 NY: require verified current-week
             # events already on disk so [start, end) is never implicitly treated as empty.
             prior_state, prior_data = _read(now, path)
-            if prior_state == "MISSING" or prior_state == "INVALID" or _time(prior_data["coverage_start_utc"]) != start:
+            if prior_state not in {"FRESH", "COVERAGE_UNVERIFIED"} or _time(prior_data["coverage_start_utc"]) != start:
                 raise ValueError("CALENDAR_CURRENT_WEEK_EVIDENCE_REQUIRED")
+            # Freshness of the union is bounded by its oldest evidence. A
+            # next-week refresh must never renew this week's verification.
+            verified_at = prior_data["updated_at_utc"]
             for prior_event in prior_data["events"]:
                 prior_at = _time(prior_event["starts_at_utc"])
                 if start <= prior_at < end:
@@ -174,7 +178,7 @@ def refresh(path: Path, now: datetime, rows: list) -> dict:
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CalendarUnavailable("CALENDAR_INVALID_SOURCE_EVENT") from exc
     ordered_events = [events[k] for k in sorted(events)]
-    data = {"schema_version": 1, "source": SOURCE, "updated_at_utc": now.isoformat(),
+    data = {"schema_version": 1, "source": SOURCE, "updated_at_utc": verified_at,
             "coverage_start_utc": start.isoformat(), "coverage_end_utc": coverage_end.isoformat(),
             "pre_minutes": pre, "post_minutes": post, "events": ordered_events}
     encoded = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")

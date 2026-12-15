@@ -76,7 +76,7 @@ Contract and error codes: [News Ingest](NEWS_INGEST.md). Diagnose by HTTP/journa
 - **`503 NEWS_INGEST_UNAVAILABLE`:** `NEWS_INGEST_API_KEY` missing from `forex-ai-owner-gateway` environment (`news.env`).
 - **`401 NEWS_INGEST_UNAUTHORIZED`:** Key mismatch between `fx-news` and `news.env` after key rotation.
 - **`409 NEWS_INGEST_CONFLICT`:** Duplicate `(source_id, external_id)` with altered `title`/`text`. Reconcile upstream; do not delete DB rows.
-- **`202` with no Pass 1 verdict:** Check `systemctl --user status forex-ai-macro-pass1`, then inspect `macro_pass1_pending_v2` (`attempts`, `retry_at_utc`, `expires_at_utc`) and `macro_flows_v2.pass1_reason`. `D3_UNAVAILABLE`/`PASS1_RETRY_EXHAUSTED` after 3 attempts / 2 hours is a provider outcome, not an ENTRY bypass.
+- **`202` with no Pass 1 verdict:** First check `news_id`: `RESEARCH_ONLY` intentionally has no job, and `DUPLICATE` does not requeue. For an ordinary item check `systemctl --user status forex-ai-macro-pass1`, then inspect `macro_pass1_pending_v2` (`attempts`, `retry_at_utc`, `expires_at_utc`) and `macro_flows_v2.pass1_reason`. The worker checks every 2 seconds but retries a pending item at 2-minute intervals. A maximum of 3 attempts or 2 hours applies, not an ENTRY bypass.
 - **`413` / `415` / `400`:** Sender payload defect (> 250 KB, non-JSON, missing timezone, extra fields).
 
 ---
@@ -116,8 +116,8 @@ Follow [CI/CD](CI_CD.md) and [Update Runbook](UPDATE_RUNBOOK.md):
 | `HWM_ACCOUNT_HISTORY_INCOMPLETE` / `HWM_CHECKPOINT_MIGRATION_REQUIRED` | Missing contiguous same-account ledger or checkpoint fields; do not reset HWM or assume zero drawdown. |
 | `PACKAGE_RUN_MODE_INVALID` | Schema 4 persists only `shadow` or `trade` (`observe` is legacy display only). |
 | `DERISK_LOSS_STREAK_UNAVAILABLE` | Missing instance-attributable closed-position evidence; do not fabricate zero. |
-| `WORKER_ACK_REQUIRED` / `WORKER_ACK_MISMATCH_ROLLED_BACK` | Inspect exact revision and worker ACK records; rollback already protected consistency. |
-| `MACRO_SOURCE_UNAVAILABLE_EXPIRED_OR_CHANGED` | Scoped Pass 1 catalyst expired or missing; do not re-age news or disturb open position SL/TP. |
+| `WORKER_ACK_REQUIRED` / `WORKER_ACK_MISMATCH_ROLLED_BACK` | `WORKER_ACK_REQUIRED` rejects an opt-out before writing. On rollback, verify the restored revision and audit. A wake notification or refresh alone is not proof of application. |
+| `MACRO_SOURCE_UNAVAILABLE_EXPIRED_OR_CHANGED` | Check the original publication time, unique approval receipt and confidence provenance against the current flow. Do not re-age news or disturb open position SL/TP. |
 | Candle export `UNAVAILABLE` / `DEGRADED` | Inspect `<data_dir>/runtime/candles_latest.json` per-symbol status and exporter timer. |
 
 Follow [Strategy Authority](STRATEGY_AUTHORITY.md), [Strategy Controls](STRATEGY_CONTROLS.md), and [Certificate Policy](STRATEGY_CERTIFICATE_POLICY.md).

@@ -22,6 +22,16 @@ import yaml
 UTC = timezone.utc
 
 def main():
+    # This process owns no systemd services or broker workers. Never wake
+    # host services from a disposable browser test. A failed notification is
+    # not an ACK: the POST must still wait for the explicit /fixture/ack
+    # readback from both worker roles after the browser observes the YAML.
+    from forex_ai.runtime import strategy_worker
+
+    def no_host_wake(*, config_path):
+        return {worker: False for worker in strategy_worker.WORKERS}
+
+    strategy_worker.notify_workers = no_host_wake
     root = Path(sys.argv[1])
     root.mkdir(parents=True,exist_ok=True)
     expected_release = os.environ.get("FOREX_UI_EXPECT_RELEASE_ID")

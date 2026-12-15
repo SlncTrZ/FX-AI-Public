@@ -95,3 +95,18 @@ def test_early_next_week_rollover_merges_verified_current_week_and_bridges_bound
     merged = snapshot.refresh(store, boundary_eve, next_week_feed)
     assert merged["coverage_end_utc"] == "2026-12-20T05:00:00+00:00"
     assert snapshot.entry_guard("BTCUSD", boundary_eve, path=store) == (None, None)
+
+
+def test_early_rollover_cannot_renew_stale_current_week(tmp_path):
+    store = tmp_path / "calendar.json"
+    future = [{"date": "2026-12-15T08:30:00-05:00", "title": "CPI", "country": "USD", "impact": "High"}]
+    snapshot.refresh(store, NOW, FEED)
+    for minutes in (15, 30, 45):
+        merged = snapshot.refresh(store, NOW + timedelta(minutes=minutes), future)
+        assert merged["updated_at_utc"] == NOW.isoformat()
+    before = store.read_bytes()
+    stale = NOW + timedelta(minutes=46)
+    with pytest.raises(CalendarUnavailable):
+        snapshot.refresh(store, stale, future)
+    assert store.read_bytes() == before
+    assert snapshot.entry_guard("BTCUSD", stale, path=store)[0] is not None

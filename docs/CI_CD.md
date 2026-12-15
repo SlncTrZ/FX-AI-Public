@@ -26,7 +26,9 @@ rules, deploy software, or authorize live trading.
   H1/M30 replay runs on Linux and on the first Windows group. UI and Owner
   browser checks run separately against real Chromium. No production secrets.
 - `release.yml` (annotated release tags): publication has its own checks,
-  including a full, **unsharded** Windows regression. A green `ci.yml` run
+  including Linux regression, **three Windows shards** and the frozen H1/M30
+  replay on Linux and Windows shard 1. The stamped UI job runs its own browser
+  checks, not the separate Owner fixture from `ci.yml`. A green `ci.yml` run
   does not replace tag validation or the release workflow. Successful publish
   produces the wheel and stamped UI in a verified archive with SHA-256 and a
   per-file manifest on GitHub; it does not prove a production cutover.
@@ -36,6 +38,11 @@ rules, deploy software, or authorize live trading.
   archive verification, separate detached Git worktree, and the existing
   `deploy_local.sh check` / `deploy_local.sh update` / `release_bundle.py`
   cutover and recovery contract. No new parallel installer.
+
+The source repository's `sync-public.yml` is independently triggered by main,
+matching tags or manual dispatch. It does not wait for the release workflow.
+A sanitized snapshot is not a published release. Verify each edition's own
+commit, workflow, archive and checksum before reporting it as available.
 
 ## One-time GitHub and production setup (not performed by these workflows)
 
@@ -137,22 +144,39 @@ separately observed workflow and host-level verification.
 
 ### Local Windows sandbox regression
 
-Use the Python 3.12 verification venv provisioned from
-`requirements-windows-sandbox.lock`, a disposable checkout, and isolated
-HOME/config/data/temp with no broker or provider credentials. From the repo root:
+Use three fresh disposable checkouts of the **same** candidate with CPython
+3.12 AMD64 and separate virtual environments, homes, data and temp directories.
+Use no broker, provider or host credentials. Keep broker services absent and
+allow only test loopback traffic during regression. A local Windows result
+does not attest the hosted `windows-2025` runner. From each checkout root,
+with that venv active, set `$Shard` to 1, 2 or 3. For shard 1, use the parity
+command in the first Windows shard of [the CI workflow](../.github/workflows/ci.yml)
+for this checkout. Full and Public editions verify different fixture sets:
 
 ```powershell
-& $SandboxPython -B -m pytest tests deploy/strategies -q -p no:cacheprovider --tb=short -o faulthandler_timeout=120
+python -m pip install --disable-pip-version-check --require-hashes -r requirements-windows-sandbox.lock
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+python -m pip check
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# For shard 1, run the parity step described above before general regression.
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:WINDOWS_TEST_SHARD = [string]$Shard
+python -m pytest tests -q -p no:cacheprovider --tb=short -p scripts.ci_windows_shard --durations=30 -rs
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 ```
 
-`$SandboxPython` is the full path to that sandbox's `python.exe`. `-B`
-prevents Python imports from creating `__pycache__` in the reviewed package
-fixtures; no-cacheprovider avoids the pytest cache. The 120-second setting
-prints stack traces when a test stalls and does **not** terminate it. Run
-under a supervisor with a **45-minute hard deadline** (matching the Windows
-CI job); on timeout terminate only the sandbox process tree and mark the
-run incomplete. A skipped test is not a pass, and this does not verify a
-production install.
+Keep each log and exit status. Compare the `collection=` digest and total
+printed by `scripts.ci_windows_shard`: all three must match and the three
+selected counts must sum to that total. The digest covers the ordered test
+IDs before partitioning, not results. A collection-only run or a skipped
+test is not a pass. Enforce the 45-minute deadline per job; stop only the
+disposable job tree on timeout and mark the run incomplete.
+
+Owner browser acceptance uses fresh YAML and SQLite for each role and attempt.
+The fixture suppresses host worker notifications and records both worker
+receipts after reading the changed YAML. The browser checks the POST result,
+applied revision and viewer restrictions. This is not proof of native
+worker wake-up, systemd recovery or a broker session.
 
 ## Capital and Owner-control regression boundary
 

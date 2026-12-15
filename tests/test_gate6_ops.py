@@ -96,14 +96,27 @@ def test_disk_headroom_raises_before_runtime_writes(tmp_path, monkeypatch):
         ops.ensure_disk_headroom(path, min_free_bytes=100)
 
 
-def test_backup_is_transactional_and_restore_integrity_passes(tmp_path):
+def test_backup_is_transactional_and_restore_integrity_passes(tmp_path, monkeypatch):
     source = _db(tmp_path)
+    from forex_ai.risk import account_guard
+
+    binding = tmp_path / "binding"
+    monkeypatch.setattr(account_guard, "DEFAULT_FINGERPRINT_PATH", binding)
+    binding.write_text(account_guard.account_fingerprint({"login": 42, "server": "fixture", "currency": "USD"}))
+    with sqlite3.connect(source) as con:
+        con.execute("""INSERT INTO accounts(timestamp,login,server,currency,raw_json)
+                       VALUES('2026-01-01',42,'fixture','USD','{}')""")
+        con.execute("""INSERT INTO risk_decisions_v1 VALUES
+                       ('test','2026-01-01',1,'risk','safety','2026-02-01','[]','{}')""")
     _heartbeat(source)
     destination = tmp_path / "backups" / "copy.db"
     ops.backup_database(source, destination)
     assert destination.exists()
     assert ops.verify_database(destination) == "ok"
     with sqlite3.connect(destination) as restored:
+        restored.row_factory = sqlite3.Row
+        ops._validate_backup(restored)
+        assert restored.execute("SELECT candidate_id FROM risk_decisions_v1").fetchone()[0] == "test"
         assert restored.execute("select count(*) from runtime_heartbeats").fetchone()[0] == 1
 
 

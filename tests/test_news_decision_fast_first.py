@@ -137,3 +137,31 @@ def test_d3_is_used_only_when_fast_model_is_unavailable(monkeypatch):
     assert news.last_fallback_used is True
     assert news.last_fallback_reason == "D3_PROVIDER_TIMEOUT"
     assert news.last_used_fingerprint == base.fingerprint
+
+
+def test_macro_bias_requires_provider_evidence_on_primary_and_fallback(monkeypatch):
+    from forex_ai.macro.pass1 import evaluate_news
+
+    for prefix, host in (("NEWS_", "fast.example"), ("", "backup.example")):
+        monkeypatch.setenv(prefix + "DECISION_MODEL_URL", f"https://{host}/v1/systemone")
+        monkeypatch.setenv(prefix + "DECISION_PROVIDER_TYPE", "systemone_v1")
+        monkeypatch.setenv(prefix + "DECISION_MODEL_NAME", host)
+        monkeypatch.setenv(prefix + "DECISION_MODEL_KEY", "fixture")
+    base = UniversalDecisionProvider.from_environment()
+    news = UniversalDecisionProvider.from_environment(prefix="NEWS_", extra_fallbacks=(base,))
+
+    def handler(request):
+        if fallback and request.url.host == "fast.example":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"answers": {
+            "xau_relevance": ANSWERS["answers"]["xau_relevance"],
+            "xau_bias": {"type": "choice", "choice": "BUY", **evidence},
+        }})
+
+    _patched_client(monkeypatch, handler)
+    for fallback in (False, True):
+        for evidence, expected in (({}, False), ({"confidence": True}, False), ({"confidence": .9}, True)):
+            result = evaluate_news(news, "Gold news", "fixture")
+            assert result["status"] == "REVIEWED"
+            assert result["fallback_used"] is fallback
+            assert result["pass1"]["xau"]["passed"] is expected

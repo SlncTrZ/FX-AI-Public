@@ -24,20 +24,62 @@ class ObservationWorker:
               attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT NOT NULL,
               last_error TEXT NOT NULL DEFAULT '')""")
 
+    @staticmethod
+    def _close_dead_requests(con, stamp):
+        # A missing result is not a model response. Do not synthesize a score
+        # or overwrite the last durable FALLBACK/UNAVAILABLE receipt.
+        con.execute("""UPDATE d3_requests_queue_v1 SET status='UNAVAILABLE',
+            completed_at_utc=?,fallback_reason='ATTEMPTS_EXHAUSTED'
+            WHERE status='QUEUED' AND EXISTS (
+                SELECT 1 FROM observation_jobs_v1 j
+                WHERE j.request_id=d3_requests_queue_v1.request_id AND j.status='DEAD'
+            )""", (stamp,))
+
     def claim(self, now):
         stamp=now.astimezone(UTC).isoformat()
         token=uuid.uuid4().hex
         with session(self.db_path) as con:
             con.execute("BEGIN IMMEDIATE")
+            # Recover a crash after the result commit but before job ACK.
+            # Successful receipts always win, even at the last lease.
+            con.execute("""UPDATE observation_jobs_v1 SET status='DONE', owner=NULL,
+                lease_until=NULL,last_error='' WHERE status IN ('READY','RUNNING','DEAD')
+                AND EXISTS (SELECT 1 FROM d3_requests_queue_v1 q
+                            WHERE q.request_id=observation_jobs_v1.request_id
+                            AND q.status IN ('COMPLETED','NO_HISTORY'))""")
+            # Expire orphaned routes without claiming another model's work.
+            # Preserve active simulations and fenced leases.
+            expired = con.execute("""SELECT q.request_id FROM d3_requests_queue_v1 q
+                JOIN candidate_decisions c ON c.candidate_id=q.candidate_id
+                LEFT JOIN observation_jobs_v1 j ON j.request_id=q.request_id
+                WHERE q.status='QUEUED' AND q.model_id<>?
+                AND julianday(c.expires_at_utc)<julianday(?)
+                AND (j.status IS NULL OR j.status='READY' OR
+                     (j.status='RUNNING' AND j.lease_until<=?))
+                AND NOT EXISTS (SELECT 1 FROM missed_setups_v1 m
+                    WHERE m.candidate_id=q.candidate_id AND m.status='OPEN_SIMULATED')
+                ORDER BY q.enqueued_at_utc LIMIT 50""",(self.model_id,stamp,stamp)).fetchall()
+            for item in expired:
+                con.execute("""UPDATE observation_jobs_v1 SET status='DEAD',owner=NULL,
+                    lease_until=NULL,last_error='CANDIDATE_EXPIRED' WHERE request_id=?""",
+                    (item["request_id"],))
+                con.execute("""UPDATE d3_requests_queue_v1 SET status='EXPIRED',
+                    completed_at_utc=?,fallback_used=1,fallback_reason='CANDIDATE_EXPIRED'
+                    WHERE request_id=?""",(stamp,item["request_id"]))
             con.execute("""INSERT OR IGNORE INTO observation_jobs_v1(request_id,status,next_at)
                 SELECT request_id,'READY',enqueued_at_utc FROM d3_requests_queue_v1
                 WHERE status='QUEUED' AND model_id=?""",(self.model_id,))
-            con.execute("""UPDATE observation_jobs_v1 SET status='DEAD',last_error='ATTEMPTS_EXHAUSTED'
-                WHERE attempts>=? AND (status='READY' OR (status='RUNNING' AND lease_until<=?))""",
-                (self.max_attempts,stamp))
+            con.execute("""UPDATE observation_jobs_v1 SET status='DEAD',owner=NULL,
+                lease_until=NULL,last_error='ATTEMPTS_EXHAUSTED'
+                WHERE attempts>=? AND (status='READY' OR (status='RUNNING' AND lease_until<=?))
+                AND EXISTS (SELECT 1 FROM d3_requests_queue_v1 q
+                            WHERE q.request_id=observation_jobs_v1.request_id AND q.model_id=?)""",
+                (self.max_attempts,stamp,self.model_id))
+            self._close_dead_requests(con, stamp)
             row=con.execute("""SELECT j.request_id FROM observation_jobs_v1 j
                 JOIN d3_requests_queue_v1 q ON q.request_id=j.request_id
-                WHERE q.model_id=? AND j.attempts<? AND
+                WHERE q.model_id=? AND j.attempts<?
+                AND q.status IN ('QUEUED','FALLBACK','UNAVAILABLE') AND
                 ((j.status='READY' AND j.next_at<=?) OR
                  (j.status='RUNNING' AND j.lease_until<=?))
                 ORDER BY j.next_at,j.request_id LIMIT 1""",
@@ -64,6 +106,7 @@ class ObservationWorker:
             return cur.rowcount > 0
 
     def run_once(self, now=None):
+        realtime = now is None
         now=now or datetime.now(UTC)
         job=self.claim(now)
         if job is None:return None
@@ -105,12 +148,16 @@ class ObservationWorker:
             success=False
             error=type(exc).__name__  # Never persist arbitrary exception text.
         with session(self.db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
             row=con.execute("SELECT attempts FROM observation_jobs_v1 WHERE request_id=? AND owner=?",
                             (rid,token)).fetchone()
             if row is None:return rid
             status="DONE" if success else ("DEAD" if row["attempts"]>=self.max_attempts else "READY")
-            next_at=(now+timedelta(seconds=self.retry_seconds*row["attempts"])).astimezone(UTC).isoformat()
+            finished = datetime.now(UTC) if realtime else now
+            next_at=(finished+timedelta(seconds=self.retry_seconds*row["attempts"])).astimezone(UTC).isoformat()
             con.execute("""UPDATE observation_jobs_v1 SET status=?,owner=NULL,lease_until=NULL,
                 next_at=?,last_error=? WHERE request_id=? AND owner=?""",
                 (status,next_at,error,rid,token))
+            if status == "DEAD":
+                self._close_dead_requests(con, finished.astimezone(UTC).isoformat())
         return rid

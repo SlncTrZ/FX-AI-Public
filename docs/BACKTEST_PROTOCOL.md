@@ -12,6 +12,17 @@ Replay uses executable bid/ask sides and declares spread, commission, swap/fundi
 
 Use one causal event clock across assets, reservations/existing exposure and ENTRY/EXIT; preserve BTC weekend dates within declared windows rather than filtering by XAU session days. A sequential single-strategy sum is not account-wide floating-equity risk. Shuffling realized EXIT-date returns measures sequence sensitivity, not overlapping-portfolio causal tail risk. Report sample uncertainty, costs, sensitivity, drawdown definition and all rejected/abstained opportunities; no invented acceptance threshold.
 
+### Comparing a replay with an operating account
+
+First match the period, starting equity, account currency, instrument mapping,
+package and applied instance revisions, controls, calendar, observation times
+and broker costs. Reconcile actual fills, rejected signals and pending orders
+by identity before changing one input at a time. Report unexecuted or
+database-dependent strategies separately from zero-signal runs. For shared
+capital, use one chronological admission queue; future exit times and
+outcomes must not break entry ties. Show close-to-close and floating equity
+drawdown separately. If the latter cannot be reconstructed, say so.
+
 ## Dataset boundaries
 
 The legacy four-week V1 EURUSD/XAUUSD and eight-week scalping profiles are separate tool contracts, not a universal production history policy. Keep dataset, calendar and partition identities distinct. Selected/tuned periods are not fresh OOS. Campaign-specific empirical results are not part of this usage protocol.

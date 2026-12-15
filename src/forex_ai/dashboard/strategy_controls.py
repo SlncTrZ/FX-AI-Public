@@ -428,6 +428,68 @@ def _financial_receipt_matches(receipt, expected, *, now):
         return False
 
 
+def _worker_ack_pending(db: Path, previous: str, target: str) -> bool:
+    """Negative filter only. A false result ALWAYS needs the full authority read."""
+    pending = False
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro", uri=True, timeout=0)) as con:
+            con.execute("BEGIN")
+            for worker in WORKERS:
+                row = con.execute(
+                    "SELECT payload_json FROM audit_events "
+                    "WHERE event_type='STRATEGY_CONFIG_APPLIED' AND source=? "
+                    "ORDER BY id DESC LIMIT 1", (worker,)).fetchone()
+                if row is None:
+                    pending = True
+                    continue  # The second worker may already have a foreign revision.
+                payload = json.loads(row[0])
+                if not isinstance(payload, dict):
+                    return False
+                revision = payload.get("revision")
+                if revision == target:
+                    continue
+                if revision != previous:
+                    return False
+                pending = True
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return False
+    return pending
+
+
+def _wait_for_strategy_ack(*, db: Path, active: Path, previous: str, target: str,
+                           timeout_s: float, clock: Any) -> tuple[bool, dict | None]:
+    """Wait for both exact worker receipts; filter never approves or rolls back."""
+    deadline = clock.monotonic() + timeout_s
+    while True:
+        if clock.monotonic() < deadline and _worker_ack_pending(db, previous, target):
+            remaining = deadline - clock.monotonic()
+            if remaining > 0:
+                clock.sleep(min(0.05, remaining))
+                continue
+        try:
+            cur = read_strategy_controls(db_path=db, path=active)
+        except (sqlite3.Error, OSError, ControlDenied, ValueError) as exc:
+            # A post-write read failure is not an ACK. Leave the existing
+            # authoritative deadline in force and let the caller roll back.
+            remaining = deadline - clock.monotonic()
+            if remaining <= 0:
+                return False, {"reason": "ACK_READ_UNAVAILABLE", "read_error": type(exc).__name__}
+            clock.sleep(min(0.05, remaining))
+            continue
+        if cur["applied"] and cur["revision"] == target:
+            return True, None
+        mismatched = [
+            worker for worker, info in cur.get("workers", {}).items()
+            if info.get("revision") and info["revision"] not in (target, previous)
+        ]
+        if mismatched:
+            return False, {"mismatched_workers": mismatched, "workers": cur.get("workers")}
+        remaining = deadline - clock.monotonic()
+        if remaining <= 0:
+            return False, {"reason": "ACK_TIMEOUT_OR_MISMATCH", "workers": cur.get("workers")}
+        clock.sleep(min(0.05, remaining))
+
+
 def read_strategy_controls(*, db_path: Path | None = None, path: Path | None = None,
                            now: datetime | None = None) -> dict:
     """Project desired, saved, worker-applied, effective mode and readiness per instance. 2026-11-10 15:55."""
@@ -823,27 +885,9 @@ def change_strategy_mode(payload: dict, *, db_path: Path | None = None,
                 if ack_verifier is not None:
                     ack_ok, ack_details = ack_verifier(revised, active)
                 else:
-                    deadline = time.monotonic() + timeout_s
-                    while True:
-                        cur = read_strategy_controls(db_path=db, path=active)
-                        if cur["applied"] and cur["revision"] == revised.fingerprint:
-                            ack_ok = True
-                            break
-                        # Immediate mismatch if any worker ACKed a newer timestamp with wrong revision
-                        mismatched = [
-                            w
-                            for w, info in cur.get("workers", {}).items()
-                            if info.get("revision") and info.get("revision") != revised.fingerprint and info.get("revision") != snapshot.fingerprint
-                        ]
-                        if mismatched:
-                            ack_details = {"mismatched_workers": mismatched, "workers": cur.get("workers")}
-                            ack_ok = False
-                            break
-                        if time.monotonic() >= deadline:
-                            ack_details = {"reason": "ACK_TIMEOUT_OR_MISMATCH", "workers": cur.get("workers")}
-                            ack_ok = False
-                            break
-                        time.sleep(0.05)
+                    ack_ok, ack_details = _wait_for_strategy_ack(
+                        db=db, active=active, previous=snapshot.fingerprint, target=revised.fingerprint,
+                        timeout_s=timeout_s, clock=time)
                 if not ack_ok:
                     with durable_config_update(active, previous, revision=snapshot.fingerprint):
                         _atomic_write(active, previous)

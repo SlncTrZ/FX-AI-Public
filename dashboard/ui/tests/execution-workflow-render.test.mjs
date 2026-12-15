@@ -100,7 +100,7 @@ test('workflow fits original narrow panel without trading requests',async()=>{
   }));
   await page.reload();
   await page.locator('.lc-workflow-summary').filter({hasText:'EURUSD - Test'}).waitFor({timeout:6000});
-   assert.equal(await page.locator('.lc-confidence-history').getByText('Không đọc được dữ liệu thực thi.').count(),0);
+   assert.equal(await page.locator('.lc-confidence-history').getByText('Telemetry unavailable').count(),0);
   // Old data remains unavailable even with a response Date header.
   await page.route('**/api/execution-workflow',route=>route.fulfill({
    headers:{Date:new Date().toUTCString()},
@@ -108,20 +108,28 @@ test('workflow fits original narrow panel without trading requests',async()=>{
   }));
   await page.reload();
    const workflow=page.getByRole('region',{name:'Execution workflow',exact:true});
-   await workflow.getByRole('alert').getByText('Không đọc được dữ liệu thực thi.',{exact:true}).waitFor({timeout:6000});
-   await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
+    await workflow.getByRole('alert').filter({hasText:'Telemetry unavailable'}).waitFor({timeout:6000});
+    await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
    await workflow.getByText('EXECUTION_WORKFLOW_TIME_UNVERIFIED',{exact:true}).waitFor();
   await page.route('**/api/execution-workflow',route=>route.fulfill({headers:{Date:new Date().toUTCString()},json:{source:'execution_workflow_v1',as_of:new Date().toISOString(),candidate:null,status:'ACCOUNT_UNAVAILABLE',send_observed:false,ai:{confidence:null,threshold:null},stages:['start','confirm','admission','risk','queue','owner','ai','fresh','broker','execute'].map(id=>({id,label:id,status:'unknown'}))}}));
   await page.reload();
-   await workflow.getByRole('alert').getByText('Không xác minh được tài khoản giao dịch.',{exact:true}).waitFor({timeout:5000});
-   await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
+    await workflow.getByRole('alert').filter({hasText:'Account unverified'}).waitFor({timeout:5000});
+    await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
    await workflow.getByText('ACCOUNT_UNAVAILABLE',{exact:true}).waitFor();
   await page.route('**/api/execution-workflow',route=>route.fulfill({json:{source:'execution_workflow_v1',as_of:new Date().toISOString(),candidate:{candidate_id:'bad',strategy_id:'malformed',symbol:'EURUSD',generated_at_utc:new Date().toISOString()},status:'REPLAY',send_observed:true,ai:{confidence:null,threshold:null},stages:Array.from({length:10},()=>({id:'execute',label:'execute',status:'passed'}))}}));
   await page.reload();
-   await workflow.getByRole('alert').getByText('Không đọc được dữ liệu thực thi.',{exact:true}).waitFor({timeout:5000});
-   await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
+    await workflow.getByRole('alert').filter({hasText:'Telemetry unavailable'}).waitFor({timeout:5000});
+    await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
    await workflow.getByText('EXECUTION_WORKFLOW_RESPONSE_INVALID',{exact:true}).waitFor();
   assert.equal(await page.locator('.lc-flow-node.passed').count(),0);
+  const message='Chưa đọc được dữ liệu thực thi.';
+  await page.route('**/api/execution-workflow',route=>route.fulfill({status:503,json:{error:'TELEMETRY_UNAVAILABLE',message}}));
+  await page.reload();
+  await workflow.getByRole('alert').filter({hasText:message}).waitFor({timeout:5000});
+  const code=workflow.getByText('TELEMETRY_UNAVAILABLE',{exact:true});
+  assert.equal(await code.isVisible(),false);
+  await workflow.getByText('Chi tiết lỗi',{exact:true}).click();
+  await code.waitFor({timeout:5000});
   assert.equal(posts,0);
  }finally{await browser?.close();await server.close()}
 });

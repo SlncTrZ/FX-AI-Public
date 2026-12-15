@@ -7,6 +7,8 @@ its reviewed package dependency pin.
 """
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
@@ -71,6 +73,7 @@ class TwoPhaseMacroFlowStore(MacroFlowStore):
         ingested_at_utc: datetime,
         headline: str,
         text: str,
+        record_receipt: Callable[[sqlite3.Connection], None],
         research_only: bool = False,
     ) -> tuple[str, str]:
         """Insert a webhook news item; research never creates a Macro Pass 1 job.
@@ -101,6 +104,7 @@ class TwoPhaseMacroFlowStore(MacroFlowStore):
                     (news_id, content_hash, source_title[:80], pub_iso, ing_iso,
                      source_id, external_id, payload_hash),
                 )
+                record_receipt(con)
                 if research_only:
                     con.commit()
                     return "ACCEPTED", news_id
@@ -285,6 +289,7 @@ class TwoPhaseMacroFlowStore(MacroFlowStore):
             "direction": normalize_direction(kwargs["direction"]),
             "impact_score": imp_clean,
             "direction_confidence": conf_clean,
+            "confidence_origin": kwargs.get("confidence_origin"),
             "status": kwargs["status"],
             "passed": bool(kwargs["passed"]),
             "reason": sanitize_text(kwargs["reason"])[:160],

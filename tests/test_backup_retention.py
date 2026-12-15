@@ -136,18 +136,96 @@ def test_backup_database_removes_partial_file_when_source_is_corrupt(tmp_path):
         ops.backup_database(corrupt, destination)
 
     assert not destination.exists()
-    assert list((tmp_path / "backups").glob("copy.db.tmp*")) == []
+    assert list((tmp_path / "backups").glob("*.tmp*")) == []
 
 
-def test_backup_database_success_leaves_no_partial(tmp_path):
+def test_backup_database_success_leaves_no_partial(tmp_path, monkeypatch):
+    from forex_ai.journal.db import initialize
+
     source = tmp_path / "source.db"
+    initialize(source)
+    from forex_ai.risk import account_guard
+
+    binding = tmp_path / "binding"
+    monkeypatch.setattr(account_guard, "DEFAULT_FINGERPRINT_PATH", binding)
+    binding.write_text(account_guard.account_fingerprint({"login": 42, "server": "fixture", "currency": "USD"}))
     with sqlite3.connect(source) as con:
-        con.execute("create table t (id integer primary key)")
-        con.execute("insert into t default values")
-        con.commit()
+        con.execute("""INSERT INTO accounts(timestamp,login,server,currency,raw_json)
+                       VALUES('2026-01-01',42,'fixture','USD','{}')""")
     destination = tmp_path / "backups" / "copy.db"
 
     ops.backup_database(source, destination)
 
     assert destination.exists()
-    assert list((tmp_path / "backups").glob("copy.db.tmp*")) == []
+    assert list((tmp_path / "backups").glob("*.tmp*")) == []
+
+
+@pytest.mark.parametrize("case", ["missing", "empty", "wrong_schema", "no_snapshot", "mismatch", "unbound"])
+def test_invalid_backup_never_replaces_good_copy(tmp_path, monkeypatch, case):
+    from forex_ai.journal.db import initialize
+    from forex_ai.journal.migrations import SchemaCompatibilityError
+    from forex_ai.risk import account_guard
+
+    binding = tmp_path / "binding"
+    monkeypatch.setattr(account_guard, "DEFAULT_FINGERPRINT_PATH", binding)
+    source, dest = tmp_path / "source.db", tmp_path / "previous.db"
+    dest.write_bytes(b"previous good copy")
+    error = {
+        "missing": FileNotFoundError,
+        "empty": SchemaCompatibilityError,
+        "wrong_schema": SchemaCompatibilityError,
+        "no_snapshot": RuntimeError,
+        "mismatch": account_guard.AccountBindingError,
+        "unbound": account_guard.AccountBindingError,
+    }[case]
+    if case == "empty":
+        source.touch()
+    elif case == "wrong_schema":
+        with sqlite3.connect(source) as con:
+            con.execute("CREATE TABLE unrelated(x)")
+    elif case != "missing":
+        initialize(source)
+        if case != "no_snapshot":
+            with sqlite3.connect(source) as con:
+                con.execute("""INSERT INTO accounts(timestamp,login,server,currency,raw_json)
+                               VALUES('2026-01-01',42,'fixture','USD','{}')""")
+        if case == "mismatch":
+            binding.write_text("a" * 64)
+    with pytest.raises(error):
+        ops.backup_database(source, dest)
+    assert source.exists() == (case != "missing")
+    assert dest.read_bytes() == b"previous good copy"
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_concurrent_backup_staging_is_private_per_writer(tmp_path, monkeypatch):
+    from forex_ai.journal.db import initialize
+    from forex_ai.risk import account_guard
+    from scripts.backup_db import PARTIAL_PATTERNS
+
+    source = tmp_path / "source.db"
+    initialize(source)
+    binding = tmp_path / "binding"
+    binding.write_text(account_guard.account_fingerprint({"login": 42, "server": "fixture", "currency": "USD"}))
+    monkeypatch.setattr(account_guard, "DEFAULT_FINGERPRINT_PATH", binding)
+    with sqlite3.connect(source) as con:
+        con.execute("""INSERT INTO accounts(timestamp,login,server,currency,raw_json)
+                       VALUES('2026-01-01',42,'fixture','USD','{}')""")
+    dest = tmp_path / "forex-20261215.db"
+    replace = os.replace
+    stages = []
+
+    def publish(stage, target):
+        stages.append(stage)
+        assert stage.parent == dest.parent and any(stage.match(p) for p in PARTIAL_PATTERNS)
+        if len(stages) == 1:
+            # Second writer finishes while the first is paused just before publish.
+            ops.backup_database(source, dest)
+            assert stage.is_file() and stages[1] != stage
+        replace(stage, target)
+
+    monkeypatch.setattr(ops.os, "replace", publish)
+    ops.backup_database(source, dest)
+    assert len(stages) == 2
+    assert ops.verify_database(dest) == "ok"
+    assert not list(tmp_path.glob("*.tmp*"))

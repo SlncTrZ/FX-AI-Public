@@ -220,7 +220,8 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
    if(data?.source!=="active_strategy_config"||typeof data.revision!=="string"||!Array.isArray(data.strategies))throw Error("INVALID_STRATEGY_STATE");
   if(!acceptState(data))return;
   const request=pendingRef.current;
-  if(request&&data.applied&&(!request.revision||data.revision===request.revision)&&data.strategies.some((s:Strategy)=>s.id===request.id&&s.desired_mode===request.mode)){
+  // A GET can show the new mode before our POST has actually confirmed it.
+  if(request?.revision&&data.applied&&data.revision===request.revision&&data.strategies.some((s:Strategy)=>s.id===request.id&&s.desired_mode===request.mode)){
    setPending(null);pendingRef.current=null;
   }
   }finally{refreshing.current=false}
@@ -233,7 +234,7 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
  },[refresh,pollMs,!!pending,config.layout.ackPollMs]);
  useEffect(()=>{setAckLate(false);if(!pending)return;const timer=setTimeout(()=>setAckLate(true),config.layout.ackWarningMs);return()=>clearTimeout(timer)},[pending?.id,config.layout.ackWarningMs]);
  const toggle=async(strategy:Strategy)=>{
-  if(!owner||!state||(pending?.id===strategy.id))return;
+  if(!owner||!state||pendingRef.current)return;
   const currentOn=(strategy.saved_mode??strategy.desired_mode)==="trade"&&!strategy.certificate_block_reason;
   if(!currentOn&&strategy.trade_allowed===false)return;
   if(!currentOn&&deriveInstanceTruth(strategy,state,readiness,pending).scopeBlockReason)return;
@@ -248,11 +249,16 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
    if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status);
    const result=await response.json();
    if(!result?.ok)throw operatorRequestError(result,response.status);
+   if(typeof result.result?.revision!=="string"||!result.result.revision)throw Error("INVALID_STRATEGY_STATE");
    saved=true;
    const acknowledgedRequest={...request,revision:result.result.revision};
    pendingRef.current=acknowledgedRequest;setPending(acknowledgedRequest);
+   // Keep a newer GET in the UI, but an exact successful POST still completes this request.
    acceptState(result.result);
-   if(result.result.applied){setPending(null);pendingRef.current=null}
+   if(result.result.ack_verified===true&&result.result.applied===true&&
+     result.result.strategies?.some((s:Strategy)=>s.id===request.id&&s.desired_mode===request.mode)){
+     setPending(null);pendingRef.current=null;
+   }
    await refresh();
   }catch(cause){
    setError({cause,fallback:saved?"Đã lưu chế độ chiến lược nhưng không đọc lại được trạng thái.":"Chưa xác minh được thay đổi chế độ chiến lược."});
@@ -307,7 +313,7 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
        {s.trade_allowed===false&&!truth.scopeBlockReason&&!truth.certificateBlockReason&&<span className="lc-strategy-ack">{s.package_state==="VERIFIED_PIN"?"PACKAGE · PIN VERIFIED":"SHADOW ONLY"}</span>}
        {waiting&&<span className="lc-strategy-ack" role="status" aria-label={formatAckStatusLabel(truth,ackLate)}>{ackLate?"Xác nhận áp dụng đang chậm":"Đang chờ xác nhận áp dụng"}</span>}
       <button type="button" role="switch" aria-label={"Trade "+(TITLES[s.id]||s.id)} aria-checked={on}
-        disabled={s.trade_allowed===false||!owner||(pending?.id===s.id)||(errorStrategyId===s.id)||!!stateError||(!on&&(state?.compatible===false||Boolean(truth.scopeBlockReason)))}
+        disabled={s.trade_allowed===false||!owner||!!pending||(errorStrategyId===s.id)||!!stateError||(!on&&(state?.compatible===false||Boolean(truth.scopeBlockReason)))}
        className="lc-strategy-switch" onClick={()=>void toggle(s)}><span/></button>
      </div></div>
     {open&&<div className="lc-strategy-detail" id={"strategy-detail-"+s.id}>

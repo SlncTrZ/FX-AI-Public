@@ -68,8 +68,7 @@ from forex_ai.journal.integration_repository import (
 )
 from forex_ai.journal.db import log_audit_event, session
 from forex_ai.macro.entry_deadline import catalyst_deadline
-import os
-from forex_ai.advisory.decision_provider import DecisionProviderProtocol
+from forex_ai.advisory.decision_provider import observation_model_id, DecisionProviderProtocol
 from forex_ai.advisory.d3_history import D3EvaluationQueue
 from forex_ai.advisory.candidate_advisory import CandidateAdvisoryQueue
 from forex_ai.journal.missed_tracker import (
@@ -338,7 +337,7 @@ class DecisionOrchestrator:
                            if strategies is None else strategies)
         self.inactive_shadow_configs = inactive_shadow_configs
         self.missed_tracker = MissedSetupTracker(db_path)
-        self.evaluation_queue = D3EvaluationQueue(db_path, model_id=os.environ.get("FOREX_AI_SAFETY_GATE_MODEL", "d3:4b"))
+        self.evaluation_queue = D3EvaluationQueue(db_path, model_id=observation_model_id())
         self.provider = provider
 
     @property

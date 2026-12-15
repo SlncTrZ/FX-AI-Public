@@ -124,14 +124,14 @@ test('Macro V2 UI flow: 04 News Pass 1 -> 01 Orbital deduped meteor + stage -> 0
     status:'REPLAY',
     send_observed:true,
     broker_fill_confirmed:fillConfirmed,
-    ai:{confidence:0.83,threshold:0.70},
+    ai:{confidence:null,threshold:null},
     candidate:{candidate_id:'cand-macro-ui-1',strategy_id:'macro_fundamental_event_v1',symbol:'XAUUSDc',generated_at_utc:nowIso(),side:'BUY',entry:2700.12,sl:2693.123456,tp:2714.987654},
     macro_flow:macroFlow,
     stages:['start','confirm','admission','risk','queue','owner','ai','fresh','broker','execute'].map(id=>({id,label:id,status:'passed'})),
     confidence_history:[{
      candidate_id:'cand-macro-ui-1',strategy_id:'macro_fundamental_event_v1',symbol:'XAUUSDc',side:'BUY',
-     generated_at_utc:nowIso(),confidence:0.83,threshold:0.70,decision:'SUITABLE',
-     assessment_status:'COMPLETED',macro:macroFlow,
+     generated_at_utc:nowIso(),confidence:null,threshold:null,decision:'UNKNOWN',
+     assessment_status:'NOT_ASSESSED',macro:macroFlow,
     }],
    }});
   });
@@ -153,10 +153,13 @@ test('Macro V2 UI flow: 04 News Pass 1 -> 01 Orbital deduped meteor + stage -> 0
   assert.equal(jsonObj.tp,2714.988);
   assert.equal(await page.locator('.lc-flap-val').count(),5);
   assert.equal(await page.locator('.lc-workflow').getAttribute('data-broker-filled'),'false');
-  // Panel 08 shows canonical XAUUSD · BUY (no 'c' suffix) and strategy name at bottom-left + dial at 0.83
+  // Panel 08 shows Macro P2 separately, without a Candidate AI score or reference.
   assert.doesNotMatch(await page.locator('.lc-candidate-recent').textContent(),/XAUUSDc/);
   assert.match(await page.locator('.lc-candidate-recent').textContent(),/B · XAU/);
-  assert.equal(await page.locator('.lc-dial-needle').getAttribute('data-value'),'0.83');
+  const history=page.getByRole('region',{name:'Candidate confidence history'});
+  assert.equal(await history.getByRole('status').textContent(),'Not assessed · Macro P2 0.83');
+  assert.equal(await history.locator('.lc-dial-needle').count(),0);
+  assert.equal(await history.getByRole('img').getAttribute('aria-label'),'AI confidence N/A, scale 0 to 1; reference N/A');
   assert.equal(await page.locator('.lc-macro-pass-strip').count(),0,'No macro pass strip or news headline inside panel 08');
   assert.doesNotMatch(await page.locator('.lc-candidate-inspector').textContent(),/MACRO FLOW|news_id|pass1|pass2/);
 

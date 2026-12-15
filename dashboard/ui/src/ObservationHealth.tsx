@@ -1,6 +1,6 @@
 import {useEffect,useState} from "react";
 import {fetchData} from "./http";
-import {ownerErrorCode,ownerMessage} from "./owner-messages";
+import {ownerErrorCode} from "./owner-messages";
 type Health={status:string;worker_liveness:string;missed:Record<string,number>;d3?:Record<string,number>;decision?:Record<string,number>;jobs:Record<string,number>};
 export function ObservationHealth(){
  const [health,setHealth]=useState<Health|null>(null);
@@ -24,7 +24,7 @@ export function ObservationHealth(){
  const queued=decisionMap?.QUEUED??"—";
  const issue=loadError??(health?.status==="UNAVAILABLE"?"OBSERVATION_HEALTH_UNAVAILABLE":null);
  return <span title="Journal counts only. Simulated missed outcomes are not broker PnL. Worker liveness is not inferred from counts.">
-  OBS <span title={ownerErrorCode(issue)}>{issue?ownerMessage(issue,"Không đọc được trạng thái quan sát."):health?.status??"Đang tải"}</span>
+  OBS <span title={ownerErrorCode(issue)}>{issue?"Unavailable":health?.status??"Loading"}</span>
   {" · "}MISSED OPEN {health?.missed?.OPEN_SIMULATED??"—"} · D3 QUEUED {queued} · DEAD {health?.jobs?.DEAD??"—"} · WORKER {health?.worker_liveness??"UNKNOWN"}
  </span>;
 }

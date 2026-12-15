@@ -12,6 +12,8 @@ import pytest
 
 from forex_ai.integration.engine import DecisionOrchestrator, StrategyBinding
 from forex_ai.journal.db import initialize, session
+from forex_ai.macro.news_ingest import ingest_news
+from forex_ai.macro.pass1 import run_cycle
 from forex_ai.macro.two_pass import MacroFlowStore
 from forex_ai.mt5.contracts import (
     AccountSnapshot, SafetySnapshot, SymbolContract, TickSnapshot,
@@ -37,18 +39,34 @@ class _PoisonD3:
         raise AssertionError("D3_INFERENCE_ON_SCANNER_PATH")
 
 
-def _build(tmp_path, *, mode=RunMode.TRADE, kill_switch=False, second_strategy=False):
+def _build(tmp_path, *, mode=RunMode.TRADE, kill_switch=False, second_strategy=False, legacy=False):
     db = tmp_path / "macro-shadow-p0.db"
     initialize(db)
-    MacroFlowStore(db).record_pass1_asset(
-        news_id="synthetic-replay-event", asset="XAUUSD",
-        published_at_utc=T - timedelta(minutes=10),
-        ingested_at_utc=T - timedelta(minutes=9),
-        headline="Synthetic monetary-policy surprise", source_title="TEST_SOURCE",
-        direction="BUY", impact_score=.92, direction_confidence=.95,
-        status="REVIEWED", passed=True, reason="PASS1_APPROVED",
-        model_fingerprint="test", latency_ms=0,
-    )
+    if legacy:
+        MacroFlowStore(db).record_pass1_asset(
+            news_id="synthetic-replay-event", asset="XAUUSD",
+            published_at_utc=T - timedelta(minutes=10),
+            ingested_at_utc=T - timedelta(minutes=9),
+            headline="Synthetic monetary-policy surprise", source_title="TEST_SOURCE",
+            direction="BUY", impact_score=.92, direction_confidence=.95,
+            status="REVIEWED", passed=True, reason="PASS1_APPROVED",
+            model_fingerprint="test", latency_ms=0,
+        )
+    else:
+        class SyntheticProvider:
+            fingerprint = "test"
+
+            def decide_questions(self, **kwargs):
+                return {"answers": {"xau_relevance": {"impact_score": .92},
+                                    "xau_bias": {"choice": "BUY", "confidence": .95}}}
+
+        received = T - timedelta(minutes=9)
+        ingest_news(db, {
+            "source_id": "test_source", "external_id": "synthetic-replay-event",
+            "published_at_utc": (T - timedelta(minutes=10)).isoformat(),
+            "title": "Synthetic monetary-policy surprise", "text": "Synthetic monetary-policy surprise",
+        }, now=received)
+        assert run_cycle(db, SyntheticProvider(), now=received) == 1
     market = MarketSnapshot(
         symbol="XAUUSDm", captured_at_utc=T, market_time_msc=int(T.timestamp()*1000),
         bid=2705.00, ask=2705.50,
@@ -210,7 +228,8 @@ def test_macro_portfolio_two_way_same_side_collision_admitted_up_to_cap(tmp_path
         assert con.execute("SELECT COUNT(*) FROM execution_broker_events_v1").fetchone()[0] == 0
 
 
-def test_shadow_full_chain_through_fake_broker_check_and_send(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_shadow_full_chain_through_fake_broker_check_and_send(tmp_path, legacy):
     """End-to-end synthetic broker boundary with no network or real trading."""
     from forex_ai.strategy.config import StrategyConfigSnapshot, StrategySpec
     from forex_ai.journal.integration_repository import TradingControlState, save_trading_control
@@ -219,7 +238,7 @@ def test_shadow_full_chain_through_fake_broker_check_and_send(tmp_path):
     from forex_ai.execution.state import ExecutionState
     from tests.test_gate3_execution import constants
 
-    db, orch, market, data = _build(tmp_path)
+    db, orch, market, data = _build(tmp_path, legacy=legacy)
     proposed = orch.scan(market, **data)
     assert len(proposed) == 1 and proposed[0].executable
     approved = proposed[0].risk_result
@@ -244,6 +263,15 @@ def test_shadow_full_chain_through_fake_broker_check_and_send(tmp_path):
         require_safety_gate=False, strategy_snapshot=snapshot,
         bound_account_fingerprint=data["account"].identity_fingerprint,
     )
+    if legacy:
+        from forex_ai.integration.execution import MACRO_SOURCE_REFUSED, ExecutionDisarmed
+
+        with pytest.raises(ExecutionDisarmed, match=MACRO_SOURCE_REFUSED):
+            service.create_intent(approved, now_utc=T)
+        with session(db) as con:
+            assert con.execute("SELECT COUNT(*) FROM order_intents_v1").fetchone()[0] == 0
+            assert con.execute("SELECT COUNT(*) FROM execution_broker_events_v1").fetchone()[0] == 0
+        return
     intent = service.create_intent(approved, now_utc=T)
     events = []
     request = {"action": 1, "symbol": approved.normalized_symbol}

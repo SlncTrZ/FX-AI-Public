@@ -423,42 +423,8 @@ def _read_execution_workflow(db_path: Path, *, cohort: str | None,
             advisory = _candidate_advisory(con, cid, now)
             if advisory is not None:
                 point.update(advisory)
-                # For Macro V2, Pass 2 suitability owns the primary gauge while Pass 1 stays in macro.pass1
-                if macro_flow is not None and macro_flow.get('pass2', {}).get('status') == 'REVIEWED':
-                    p2 = macro_flow['pass2']
-                    point['confidence'] = p2.get('confidence')
-                    point['threshold'] = p2.get('threshold')
-                    point['decision'] = p2.get('verdict') or 'UNKNOWN'
-                    point['assessment_status'] = 'COMPLETED'
-                elif macro_flow is not None and macro_flow.get('pass2', {}).get('status') == 'D3_UNAVAILABLE':
-                    point['confidence'] = None
-                    point['threshold'] = macro_flow['pass2'].get('threshold')
-                    point['decision'] = 'UNAVAILABLE'
-                    point['assessment_status'] = 'UNAVAILABLE'
-                result['confidence_history'].append(point)
-                continue
-
-            if macro_flow is not None:
-                p2 = macro_flow.get('pass2') or {}
-                p2_status = p2.get('status')
-                if p2_status == 'REVIEWED':
-                    point['confidence'] = p2.get('confidence')
-                    point['threshold'] = p2.get('threshold')
-                    point['decision'] = p2.get('verdict') or 'UNKNOWN'
-                    point['assessment_status'] = 'COMPLETED'
-                elif p2_status == 'D3_UNAVAILABLE':
-                    point['confidence'] = None
-                    point['threshold'] = p2.get('threshold')
-                    point['decision'] = 'UNAVAILABLE'
-                    point['assessment_status'] = 'UNAVAILABLE'
-                elif p2_status in ('ID_MISMATCH', 'INVALID_SCORE'):
-                    point['confidence'] = None
-                    point['threshold'] = p2.get('threshold')
-                    point['decision'] = p2.get('reason') or p2_status
-                    point['assessment_status'] = 'UNAVAILABLE'
-                else:
-                    point['threshold'] = p2.get('threshold')
-                    point['assessment_status'] = 'PENDING'
+            # Macro candidates without their own advisory stay NOT_ASSESSED.
+            if advisory is not None or macro_flow is not None:
                 result['confidence_history'].append(point)
                 continue
 

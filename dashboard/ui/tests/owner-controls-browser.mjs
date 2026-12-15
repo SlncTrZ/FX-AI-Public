@@ -83,17 +83,36 @@ try{
   }
  await page.waitForFunction(sid=>document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-on"),id);
  const button=first.getByRole("switch");
- await button.click();
- await page.waitForFunction(sid=>document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-pending"),id);
- await waitMode(id,"shadow");
- await page.request.get(base+"/fixture/ack");
- await page.waitForFunction(sid=>!document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-pending"),id);
- await button.click();
- await page.waitForFunction(sid=>document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-pending"),id);
- await waitMode(id,"trade");
- await page.request.get(base+"/fixture/ack");
+ // Polling may observe the new YAML before the POST finishes. Do not
+ // issue a second CAS until the first request confirms both worker ACKs.
+ const toggleAndVerify=async mode=>{
+  const [response]=await Promise.all([
+   page.waitForResponse(r=>r.url()===base+"/api/strategy-mode"&&r.request().method()==="POST",{timeout:35000}),
+   (async()=>{
+    await button.click();
+    await page.waitForFunction(sid=>document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-pending"),id);
+    await waitMode(id,mode);
+    assert.equal((await page.request.get(base+"/fixture/ack")).status(),200);
+   })(),
+  ]);
+  const body=await response.json();
+  assert.equal(response.status(),200,body.error);
+  assert.equal(body.ok,true);
+  assert.equal(body.result.ack_verified,true);
+  assert.equal(body.result.applied,true);
+  assert.equal(body.result.applied_revision,body.result.revision);
+  for(const worker of ["candidate_scanner","execution_worker"]){
+   assert.equal(body.result.workers[worker].applied,true);
+   assert.equal(body.result.workers[worker].revision,body.result.revision);
+   assert.equal(body.result.reload_notified[worker],false);
+  }
+  assert.equal(body.result.strategies.find(s=>s.id===id)?.desired_mode,mode);
+ };
+ await toggleAndVerify("shadow");
+ await page.waitForFunction(sid=>!document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-pending")&&document.querySelector(`[data-strategy-id="${sid}"] [role="switch"]`)?.getAttribute("aria-checked")==="false",id);
+ await toggleAndVerify("trade");
  await page.waitForFunction(sid=>document.querySelector(`[data-strategy-id="${sid}"]`)?.classList.contains("is-on"),id);
- evidence.checks.push("OFF and ON change real YAML; neon only after worker ACK");
+ evidence.checks.push("OFF and ON persist real YAML; POST confirms both fixture worker ACKs and matching revision");
 
  await first.locator(".lc-strategy-name").click();
  const detail=first.locator(".lc-strategy-detail");

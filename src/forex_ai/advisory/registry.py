@@ -150,6 +150,10 @@ def _enrich_uncalibrated_answers(doc: dict[str, Any], questions: dict[str, Any])
             if not isinstance(item, dict):
                 continue
             q_type = q_spec.get("type") if isinstance(q_spec, dict) else "choice"
+            # Macro Pass 1 uses directional evidence for admission. Never invent
+            # confidence or a distribution on either the primary or fallback path.
+            if q_name in {"xau_bias", "btc_bias", "eur_bias"}:
+                continue
             if q_type == "choice":
                 choice = item.get("choice")
                 if choice is not None:
