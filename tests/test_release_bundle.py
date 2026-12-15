@@ -797,3 +797,35 @@ def test_final_entry_failure_restores_exact_previous_pointer(runtime, monkeypatc
         assert rt.change(None, rollback=True)["release_tag"] == "v0.1.2"
     else:
         assert not rt.previous.exists()
+
+
+def test_drain_stops_slow_readonly_research_oneshots_without_restarting_as_persistent(tmp_path):
+    rt = FakeSystemd(tmp_path / "home", tmp_path / "db", os_name="posix")
+    stopped: list[str] = []
+    states = {
+        "forex-ai-execute-pending.service": "inactive",
+        "forex-ai-signal-wall-research.service": "activating",
+        "forex-ai-execution-reconcile.service": "inactive",
+    }
+
+    def fake_ctl(*args: str) -> str:
+        if args[:3] == ("show", "-p", "Triggers"):
+            timer = args[-1]
+            return timer.replace(".timer", ".service")
+        if args[:3] == ("show", "-p", "Type"):
+            return "oneshot"
+        if args[:3] == ("show", "-p", "ActiveState"):
+            return states.get(args[-1], "inactive")
+        if args and args[0] == "stop":
+            for unit in args[1:]:
+                stopped.append(unit)
+                if unit in states:
+                    states[unit] = "inactive"
+            return ""
+        return ""
+
+    rt.ctl = fake_ctl  # type: ignore[method-assign]
+    rt.drain(["forex-ai-signal-wall-research.timer", "forex-ai-execution-reconcile.timer"])
+    assert "forex-ai-signal-wall-research.service" in stopped
+    assert "forex-ai-execution-reconcile.service" not in stopped
+    assert rt._drained_persistent_services == []

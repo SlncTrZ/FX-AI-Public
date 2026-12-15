@@ -30,6 +30,17 @@ OWNER = "forex-ai-owner-gateway.service"
 EXTERNAL = "forex-ai-kronos.service"
 GATEWAYS = {OWNER, "forex-ai-lan-gateway.service"}
 ENTRY = "forex-ai-execute-pending.service"
+# Read-only LLM/D3 research oneshots can run >2 minutes (exceeding the 50s drain
+# window) and hold no broker/execution write state; stop them during cutover
+# drain while still letting operational/DB-writing oneshots finish cleanly.
+STOPPABLE_RESEARCH_ONESHOTS = frozenset({
+    "forex-ai-signal-wall-research.service",
+    "forex-ai-h1-vision-5min.service",
+    "forex-ai-experience-research.service",
+    "forex-ai-daily-audit.service",
+    "forex-ai-market-intelligence.service",
+    "forex-ai-steward-agent.service",
+})
 DIRECTORIES = ("scripts", "src", "config", "deploy")
 # Explicit updater-lane signals. Both lanes that can be triggered without an
 # operator watching (scheduled timer and UI UPDATE NOW) must prove the same
@@ -626,17 +637,24 @@ class Runtime:
         if timers:
             self.ctl("stop", *timers)
         services = sorted(self.scheduled(timers) | {ENTRY})
-        # Timer stops do not quiesce persistent workers. Let oneshots finish.
+        # Timer stops do not quiesce persistent workers. Let operational oneshots
+        # finish, but actively stop slow read-only research oneshots so they
+        # cannot starve the drain timeout during cutover or rollback.
         persistent = [name for name in services if name == ENTRY or
                       self.ctl("show", "-p", "Type", "--value", name) != "oneshot"]
+        research_oneshots = [
+            name for name in services
+            if name not in persistent and name in STOPPABLE_RESEARCH_ONESHOTS
+        ]
         # Save the running set before stop, which can fail after stopping some units.
         self._drained_persistent_services = [
             name for name in persistent if name != ENTRY and
             self.ctl("show", "-p", "ActiveState", "--value", name)
             in ("active", "activating", "reloading")
         ]
+        stop_targets = [*persistent, *research_oneshots]
         try:
-            self.ctl("stop", *persistent)
+            self.ctl("stop", *stop_targets)
         except subprocess.CalledProcessError:
             pass
         for _ in range(50):
