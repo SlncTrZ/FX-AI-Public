@@ -791,7 +791,7 @@ class UniversalDecisionProvider:
         for fb in self.fallback_providers:
             if required_protocol and fb.protocol != required_protocol:
                 continue
-            remaining = deadline - time.monotonic()
+            remaining = min(self.total_timeout_budget_seconds, deadline - time.monotonic())
             if remaining < 1.0:
                 if last_exc is not None:
                     raise last_exc

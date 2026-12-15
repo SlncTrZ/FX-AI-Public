@@ -176,3 +176,34 @@ def test_candidate_prefilters_chain_without_replaying_failed_chain(tmp_path, mon
     else:
         assert result["confidence"] is None
         assert result["status"] == ("PENDING" if outcome == "timeout" else "UNAVAILABLE")
+
+
+def test_fallback_timeout_override_never_exceeds_budget_on_float_tick(tmp_path, monkeypatch):
+    from forex_ai.advisory import decision_provider as dp
+    from forex_ai.advisory.decision_provider import UniversalDecisionProvider
+
+    db = tmp_path / "float_tick.db"
+    initialize(db)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    candidate = CandidateEnvelope("tick", "corr", "s", "1", "XAUUSD", "BUY",
+                                  100, 90, 120, now, 1, now + timedelta(minutes=5), "ev", "m")
+    queue = CandidateAdvisoryQueue(db)
+    queue.enqueue(candidate, evidence={}, now_utc=now)
+    # On Windows, coarse monotonic ticks like 120.002 make (t + 8.0) - t == 8.000000000000014.
+    monkeypatch.setattr(dp.time, "monotonic", lambda: 120.002)
+    seen = []
+
+    def fake_post(self, state, questions, *, timeout_override):
+        seen.append(timeout_override)
+        assert 0 < timeout_override <= 8
+        return {"action": {"choice": "support", "confidence": .76}}
+
+    monkeypatch.setattr(UniversalDecisionProvider, "_post_questions", fake_post)
+    compatible = UniversalDecisionProvider(endpoint="https://valid.invalid", model="valid", api_key="fake")
+    provider = UniversalDecisionProvider(endpoint="https://primary.invalid", model="primary",
+                                         protocol="systemone_v1", api_key="fake",
+                                         fallback_providers=(compatible,), total_timeout_budget_seconds=8)
+    queue.run_once(provider=provider, now_utc=now)
+    result = queue.get("tick")
+    assert result is not None and result["status"] == "COMPLETED"
+    assert seen == [8.0]
