@@ -23,7 +23,11 @@ def test_engine_has_no_v1_or_v2_imports_and_evaluators_are_package_backed():
     evaluators = dict(engine_mod.strategy_evaluators())
     channel = json.loads((PROJECT_ROOT / "config/update-channel.json").read_text(encoding="utf-8"))
     if channel["edition"] == "public":
-        assert len(evaluators) == 5
+        assert set(evaluators) == {
+            "btcusd_m5_macro_fundamental_event",
+            "xauusd_m5_macro_fundamental_event",
+            "xauusd_m15_super_nova",
+        }
         assert set(evaluators) == {spec.config.version.strategy_id for spec in bundled_strategy_snapshot().strategies.values()}
     else:
         assert len(evaluators) >= 15
