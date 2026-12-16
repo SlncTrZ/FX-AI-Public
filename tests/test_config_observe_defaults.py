@@ -89,7 +89,8 @@ def test_bundled_execution_stays_disabled():
 # 2026-12-05: append btcusd_m5_macro_fundamental_event in SHADOW to both copies;
 # existing 22 instances and modes are unchanged.
 # 2026-12-16: remove M30/H1 decision packages and their pins.
-STRATEGY_YAML_SHA256 = "15e3f901d800cf33a6504d3a58d7611e3dc198dedbfad35379853a5c79cd42dd"
+# 2026-12-16: add the reviewed Fortress and RangeSweep M15 presets in SHADOW.
+STRATEGY_YAML_SHA256 = "f8e5b2c004ba9a33f2e73e1a93a0d00dc1479d37dc518d52c3d7e84c987fd954"
 
 
 def test_strategy_bindings_are_byte_identical():

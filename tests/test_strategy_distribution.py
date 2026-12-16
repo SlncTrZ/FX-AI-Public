@@ -29,8 +29,10 @@ def test_distribution_has_only_pinned_m5_m15_defaults(name):
     raw = yaml.safe_load((ROOT / "config" / name).read_bytes())
     public = json.loads((ROOT / "config/update-channel.json").read_bytes())["edition"] == "public"
     pins = json.loads((ROOT / "deploy/strategy-package-pins.json").read_bytes())["packages"]
-    assert len(raw["strategies"]) == len(pins) == (3 if public else 22)
-    assert {row["package_fingerprint"] for row in raw["strategies"].values()} == set(pins.values())
+    assert len(raw["strategies"]) == (3 if public else 21)
+    active = {row["package_fingerprint"] for row in raw["strategies"].values()}
+    assert len(active) == len(raw["strategies"]) and active <= set(pins.values())
+    assert len(set(pins.values()) - active) == (0 if public else 1)
     assert "lifecycle" not in raw
     for row in raw["strategies"].values():
         assert row["parameters"]["decision_timeframe"] in {"M5", "M15"}
