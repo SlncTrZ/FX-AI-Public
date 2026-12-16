@@ -471,6 +471,35 @@ def _make_watermark(now: datetime, bid: float, ask: float, quote_id: int | str |
     return f"{now_iso}|{qid}"
 
 
+def _resolve_exit_planner(setup: MissedSetup):
+    """Only run the originating sealed package, never a same-name successor."""
+    from forex_ai.config import PROJECT_ROOT
+    from forex_ai.strategy.contracts import StrategyConfig, StrategyVersion
+    from forex_ai.strategy.scope import symbol_scope_reason
+    from forex_ai.strategy.v3.registry import REGISTRY
+
+    REGISTRY.ensure_loaded(PROJECT_ROOT)
+    package = REGISTRY.registered_package(setup.strategy_id)
+    if package is None:
+        return None
+    desc = package.descriptor
+    if (desc.fingerprint != setup.payload.get('exit_package_pin')
+            or desc.version != setup.payload.get('strategy_version')
+            or desc.decision_timeframe != setup.payload.get('decision_timeframe')
+            or not setup.payload.get('instance_id')):
+        return None
+    config = StrategyConfig(StrategyVersion(desc.strategy_id, desc.version), package.original_parameters(),
+                            instance_id=setup.payload['instance_id'], symbols=(desc.instrument,),
+                            package_fingerprint=desc.fingerprint, preset_fingerprint=desc.preset_fingerprint)
+    if (config.fingerprint != setup.payload.get('strategy_config_fingerprint')
+            or symbol_scope_reason(config, setup.symbol, canonical_symbol=setup.payload.get('canonical_symbol'))):
+        return None
+    if 'managed_stop' in setup.payload and (setup.hypothetical_entry is None
+            or setup.payload['managed_stop'] != setup.hypothetical_entry):
+        return None
+    return getattr(package.plugin, 'plan_position_exit', None)
+
+
 class MissedSetupTracker:
     """Bộ máy quản lý mô phỏng và tracking missed trades."""
 
@@ -570,6 +599,13 @@ class MissedSetupTracker:
         active = load_active_missed_setups(self.db_path, symbol, policy_hash=self.policy_hash,
                                           account_fingerprint=account_fingerprint, simulatable_only=True)
         updates = []
+        planners = {s.candidate_id: _resolve_exit_planner(s) for s in active if s.payload.get('exit_package_pin')}
+        for setup in active:
+            if setup.candidate_id in planners and planners[setup.candidate_id] is None:
+                setup.payload['simulation_unavailable_reason'] = 'SHADOW_EXIT_PIN_UNAVAILABLE'
+                if not update_missed_setup(self.db_path, setup, expected_status=setup.status):
+                    raise RuntimeError('MISSED_REPLAY_SETUP_CHANGED')
+        active = [s for s in active if not s.payload.get('simulation_unavailable_reason')]
         for bid, ask, instant, quote_id in ticks:
             if not active:
                 break
@@ -577,13 +613,15 @@ class MissedSetupTracker:
             survivors = []
             for setup in active:
                 previous = setup.status
-                self._evaluate_quote(setup, bid, ask, now, quote_id)
-                if previous != setup.status:
+                old_stop = setup.payload.get('managed_stop')
+                self._evaluate_quote(setup, bid, ask, now, quote_id, planners.get(setup.candidate_id))
+                if previous != setup.status or old_stop != setup.payload.get('managed_stop'):
                     if not update_missed_setup(self.db_path, setup, expected_status=previous):
                         if len(ticks) == 1:
                             continue
                         raise RuntimeError('MISSED_REPLAY_SETUP_CHANGED')
-                    updates.append(deepcopy(setup) if not setup.status.is_terminal else setup)
+                    if previous != setup.status:
+                        updates.append(deepcopy(setup) if not setup.status.is_terminal else setup)
                 if not setup.status.is_terminal:
                     survivors.append(setup)
             active = survivors
@@ -597,7 +635,7 @@ class MissedSetupTracker:
                     raise RuntimeError('MISSED_REPLAY_SETUP_CHANGED')
         return updates
 
-    def _evaluate_quote(self, setup, bid, ask, now, quote_id):
+    def _evaluate_quote(self, setup, bid, ask, now, quote_id, planner=None):
         if now >= setup.generated_at_utc:
             # Never mutate from a quote older or duplicate. Same-ms different quote is accepted.
             if _is_stale_or_duplicate_tick(setup.quote_watermark, now, bid, ask, quote_id=quote_id):
@@ -624,6 +662,14 @@ class MissedSetupTracker:
                     slippage_diff = abs(entry_price - setup.reference_entry)
                     max_allowed_slip = setup.reference_entry * (self.policy.max_slippage_pct / 100.0)
                     if slippage_diff <= max_allowed_slip:
+                        if planner:
+                            _, _, reason = planner(side=setup.side, entry=entry_price,
+                                initial_stop=setup.stop_loss, current_stop=setup.stop_loss,
+                                bid=bid, ask=ask, opened_at=now, now_utc=now)
+                            if reason == 'INVALID_POSITION_DATA':
+                                # A later executable quote may still permit this entry.
+                                setup.quote_watermark = watermark
+                                return
                         if self.fill_sizing_provider is not None:
                             setup.payload["fill_sizing_required"]=True
                             try:
@@ -645,6 +691,7 @@ class MissedSetupTracker:
             if setup.status == MissedSetupStatus.OPEN_SIMULATED:
                 exit_price: float | None = None
                 terminal_status: MissedSetupStatus | None = None
+                stop = setup.payload.get('managed_stop', setup.stop_loss) if planner else setup.stop_loss
 
                 # Kiểm tra chạm TP / SL
                 if setup.side == "BUY":
@@ -652,7 +699,7 @@ class MissedSetupTracker:
                     if bid >= setup.take_profit:
                         terminal_status = MissedSetupStatus.TP_HIT
                         exit_price = setup.take_profit
-                    elif bid <= setup.stop_loss:
+                    elif bid <= stop:
                         terminal_status = MissedSetupStatus.SL_HIT
                         exit_price = bid
                 else:
@@ -660,9 +707,26 @@ class MissedSetupTracker:
                     if ask <= setup.take_profit:
                         terminal_status = MissedSetupStatus.TP_HIT
                         exit_price = setup.take_profit
-                    elif ask >= setup.stop_loss:
+                    elif ask >= stop:
                         terminal_status = MissedSetupStatus.SL_HIT
                         exit_price = ask
+
+                if terminal_status is None and planner and setup.entered_at_utc:
+                    action, level, reason = planner(
+                        side=setup.side, entry=setup.hypothetical_entry, initial_stop=setup.stop_loss,
+                        current_stop=stop, bid=bid, ask=ask, opened_at=setup.entered_at_utc, now_utc=now)
+                    if action == 'MODIFY_SL':
+                        if (level is None or float(level) != setup.hypothetical_entry or
+                                not (stop < float(level) < bid if setup.side == 'BUY' else ask < float(level) < stop)):
+                            raise ValueError('SHADOW_EXIT_INVALID')
+                        setup.payload.update(managed_stop=float(level), stop_applied_at=now.isoformat(),
+                                             exit_plan_reason=reason)
+                    elif action == 'CLOSE' and reason == 'TIME_EXIT':
+                        terminal_status = MissedSetupStatus.TIME_EXIT
+                        exit_price = bid if setup.side == 'BUY' else ask
+                        setup.payload['exit_plan_reason'] = reason
+                    elif action != 'HOLD' or level is not None or reason == 'INVALID_POSITION_DATA':
+                        raise ValueError('SHADOW_EXIT_INVALID')
 
                 # Kiểm tra time-exit nếu quá hạn nắm giữ
                 if terminal_status is None and setup.entered_at_utc:
@@ -692,7 +756,8 @@ class MissedSetupTracker:
         for setup in active_setups:
             if setup.simulation_policy_hash != self.policy_hash:
                 continue
-            if setup.payload.get("simulation_unavailable_reason"):
+            # Managed fills require ordered executable quotes, not a reconstructed OHLC path.
+            if setup.payload.get("simulation_unavailable_reason") or setup.payload.get('exit_package_pin'):
                 continue
             # Never mutate from a quote older than the last observed event.
             if setup.quote_watermark:

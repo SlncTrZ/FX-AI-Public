@@ -91,7 +91,8 @@ def test_bundled_execution_stays_disabled():
 # 2026-12-16: remove M30/H1 decision packages and their pins.
 # 2026-12-16: add the reviewed Fortress and RangeSweep M15 presets in SHADOW.
 # Re-seal gold package exit geometry; original presets and modes are retained.
-STRATEGY_YAML_SHA256 = "ac8d70f57493ccdf899b5573319ae2e8b9f34c6e76975fd7c479ed518db68911"
+# Long Breakout and VWAP declare package-owned virtual position management.
+STRATEGY_YAML_SHA256 = "c007fd2d192e74bfc3942a444f4cc67f87040849cf7a5dfb6b1134f4d272ecf8"
 
 
 def test_strategy_bindings_are_byte_identical():

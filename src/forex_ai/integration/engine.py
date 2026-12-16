@@ -126,6 +126,7 @@ class StrategyBinding:
     run_mode: RunMode = RunMode.TRADE
     operating_profile: dict[str, Any] | None = None
     applied_revision: str | None = None
+    exit_planner: Callable[..., tuple[str, Decimal | None, str]] | None = None
 
     @property
     def can_trade(self) -> bool:
@@ -217,6 +218,15 @@ def strategy_evaluators() -> tuple[tuple[str, StrategyCallable], ...]:
     return tuple(evaluators)
 
 
+def _inactive_exit_planner(config: StrategyConfig):
+    from forex_ai.strategy.v3.registry import REGISTRY, StrategyRegistryError
+
+    try:
+        return getattr(REGISTRY.bound_package(config).plugin, 'plan_position_exit', None)
+    except StrategyRegistryError:
+        return None
+
+
 def production_strategy_bindings(snapshot: StrategyConfigSnapshot) -> tuple[StrategyBinding, ...]:
     """Bind every configured instance to its own verified pinned package.
 
@@ -243,6 +253,7 @@ def production_strategy_bindings(snapshot: StrategyConfigSnapshot) -> tuple[Stra
         seen.add(instance_id)
         bindings.append(StrategyBinding(
             evaluate=plugin_cls().evaluate,
+            exit_planner=getattr(plugin_cls, "plan_position_exit", None),
             config=spec.config,
             run_mode=spec.run_mode,
             operating_profile=snapshot.operating_profile_for(instance_id),
@@ -414,6 +425,7 @@ class DecisionOrchestrator:
                 instance_id=binding.config.resolved_instance_id,
                 config_fingerprint=binding.config.fingerprint,
                 decision_timeframe=str(binding.config.parameters.get("decision_timeframe", "M15")),
+                strategy_id=binding.config.version.strategy_id, exit_planner=binding.exit_planner,
                 calc_profit=calc_profit)
             if candidate is not None:
                 if tick is None or safety is None or risk_context is None or calc_margin is None:
@@ -541,7 +553,8 @@ class DecisionOrchestrator:
                     and instance_eligible_for_symbol(cfg, market.symbol, canonical_symbol=canonical_symbol)):
                 reason = market_scope_reason(cfg, market)
                 self._simulate_shadow(candidate=None,
-                    binding=StrategyBinding(no_evaluation, cfg, RunMode.SHADOW),
+                    binding=StrategyBinding(no_evaluation, cfg, RunMode.SHADOW,
+                                            exit_planner=_inactive_exit_planner(cfg)),
                     market=market,
                     decision_tf=None if reason else market.timeframes.get(str(cfg.parameters["decision_timeframe"])),
                     now=now, account=account, contract=contract, calc_profit=calc_profit)
@@ -753,6 +766,9 @@ class DecisionOrchestrator:
                 "max_risk_per_trade_pct": str(eff_max_risk_pct) if eff_max_risk_pct is not None else None,
                 "allow_forced_min_lot": eff_allow_min_lot,
             }
+            if binding.exit_planner is not None:
+                missed_metadata['exit_package_pin'] = binding.config.package_fingerprint
+                missed_metadata['canonical_symbol'] = candidate.canonical_symbol
             if eff_capital_basis is not None:
                 missed_metadata["capital_basis"] = eff_capital_basis
             if eff_allocated_capital is not None:

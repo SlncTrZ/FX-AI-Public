@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -36,7 +36,7 @@ class VirtualTrade:
     sl_price: float
     tp_price: float
     volume: float
-    status: str  # "OPEN" | "CLOSED_TP" | "CLOSED_SL" | "EXPIRED"
+    status: str  # OPEN | CLOSED_TP | CLOSED_SL | CLOSED_BE | CLOSED_TIME | EXPIRED
     opened_at_utc: str
     expires_at_utc: str | None
     closed_at_utc: str | None
@@ -51,7 +51,9 @@ class ShadowSimulator:
 
     def __init__(self, db_path: Path, *, account_fingerprint: str | None = None,
                  instance_id: str | None = None, config_fingerprint: str | None = None,
-                 decision_timeframe: str | None = None, calc_profit: Any = None) -> None:
+                 decision_timeframe: str | None = None, calc_profit: Any = None,
+                 strategy_id: str | None = None,
+                 exit_planner: Callable[..., tuple[str, Decimal | None, str]] | None = None) -> None:
         self.db_path = db_path
         self.calc_profit = calc_profit
         scope = (account_fingerprint, instance_id, config_fingerprint, decision_timeframe)
@@ -59,6 +61,10 @@ class ShadowSimulator:
             raise ValueError("SHADOW_SCOPE_INCOMPLETE")
         self.scope = scope
         self.scope_id = hashlib.sha256(json.dumps(scope).encode()).hexdigest() if all(scope) else None
+        if exit_planner is not None and not (self.scope_id and strategy_id and callable(exit_planner)):
+            raise ValueError('SHADOW_EXIT_SCOPE_REQUIRED')
+        self.exit_planner = exit_planner
+        self.strategy_id = strategy_id
         self.table = "shadow_simulated_trades_v1" if self.scope_id else "shadow_trades_v3"
         with session(db_path) as con:
             con.execute("""CREATE TABLE IF NOT EXISTS shadow_simulated_trades_v1 (
@@ -76,6 +82,10 @@ class ShadowSimulator:
                 scope_id TEXT NOT NULL, candidate_id TEXT NOT NULL, step_id TEXT NOT NULL,
                 price TEXT NOT NULL, volume TEXT NOT NULL, filled_at_utc TEXT,
                 PRIMARY KEY(scope_id,candidate_id,step_id))""")
+            con.execute("""CREATE TABLE IF NOT EXISTS shadow_exit_plans_v1 (
+                scope_id TEXT NOT NULL, candidate_id TEXT NOT NULL, current_sl REAL NOT NULL,
+                applied_at_utc TEXT NOT NULL, reason TEXT NOT NULL,
+                PRIMARY KEY(scope_id,candidate_id))""")
 
     def open_virtual_trade(
         self,
@@ -93,6 +103,8 @@ class ShadowSimulator:
         if self.scope_id and (candidate.instance_id or candidate.strategy_id,
                 candidate.strategy_config_fingerprint, candidate.decision_timeframe) != self.scope[1:]:
             raise ValueError("SHADOW_SCOPE_MISMATCH")
+        if self.strategy_id and candidate.strategy_id != self.strategy_id:
+            raise ValueError('SHADOW_STRATEGY_MISMATCH')
         entry = candidate.reference_entry
         # Modeling simple spread impact on entry
         if candidate.side == "BUY":
@@ -102,6 +114,12 @@ class ShadowSimulator:
 
         opened_at = candidate.generated_at_utc.astimezone(UTC).isoformat()
         expires_at = candidate.expires_at_utc.astimezone(UTC).isoformat()
+        if self.exit_planner is not None:
+            _, _, reason = self.exit_planner(side=candidate.side, entry=entry,
+                initial_stop=candidate.stop_loss, current_stop=candidate.stop_loss,
+                bid=entry, ask=entry, opened_at=candidate.generated_at_utc, now_utc=candidate.generated_at_utc)
+            if reason == 'INVALID_POSITION_DATA':
+                raise ValueError('SHADOW_EXIT_INVALID')
         with session(self.db_path) as con:
             cur = con.execute(
                 f"""INSERT INTO {self.table} (
@@ -157,8 +175,10 @@ class ShadowSimulator:
 
     def _open_rows(self, con, symbol: str):
         if self.scope_id:
-            return con.execute("SELECT * FROM shadow_simulated_trades_v1 WHERE symbol=? AND status='OPEN' "
-                               "AND scope_id=? ORDER BY candidate_id", (symbol, self.scope_id)).fetchall()
+            return con.execute("SELECT t.*, p.current_sl, p.applied_at_utc FROM shadow_simulated_trades_v1 t "
+                               "LEFT JOIN shadow_exit_plans_v1 p USING(scope_id,candidate_id) "
+                               "WHERE t.symbol=? AND t.status='OPEN' AND t.scope_id=? ORDER BY t.candidate_id",
+                               (symbol, self.scope_id)).fetchall()
         return con.execute("SELECT * FROM shadow_trades_v3 WHERE symbol=? AND status='OPEN' ORDER BY candidate_id",
                            (symbol,)).fetchall()
 
@@ -178,7 +198,7 @@ class ShadowSimulator:
             if step["filled_at_utc"] is None:
                 # SL/expiry wins when intrabar order is not known. If TP wins,
                 # only thresholds at or before the TP can precede it.
-                if status in {"CLOSED_SL", "EXPIRED"}:
+                if status in {"CLOSED_SL", "CLOSED_BE", "EXPIRED"}:
                     continue
                 if status == "CLOSED_TP" and exit_price is not None:
                     extreme = Decimal(str(exit_price))
@@ -229,6 +249,7 @@ class ShadowSimulator:
         # Broker pricing may block. Do not hold even a read transaction over the call.
         resolved: list[VirtualTrade] = []
         fills: dict[str, list[str]] = {}
+        adjustments: list[tuple[str, float, str]] = []
         for r in rows:
             opened = datetime.fromisoformat(r["opened_at_utc"])
             if current_candle.time_utc < opened or now_utc < opened:
@@ -237,13 +258,44 @@ class ShadowSimulator:
                 "side", "entry_price", "sl_price", "tp_price", "volume", "candidate_id"))
             status = close_price = None
             expires_at = r["expires_at_utc"]
-            # Without intrabar timestamps, expiry or SL wins over a possible TP.
-            if expires_at and now_utc >= datetime.fromisoformat(expires_at):
+            initial_sl = sl
+            if self.exit_planner and r['strategy_id'] != self.strategy_id:
+                raise ValueError('SHADOW_STRATEGY_MISMATCH')
+            if self.scope_id and r['current_sl'] is not None:
+                if current_candle.time_utc < datetime.fromisoformat(r['applied_at_utc']):
+                    raise ValueError('SHADOW_EXIT_CLOCK_REGRESSION')
+                sl = r['current_sl']
+            # A package with its own position clock uses expiry only for entry.
+            # Existing protection wins before any change at the close of this bar.
+            if not self.exit_planner and expires_at and now_utc >= datetime.fromisoformat(expires_at):
                 status, close_price = "EXPIRED", current_candle.close
             elif (current_candle.low <= sl if side == "BUY" else current_candle.high >= sl):
-                status, close_price = "CLOSED_SL", sl
+                status, close_price = ("CLOSED_BE" if sl == entry else "CLOSED_SL"), sl
+                if sl != initial_sl:
+                    close_price = min(sl, current_candle.open) if side == 'BUY' else max(sl, current_candle.open)
+                    if close_price != entry:
+                        status = 'CLOSED_SL'
             elif (current_candle.high >= tp if side == "BUY" else current_candle.low <= tp):
                 status, close_price = "CLOSED_TP", tp
+            elif self.exit_planner is not None:
+                # These packages are long-only. A short requires an observed ask.
+                if side == 'SELL' and current_candle.spread_close is None:
+                    raise ValueError('SHADOW_ASK_UNAVAILABLE')
+                bid = Decimal(str(current_candle.close))
+                ask = bid + Decimal(str(current_candle.spread_close or 0))
+                action, proposed, reason = self.exit_planner(
+                    side=side, entry=Decimal(str(entry)), initial_stop=Decimal(str(initial_sl)),
+                    current_stop=Decimal(str(sl)), bid=bid, ask=ask, opened_at=opened, now_utc=now_utc)
+                if action == 'MODIFY_SL':
+                    if (not isinstance(proposed, Decimal) or not proposed.is_finite()
+                            or proposed != Decimal(str(entry))
+                            or not (sl < entry < bid if side == 'BUY' else ask < entry < sl)):
+                        raise ValueError('SHADOW_EXIT_INVALID')
+                    adjustments.append((cid, float(proposed), reason))
+                elif action == 'CLOSE' and proposed is None and reason == 'TIME_EXIT':
+                    status, close_price = 'CLOSED_TIME', float(bid if side == 'BUY' else ask)
+                elif action != 'HOLD' or proposed is not None or reason == 'INVALID_POSITION_DATA':
+                    raise ValueError('SHADOW_EXIT_INVALID')
 
             new_fills, partial_legs = self._partial_legs(steps[cid], side=side, candle=current_candle,
                                                        status=status, exit_price=close_price)
@@ -256,7 +308,7 @@ class ShadowSimulator:
                                              volume, status, r["opened_at_utc"], expires_at, now_iso,
                                              close_price, gross, None, r["config_fingerprint"]))
 
-        if not (fills or resolved or advance_watermark):
+        if not (fills or resolved or adjustments or advance_watermark):
             return []
         with write_session(self.db_path) as con:
             if advance_watermark and self._last_bar(con, symbol) != previous_bar:
@@ -267,6 +319,9 @@ class ShadowSimulator:
                 self._steps(con, cid) != prior for cid, prior in steps.items()
             ):
                 raise RuntimeError("SHADOW_REPLAY_STATE_CHANGED")
+            for cid, price, reason in adjustments:
+                con.execute('INSERT INTO shadow_exit_plans_v1 VALUES (?,?,?,?,?)',
+                            (self.scope_id, cid, price, now_iso, reason))
             for cid, step_ids in fills.items():
                 con.executemany("UPDATE shadow_partial_close_steps_v1 SET filled_at_utc=? "
                                 "WHERE scope_id=? AND candidate_id=? AND step_id=? AND filled_at_utc IS NULL",

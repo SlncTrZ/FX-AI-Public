@@ -290,7 +290,7 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
                 placeholders=','.join('?' for _ in batch)
                 yield from con.execute(
                     "SELECT candidate_id,strategy_id,instance_id,config_fingerprint,scope_id,status,pnl_net,opened_at_utc,closed_at_utc "
-                    "FROM shadow_simulated_trades_v1 WHERE status IN ('CLOSED_TP','CLOSED_SL') "
+                    "FROM shadow_simulated_trades_v1 WHERE status IN ('CLOSED_TP','CLOSED_SL','CLOSED_BE','CLOSED_TIME') "
                     f"AND candidate_id IN ({placeholders})",batch)
         for row in shadow_rows() if shadow_table else ():
             candidate=str(row["candidate_id"])
@@ -313,7 +313,7 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
                 continue
             if start is not None and closed < start:
                 continue
-            if row["status"] not in {"CLOSED_TP", "CLOSED_SL"}:
+            if row["status"] not in {"CLOSED_TP", "CLOSED_SL", "CLOSED_BE", "CLOSED_TIME"}:
                 continue
             value = row["pnl_net"]
             inst = instance_row(evidence, strategy_id)

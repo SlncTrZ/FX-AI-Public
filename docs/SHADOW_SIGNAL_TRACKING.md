@@ -12,6 +12,16 @@ Neither component authorizes ARM, DISARM or broker order sending.
 
 ## Contract
 
+### Package-owned virtual exits
+
+The verified plugin may expose `plan_position_exit`. The quote worker binds it to the candidate's original package pin, version, configuration fingerprint, instrument and timeframe. A missing or replaced pin makes that simulation unavailable. Unmanaged historical candidates are not retrofitted. The stored original stop remains the denominator for R even after protection moves.
+
+- Long Breakout proposes the simulated fill price as the new stop once executable profit reaches half the original stop distance. The stop can only tighten. A gap or costs can still produce a net loss.
+- VWAP Pullback Partial proposes an exit on the first eligible quote at or after 60 minutes from the simulated fill. SL and TP take precedence. Entry expiry is not a holding deadline.
+- The independent signal replay requires ordered quotes for managed candidates. Execution SHADOW uses closed bars: evaluate the existing stop and target first, then the planner at bar close. A new stop applies from the following bar. Its stop state and replay watermark commit together. `CLOSED_BE` denotes a stop at the simulated entry price and `CLOSED_TIME` denotes a timed exit. Neither label proves a net win.
+
+These callbacks act only on virtual positions. They do not send orders or modify broker protection.
+
 **Owner decision 2026-11-25:** New instances start SHADOW at first actual worker ACK. Active acknowledged strategies continue independent SHADOW history even in TRADE, account DISARM, package entry ineligibility or financial admission block. Explicit PAUSE/REMOVE/RETIRE stop new evaluation under Strategy Protocol; existing virtual and broker exposure retain guarded management. SHADOW is the complete candidate population for strategy ranking, not only rejected/unexecuted candidates.
 
 Every broker-traded candidate remains represented in SHADOW, linked by candidate ID and originating strategy/version/instance/profile. Keep simulated result and actual broker execution/outcome distinct; do not count an actual fill as a second simulated trade. Rank on consistently comparable simulated evidence (same declared policy/cost/period), without inventing results for missing replay. Trade history only actual broker execution/deal evidence; ACK/intent is not a fill. Existing source has separate signal/execution-shadow journals; complete comparable TRADE-mode simulation and ranking remain acceptance gates.

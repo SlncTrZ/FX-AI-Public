@@ -81,7 +81,7 @@ def read_shadow_comparison_from_journal(
     records = []
     for row in rows:
         raw_status = str(row["status"] or "").upper()
-        mapped_status = "CLOSED" if raw_status in ("CLOSED_TP", "CLOSED_SL", "EXPIRED", "CLOSED") else raw_status
+        mapped_status = "CLOSED" if raw_status in ("CLOSED_TP", "CLOSED_SL", "CLOSED_BE", "CLOSED_TIME", "EXPIRED", "CLOSED") else raw_status
         admitted = row["managed_admitted"]
         records.append({
             "candidate_id": row["candidate_id"],
