@@ -33,7 +33,7 @@ RECOVERY_SAMPLE = 5
 
 
 def load_active_steward_advisory(
-    db_path: Path, now_utc: datetime
+    db_path: Path, now_utc: datetime, *, config_path: Path | str | None = None
 ) -> dict[str, Any] | None:
     if not Path(db_path).is_file():
         return None
@@ -61,6 +61,15 @@ def load_active_steward_advisory(
             instant(data.get("expires_at_utc")),
         )
         if start and end and start <= now_utc < end:
+            if data.get("effective_mode") == "RANKING_ACTIVE":
+                from forex_ai.learning.steward_config import advisory_is_active
+
+                # Switching the Owner config to SHADOW (or changing its revision)
+                # fences old ACTIVE advice immediately, including late receipts.
+                if not advisory_is_active(
+                    db_path, data, now_utc=now_utc, config_path=config_path
+                ):
+                    return None
             return data
     return None
 
@@ -238,19 +247,43 @@ def eligible_configs(entries, symbol, canonical_symbol):
             if item.can_trade and instance_eligible_for_symbol(item.config, symbol, canonical_symbol=canonical_symbol)}
 
 
-def run_steward_agent(db_path, *, mode=None, now_utc=None, dry_run=False):
+def run_steward_agent(db_path, *, mode=None, now_utc=None, dry_run=False, config_path=None):
+    from forex_ai.learning.steward_config import (
+        read_steward_config,
+        resolve_runtime_mode,
+    )
+
     now = now_utc or datetime.now(UTC)
-    mode = mode or os.getenv("FOREX_AI_STEWARD_MODE", STEWARD_MODE)
-    if mode not in {"SHADOW_ONLY", "RANKING_ACTIVE"}:
-        raise ValueError("Invalid Steward mode")
+    owner_config = read_steward_config(config_path)
+    if owner_config.get("present"):
+        # Durable Owner config is the single authority once it exists. ACTIVE
+        # stays SHADOW_ONLY until the scanner ACK matches its exact revision.
+        resolved = resolve_runtime_mode(Path(db_path), owner_config)
+        configured_mode = resolved["configured_mode"]
+        effective_mode = resolved["effective_mode"]
+        config_revision = resolved.get("config_revision")
+        initial_reason = resolved.get("reason")
+        requested_mode = resolved.get("requested_mode")
+    else:
+        configured_mode = mode or os.getenv("FOREX_AI_STEWARD_MODE", STEWARD_MODE)
+        if configured_mode not in {"SHADOW_ONLY", "RANKING_ACTIVE"}:
+            raise ValueError("Invalid Steward mode")
+        effective_mode = configured_mode
+        config_revision = None
+        initial_reason = None
+        requested_mode = "SHADOW" if effective_mode == "SHADOW_ONLY" else "ACTIVE"
     outcomes = read_outcomes(db_path, now_utc=now)
     snapshot = {
         "generated_at_utc": now.isoformat(),
         "expires_at_utc": (now + timedelta(hours=DIRECTIVE_TTL_HOURS)).isoformat(),
-        "configured_mode": mode,
-        "effective_mode": mode,
+        "configured_mode": configured_mode,
+        "effective_mode": effective_mode,
+        "requested_mode": requested_mode,
+        "steward_config_revision": config_revision,
         "negative_runs": 0,
     }
+    if initial_reason:
+        snapshot["reason"] = initial_reason
     if not dry_run:
         initialize(db_path)
     elif not Path(db_path).is_file():

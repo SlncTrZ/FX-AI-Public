@@ -29,6 +29,7 @@ from forex_ai.integration.engine import (
 )
 from forex_ai.journal.db import initialize, log_audit_event, session
 from forex_ai.learning.steward_agent import eligible_configs, load_active_steward_advisory, scan_hooks
+from forex_ai.learning.steward_config import read_steward_config, record_steward_config_applied
 from forex_ai.market.context_config import load_market_context_snapshot
 from forex_ai.mt5.client import MT5Client
 from forex_ai.risk.account_guard import AccountBindingError, assert_account_matches
@@ -298,6 +299,13 @@ from forex_ai.runtime.strategy_worker import serial_invocation
 def main() -> int:
     cfg = load_runtime_config()
     initialize(cfg.db_path)
+    owner_steward_config = read_steward_config()
+    if owner_steward_config.get("present") and owner_steward_config.get("valid"):
+        # Record the exact revision ACK before any active advisory can apply.
+        try:
+            record_steward_config_applied(cfg.db_path, owner_steward_config)
+        except sqlite3.Error:
+            pass
     strategy_snapshot = load_strategy_snapshot()
     from forex_ai.strategy.certificates import record_expirations, certificate_path
     try:

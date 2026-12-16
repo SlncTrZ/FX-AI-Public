@@ -26,6 +26,14 @@ UTC = timezone.utc
 
 PROVIDER_ROLES = ("decision", "reasoning", "vision")
 PROVIDER_SLOTS = ("primary", "fallback1", "fallback2")
+# Only these slots are synced into runtime env files consumed by FX-AI.
+# Other saved slots remain saved/test-only and must be labelled as such.
+RUNTIME_CONSUMERS: dict[tuple[str, str], str] = {
+    ("decision", "primary"): "DECISION_MODEL_*",
+    ("decision", "fallback1"): "DECISION_FALLBACK_MODEL_*",
+    ("decision", "fallback2"): "DECISION_FALLBACK2_MODEL_*",
+    ("vision", "primary"): "FOREX_AI_H1_VISION_*",
+}
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 
 # 1x1 transparent PNG (synthetic, no real account/trade data) for Vision probe.
@@ -206,11 +214,14 @@ def _public_projection(store: dict[str, Any]) -> dict[str, Any]:
         for slot in PROVIDER_SLOTS:
             node = store["roles"][role][slot]
             has_key = bool(node.get("api_key"))
+            consumer = RUNTIME_CONSUMERS.get((role, slot))
             roles_out[role][slot] = {
                 "endpoint": node.get("endpoint", ""),
                 "model": node.get("model", ""),
                 "api_key_set": has_key,
                 "api_key_display": "••••••••••••••••" if has_key else "",
+                "runtime_scope": "RUNTIME_CONSUMED" if consumer else "SAVED_TEST_ONLY",
+                "runtime_consumer": consumer,
             }
     return {
         "schema_version": 1,
@@ -577,4 +588,5 @@ def test_provider_draft(
         "status": "PASSED",
         "error_code": None,
         "persisted": False,
+        "runtime_scope": "RUNTIME_CONSUMED" if (role, slot) in RUNTIME_CONSUMERS else "SAVED_TEST_ONLY",
     }

@@ -139,12 +139,15 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
     def blank():
         return {"closed":0,"wins":0,"losses":0,"net_pnl":None,"pending":0,"excluded":0,"rank":None,
                 "shadow_net_unavailable":0,
-                "shadow_orders":0,"shadow_wins":0,"shadow_closed":0,"shadow_wr":None,"shadow_signals":0}
+                "shadow_orders":0,"shadow_wins":0,"shadow_closed":0,"shadow_wr":None,"shadow_signals":0,
+                "shadow_tp":0,"shadow_sl":0,"shadow_be":0,"shadow_time":0,
+                "shadow_gap":0,"shadow_expired":0,"shadow_pin_changed":0}
 
     base={"source":"forex_ai_strategy_ranking","basis":"SHADOW_NET_V1","aggregation_scope":"STRATEGY_TYPE",
           "as_of":as_of.isoformat(),"next_update_at":(as_of+timedelta(seconds=policy.refresh_seconds)).isoformat(),
           "window_seconds":policy.window_seconds,"history_scope":policy.history_scope,"policy_fingerprint":policy_hash,
-          "broker_pnl_included":False}
+          "broker_pnl_included":False,"execution_scope":"VIRTUAL_SHADOW_ONLY",
+          "broker_outcomes_included":False,"label":"SIMULATION_ONLY_VIRTUAL_SHADOW"}
     simulation=SimulationPolicy().policy_hash()
     from forex_ai.mt5.contracts import canonical_fingerprint
     cohort=None
@@ -169,7 +172,7 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
             start=session_start
         else:
             start=None
-        key=hashlib.sha256(json.dumps(["authoritative_account_session_type_v8",as_of.isoformat(),policy_hash,cohort,simulation,
+        key=hashlib.sha256(json.dumps(["authoritative_account_session_type_v9",as_of.isoformat(),policy_hash,cohort,simulation,
             [boundary[0].isoformat(),boundary[1]] if boundary else None]).encode()).hexdigest()
         cached=con.execute("SELECT payload_json FROM audit_events WHERE event_type='STRATEGY_RANKING_SNAPSHOT' AND entity_id=? ORDER BY id DESC LIMIT 1",(key,)).fetchone()
         return boundary,session_start,start,key,(json.loads(cached[0]) if cached else None)
@@ -284,13 +287,19 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
         shadow_table = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadow_simulated_trades_v1'"
         ).fetchone() is not None
+        shadow_buckets = {
+            "CLOSED_TP": "shadow_tp", "CLOSED_SL": "shadow_sl", "CLOSED_BE": "shadow_be",
+            "CLOSED_TIME": "shadow_time", "CLOSED_GAP": "shadow_gap",
+            "EXPIRED": "shadow_expired", "CLOSED_PIN_CHANGED": "shadow_pin_changed",
+        }
+        directional_statuses = {"CLOSED_TP", "CLOSED_SL", "CLOSED_GAP"}
         def shadow_rows():
             candidates=iter(eligible_candidates)
             while batch:=tuple(islice(candidates,500)):
                 placeholders=','.join('?' for _ in batch)
                 yield from con.execute(
                     "SELECT candidate_id,strategy_id,instance_id,config_fingerprint,scope_id,status,pnl_net,opened_at_utc,closed_at_utc "
-                    "FROM shadow_simulated_trades_v1 WHERE status IN ('CLOSED_TP','CLOSED_SL','CLOSED_BE','CLOSED_TIME') "
+                    "FROM shadow_simulated_trades_v1 WHERE status IN ('CLOSED_TP','CLOSED_SL','CLOSED_BE','CLOSED_TIME','CLOSED_GAP','EXPIRED','CLOSED_PIN_CHANGED') "
                     f"AND candidate_id IN ({placeholders})",batch)
         for row in shadow_rows() if shadow_table else ():
             candidate=str(row["candidate_id"])
@@ -313,27 +322,34 @@ def read_strategy_ranking(db_path,*,now=None,policy=None,account=None):
                 continue
             if start is not None and closed < start:
                 continue
-            if row["status"] not in {"CLOSED_TP", "CLOSED_SL", "CLOSED_BE", "CLOSED_TIME"}:
+            status = row["status"]
+            bucket = shadow_buckets.get(status)
+            if bucket is None:
                 continue
             value = row["pnl_net"]
             inst = instance_row(evidence, strategy_id)
             if inst is None:
                 continue
-            if value is None or not math.isfinite(value):
-                for st in (stats[strategy_id], inst):
-                    st["pending"] -= 1
-                    st["excluded"] += 1
-                    st["shadow_net_unavailable"] += 1
-                counted_candidates.add(candidate)
-                continue
+            net_value = None
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                candidate_net = float(value)
+                if math.isfinite(candidate_net):
+                    net_value = candidate_net
             for st in (stats[strategy_id], inst):
                 st["pending"] -= 1
+                st[bucket] += 1
+                if status in directional_statuses:
+                    # Win rate denominator excludes BE/TIME/EXPIRED/PIN_CHANGED.
+                    st["shadow_closed"] += 1
+                    st["shadow_wins"] += int(status == "CLOSED_TP")
+                if net_value is None:
+                    st["excluded"] += 1
+                    st["shadow_net_unavailable"] += 1
+                    continue
                 st["closed"] += 1
-                st["wins"] += value > 0
-                st["losses"] += value < 0
-                st["net_pnl"] = (st["net_pnl"] or 0) + value
-                st["shadow_closed"] += 1
-                st["shadow_wins"] += int(value > 0)
+                st["wins"] += net_value > 0
+                st["losses"] += net_value < 0
+                st["net_pnl"] = float(st["net_pnl"] or 0) + net_value
             counted_candidates.add(candidate)
         for sid,count in signals_by.items():
             if sid in stats:

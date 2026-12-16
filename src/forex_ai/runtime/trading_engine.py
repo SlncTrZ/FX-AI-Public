@@ -36,7 +36,10 @@ def build_integration_services(
     return IntegrationServices(
         decisions=DecisionOrchestrator(db_path=cfg.db_path, risk_profile=profile,
                                        risk_profile_for_symbol=lambda symbol, canonical_symbol=None: load_risk_profile(symbol=symbol, canonical_symbol=canonical_symbol),
-                                       strategies=production_strategy_bindings(snapshot)),
+                                       strategies=production_strategy_bindings(snapshot),
+                                       inactive_shadow_configs=tuple(
+                                           record.spec.config
+                                           for record in snapshot.inactive_instances.values())),
         execution=GuardedExecutionService(
             db_path=cfg.db_path,
             execution_enabled=execution_enabled,

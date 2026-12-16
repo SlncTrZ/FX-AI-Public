@@ -347,6 +347,15 @@
 .lc-provider-slot-grid input{width:100%;min-width:0;min-height:33px;border:1px solid #35586b;border-radius:5px;padding:5px 8px;background:#061119;color:#edf9ff;font-size:12px}
 .lc-provider-slot-grid input:focus{outline:1px solid #53d7e2;border-color:#53d7e2}
 .lc-provider-test-btn{min-height:33px;padding:5px 11px;border-radius:5px;white-space:nowrap;font-size:11px;font-weight:650}
+.lc-provider-usage-note{margin:8px 0 0;font-size:11px;line-height:1.5;color:#9ab6c7}
+.lc-provider-card-meta{display:flex;flex-direction:column;align-items:flex-end;gap:3px;text-align:right}
+.lc-provider-role-runtime{font-size:10px;font-weight:650;line-height:1.4}
+.lc-provider-role-runtime.is-runtime{color:#8de0c1}
+.lc-provider-role-runtime.is-saved-only{color:#ffd28a}
+.lc-provider-role-runtime.is-mixed{color:#b8d7e3}
+.lc-provider-usage{justify-self:start;margin-left:94px;padding:2px 7px;border-radius:4px;border:1px solid #35586b;font-size:10px;font-weight:650;line-height:1.45}
+.lc-provider-usage.is-runtime{color:#8de0c1;border-color:rgba(46,216,167,.4);background:rgba(24,163,122,.12)}
+.lc-provider-usage.is-saved-only{color:#ffd28a;border-color:rgba(245,181,78,.42);background:rgba(245,181,78,.10)}
 .lc-provider-result{margin-left:94px;padding:4px 9px;border-radius:4px;font-size:11px;font-weight:600;width:fit-content;max-width:100%;overflow-wrap:anywhere}
 .lc-provider-result.is-pass{background:rgba(24,163,122,.16);border:1px solid rgba(46,216,167,.4);color:#98f2d1}
 .lc-provider-result.is-fail{background:rgba(220,76,92,.14);border:1px solid rgba(255,134,146,.42);color:#ffadb4}
@@ -365,6 +374,7 @@
  .lc-provider-col-head{display:none}
  .lc-provider-slot-grid{grid-template-columns:1fr}
  .lc-provider-result{margin-left:0}
+ .lc-provider-usage{margin-left:0}
 }
 @media(max-width:650px){.lc-setup-status-row{grid-template-columns:repeat(2,minmax(0,1fr))}.lc-setup-fields{grid-template-columns:1fr}}
 .lc-setup-save-state{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 10px;padding:6px 10px;border:1px solid rgba(68,201,212,.28);border-radius:6px;background:#081820;font-size:10.5px;letter-spacing:.4px;color:#9fc4d2}

@@ -396,6 +396,13 @@ def apply_instance_config(
         return apply_package_lifecycle(payload, db_path=db_path, path=path,
             ack_verifier=ack_verifier, ack_timeout_seconds=ack_timeout_seconds)
 
+    if payload.get("operation") == "steward_config":
+        from forex_ai.learning.steward_config import apply_steward_config
+        return apply_steward_config(
+            payload, db_path=db_path, active_path=path,
+            verify_ack=verify_ack, ack_timeout_seconds=ack_timeout_seconds,
+        )
+
     if not set(payload) <= ALLOWED_INSTANCE_CONFIG_KEYS:
         raise ControlDenied("INVALID_OWNER_CONFIG_REQUEST", 400)
 

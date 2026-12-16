@@ -1556,6 +1556,7 @@ def test_p7b_tighter_vs_looser_sl_readback_mismatch_and_emergency_reduce_only(tm
         order_send=env["broker"].order_send,
         classify=env["classifier"].classify,
         now_utc=env["now"],
+        readback_provider=env["broker"].snapshot,
     )
     assert mod_ack.broker_send_attempted
     assert mod_ack.protection_verified is False

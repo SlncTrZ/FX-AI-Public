@@ -76,6 +76,17 @@ def _aligned(value: Decimal, step: Decimal) -> bool:
     return quotient == quotient.to_integral_value()
 
 
+def choose_pending_filling_mode(constants: Mapping[str, int]) -> int:
+    """Pending orders require ORDER_FILLING_RETURN (MetaQuotes OrderProperties).
+
+    Updated: 2026-12-16 10:30. IOC/FOK describe immediate market execution and
+    must not be sent for TRADE_ACTION_PENDING; missing capability is fail-closed.
+    """
+    if "ORDER_FILLING_RETURN" not in constants:
+        raise MT5RequestError("ORDER_FILLING_RETURN constant required for pending orders")
+    return int(constants["ORDER_FILLING_RETURN"])
+
+
 def choose_filling_mode(symbol_filling_flags: int, constants: Mapping[str, int]) -> int:
     """Xác định chế độ khớp lệnh (filling mode) phù hợp từ cờ symbol và hằng số MT5.
 
@@ -203,7 +214,7 @@ def build_limit_order_request(
         "magic": int(policy.magic),
         "comment": comment,
         "type_time": int(constants.get("ORDER_TIME_GTC", 0)),
-        "type_filling": choose_filling_mode(int(contract.filling_mode), constants),
+        "type_filling": choose_pending_filling_mode(constants),
     }
     if expires_at_utc is not None:
         if expires_at_utc.tzinfo is None or expires_at_utc.utcoffset() is None:

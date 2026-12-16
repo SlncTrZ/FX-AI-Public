@@ -53,7 +53,10 @@ Có thể thực hiện trực tiếp qua **Owner Dashboard** (`05 / SETTINGS �
   1. Dừng các background writer (trừ `dashboard` và `owner-gateway`), đọc lại MT5 xác nhận 0 vị thế mở / 0 lệnh chờ.
   2. Sao lưu và chạy `PRAGMA quick_check` trên DB cũ trước khi tạo DB mới ở `DISARMED` (giữ `KILL`/maintenance cũ), bind fingerprint mới và neo `V0`.
   3. Nếu bất kỳ bước nào lỗi sau khi dừng unit hoặc unlink DB, hệ thống tự động **rollback** đồng bộ DB, `account_fingerprint`, `account-symbol-map.json` và khởi động lại các unit đã dừng.
-  4. Sau khi `BIND`/`SWITCH` thành công, hệ thống tự động bật và xác minh **Algo Trading** (`terminal_info().trade_allowed`) trên MT5.
+  4. Sau khi `BIND`/`SWITCH` thành công, hệ thống chỉ **đọc lại** `terminal_info().trade_allowed`; **không tự bật Algo Trading** cho terminal external/native khi chưa có yêu cầu riêng của Owner. Chỉ Docker/Wine (Linux, legacy) còn cố gắng bật và chỉ báo ON khi đọc lại xác nhận:
+     - **Docker/Wine (Linux):** container `forex-mt5` (hoặc `FOREX_AI_MT5_CONTAINER_NAME`), chỉ nhắm cửa sổ `terminal64.exe` duy nhất trên `DISPLAY=:0`; không fallback sang cửa sổ khác.
+     - **KVM/Windows external (`MT5_ENGINE=external` qua RPyC tin cậy hiện có) hoặc native Windows:** chỉ đổi khi Owner gọi rõ nút/API bật-tắt Algo Trading; điều khiển đúng tiến trình/cửa sổ có class chính xác `MetaQuotes::MetaTrader::5.00` thuộc `terminal64.exe` suy ra từ `terminal_info().path` (thư mục hoặc file exe), kiểm tra lại tài khoản (login/server/currency), trạng thái Algo, focus và bàn phím không bận ngay trước khi gửi `Ctrl+E`, rồi đọc lại trong thời gian giới hạn.
+     - Nếu không xác định được đúng cửa sổ/phiên, trạng thái bị chặn (`tradeapi_disabled`), bàn phím bận, có thao tác đồng thời, hoặc không đọc lại được kết quả, thao tác **fail closed**: không gửi toggle mù, không báo ON giả; API trả mã lỗi rõ (`MT5_ALGO_TRADING_TARGET_UNSUPPORTED`, `..._TARGET_UNAVAILABLE`, `..._TARGET_AMBIGUOUS`, `..._SESSION_CHANGED`, `..._API_DISABLED`, `..._FOCUS_FAILED`, `..._KEYBOARD_BUSY`, `..._BUSY`, `..._DRIVER_UNAVAILABLE`, `..._TOGGLE_FAILED`). Khi đó mở đúng terminal MT5 và bật/tắt Algo Trading thủ công (`Ctrl+E`), rồi kiểm tra lại. Các thao tác này **không** tự đổi `ARM`, `Entry Execution`, mode chiến lược hay quyền tài khoản.
 
 ### Bước 3: Kiểm tra nghiệm thu sau Switch
 ```bash

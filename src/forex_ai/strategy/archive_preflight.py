@@ -73,6 +73,11 @@ class ArchiveRehearsal:
     staged: tuple[bytes, bytes]
     _original: tuple[bytes, bytes]
 
+    @property
+    def original(self) -> tuple[bytes, bytes]:
+        """Predecessor active/last-good bytes for an explicit durable stage."""
+        return self._original
+
     def rollback(self, current: tuple[bytes, bytes]) -> tuple[bytes, bytes]:
         if current != self.staged:
             raise PackageReleaseError("ARCHIVE_STAGE_CHANGED")

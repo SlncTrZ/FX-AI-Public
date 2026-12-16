@@ -1359,6 +1359,21 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/api/strategies":
                 from forex_ai.dashboard.strategy_controls import read_strategy_controls
                 return self._json(200, read_strategy_controls(db_path=load_runtime_config().db_path))
+            if path.path == "/api/owner/steward-config":
+                from forex_ai.learning.steward_config import read_steward_projection
+                query = parse_qs(path.query)
+                if not set(query) <= {"page", "page_size"}:
+                    return self._json(400, {"error": "INVALID_STEWARD_HISTORY_QUERY"})
+                try:
+                    if any(len(query.get(key, [])) != 1 for key in ("page", "page_size") if key in query):
+                        raise ValueError("INVALID_STEWARD_HISTORY_QUERY")
+                    page = int(query.get("page", ["1"])[0])
+                    page_size = int(query.get("page_size", ["25"])[0])
+                    return self._json(200, read_steward_projection(
+                        load_runtime_config().db_path, page=page, page_size=page_size,
+                    ))
+                except ValueError:
+                    return self._json(400, {"error": "INVALID_STEWARD_HISTORY_QUERY"})
             if path.path == "/api/owner/controls":
                 from forex_ai.dashboard.strategy_controls import read_execution_readiness, read_strategy_controls
                 db_path = load_runtime_config().db_path

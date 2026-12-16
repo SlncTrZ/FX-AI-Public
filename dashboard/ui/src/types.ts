@@ -281,8 +281,26 @@ export interface StrategyPackageCatalog {
  fingerprint: string | null;
  packages: StrategyPackageCatalogItem[];
 }
+export interface StaleShadowInventoryItem {
+ candidate_id: string;
+ instance_id: string;
+ strategy_id: string;
+ symbol: string;
+ config_fingerprint: string;
+ scope_id: string;
+ status?: string;
+}
+export interface StaleShadowInventory {
+ read_only: boolean;
+ policy: string;
+ state: "AVAILABLE" | "UNAVAILABLE";
+ reason?: string | null;
+ count: number;
+ items: StaleShadowInventoryItem[];
+}
 export interface StrategyControlsState {
  package_catalog?: StrategyPackageCatalog;
+ stale_shadow_inventory?: StaleShadowInventory;
  source: string;
  observed_at: string;
  revision: string;

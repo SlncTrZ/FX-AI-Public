@@ -14,8 +14,15 @@ from typing import Any, Mapping
 
 from forex_ai.execution.locking import LockAcquisitionError, dispatch_lock_path, file_lock
 from forex_ai.execution.mt5 import build_protection_request, order_check_passed
-from forex_ai.integration.adapters import broker_position, symbol_contract
+from forex_ai.integration.adapters import (
+    broker_position,
+    quote_prices_valid,
+    raw_tick_time_msc,
+    symbol_contract,
+)
 from forex_ai.journal.db import session
+
+QUOTE_MAX_AGE_MS = 5000
 
 
 def _number(x: Any) -> Decimal:
@@ -23,6 +30,35 @@ def _number(x: Any) -> Decimal:
     if not result.is_finite():
         raise ValueError("nonfinite price")
     return result
+
+
+def _fresh_executable_quote(
+    quote: Any, *, side: int, account_fingerprint: str, now: datetime,
+) -> tuple[Decimal | None, str]:
+    """Return the executable side price only for a valid, non-future, fresh tick.
+
+    MT5 raw ticks are stamped in broker server time; ``raw_tick_time_msc``
+    normalizes them with the verified account-scoped offset before ageing.
+    """
+    if not isinstance(quote, Mapping):
+        return None, "QUOTE_UNAVAILABLE"
+    try:
+        bid = _number(quote["bid"])
+        ask = _number(quote["ask"])
+        if not quote_prices_valid(bid, ask):
+            return None, "QUOTE_UNAVAILABLE"
+        quote_ms = raw_tick_time_msc(quote, account_fingerprint=account_fingerprint)
+        if quote_ms <= 0:
+            return None, "QUOTE_UNAVAILABLE"
+        if now.tzinfo is None:
+            return None, "QUOTE_UNAVAILABLE"
+        age_ms = now.astimezone(UTC).timestamp() * 1000 - quote_ms
+        if age_ms < 0 or age_ms > QUOTE_MAX_AGE_MS:
+            return None, "QUOTE_STALE"
+        price = bid if side == 0 else ask
+        return price, "QUOTE_OK"
+    except (KeyError, OverflowError, TypeError, ValueError, InvalidOperation):
+        return None, "QUOTE_UNAVAILABLE"
 
 
 def _identity(raw: Mapping[str, Any]) -> tuple[int, str, str, str, str]:
@@ -251,13 +287,11 @@ def protect_once(
             if guard=="RECONCILE_REQUIRED":
                 return guard
             quote=broker.client.tick(symbol)
-            if not isinstance(quote,dict):
-                return "QUOTE_UNAVAILABLE"
-            now=clock()
-            age=now.timestamp()*1000-int(quote["time_msc"])
-            if age < 0 or age > 5000:
-                return "QUOTE_STALE"
-            executable=_number(quote["bid"] if side==0 else quote["ask"])
+            executable,quote_state=_fresh_executable_quote(
+                quote, side=side, account_fingerprint=account_fingerprint, now=clock(),
+            )
+            if executable is None:
+                return quote_state
             target=_target(fresh,initial_r,executable,step)
             if target is None:
                 return "HOLD"
@@ -274,7 +308,7 @@ def protect_once(
             )
             if not order_check_passed(broker.client.order_check(request)):
                 return "PREFLIGHT_REJECTED"
-            # Revalidate account, ticket and current SL/TP AFTER preflight.
+            # Revalidate account, ticket, SL/TP and quote freshness/price AFTER preflight.
             if broker.fingerprint()!=account_fingerprint:
                 return "ACCOUNT_DRIFT"
             again=broker.positions()
@@ -284,6 +318,15 @@ def protect_once(
                     or _number(updated[0]["sl"])!=before
                     or _number(updated[0]["tp"])!=_number(fresh["tp"])):
                 return "POSITION_CHANGED"
+            quote_again=broker.client.tick(symbol)
+            executable_again,quote_state_again=_fresh_executable_quote(
+                quote_again, side=side, account_fingerprint=account_fingerprint, now=clock(),
+            )
+            if executable_again is None:
+                return quote_state_again
+            target_again=_target(fresh,initial_r,executable_again,step)
+            if target_again is None or target_again[0]!=new_sl:
+                return "QUOTE_CHANGED"
             if not _begin_guard(db_path,account_fingerprint,ticket,new_sl,clock()):
                 return "RECONCILE_REQUIRED"
             try:

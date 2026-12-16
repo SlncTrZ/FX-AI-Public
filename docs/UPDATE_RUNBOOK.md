@@ -10,9 +10,9 @@ It is not permission to deploy, change broker settings, or ARM trading.
 
 Apply the unified [Package Authority Policy](STRATEGY_CERTIFICATE_POLICY.md): reviewed pin and exact package scope. Preserve historical journal receipts, but do not look for a separate certificate catalog, expiry or Telegram gate; those are retired.
 
-For a package-bearing release, verify the independently reviewed `deploy/strategy-package-pins.json` digest in the generated manifest, CI archive and sealed bundle, and all declared package/source bytes. Never generate a pin from unreviewed dropped files, bypass a mismatch, edit a published release in place or reseal a damaged bundle. Compare exact old/new package and instance lineage, preview active/last-good migration and unresolved exposure, preserve old reduce-only/reconciliation handlers, and require the actual catalog-bound worker ACK. Rollback must not revive retired/revoked entry eligibility. Current source schema4 loader/catalog and logical lifecycle are partially implemented; bundled and last-good templates are scoped SHADOW. Installed package upgrade exists only as an explicit, drain-gated operator opt-in (`FOREX_AI_ACCEPT_PACKAGE_UPGRADE=1`, see below); archive/physical uninstall and full installer/recovery acceptance remain open. Preserve valid Owner grants/modes; upgraded or first-applied instances start SHADOW under Runtime Policy, never mass reset or infer activation.
+For a package-bearing release, verify the independently reviewed `deploy/strategy-package-pins.json` digest in the generated manifest, CI archive and sealed bundle, and all declared package/source bytes. Never generate a pin from unreviewed dropped files, bypass a mismatch, edit a published release in place or reseal a damaged bundle. Compare exact old/new package and instance lineage, preview active/last-good migration and unresolved exposure, preserve old reduce-only/reconciliation handlers, and require the actual catalog-bound worker ACK. Rollback must not revive retired/revoked entry eligibility. Current source schema4 loader/catalog and logical lifecycle are partially implemented; bundled and last-good templates are scoped SHADOW. Installed package upgrade exists only as an explicit, drain-gated operator opt-in (`FOREX_AI_ACCEPT_PACKAGE_UPGRADE=1`, see below); offline archive staging/rollback/crash recovery is available as a hash-guarded transaction helper (see below), while real-host archive/physical uninstall and full installer/recovery acceptance remain open. Preserve valid Owner grants/modes; upgraded or first-applied instances start SHADOW under Runtime Policy, never mass reset or infer activation.
 
-The package-aware cutover preflight requires sealed runtime protocol and exact prior pin retention, including inactive origins, retired tombstones and last-good references. Normal forward activation may only add reviewed pins; missing/changed old pins or first schema migration are blocked before service/alias changes. Recheck after durable maintenance marker and drain; lifecycle mutations recheck the marker inside the config lock. Failed activation recovery validates the predecessor against current config refs without trusting the failed successor. Never restore config bytes automatically or treat catalog compatibility as a broker drain receipt. Custom runtime strategy paths and actual versioned migration/archive/uninstall require separate acceptance.
+The package-aware cutover preflight requires sealed runtime protocol and exact prior pin retention, including inactive origins, retired tombstones and last-good references. Normal forward activation may only add reviewed pins; missing/changed old pins or first schema migration are blocked before service/alias changes. Recheck after durable maintenance marker and drain; lifecycle mutations recheck the marker inside the config lock. Failed activation recovery validates the predecessor against current config refs without trusting the failed successor. Never restore config bytes automatically or treat catalog compatibility as a broker drain receipt. Custom runtime strategy paths and actual versioned migration/archive/uninstall on a real host require separate acceptance (the offline durable transaction helper below is only the code-level staging/rollback layer).
 
 ### Installed package upgrade (explicit operator opt-in)
 
@@ -24,6 +24,72 @@ A release whose reviewed package bytes changed for a package that is already ins
 - Every affected active and inactive instance returns to `shadow`; Owner re-enables `trade` explicitly after review. Retired pins whose package changed stay blocked.
 - The rewrite of `strategy.yaml` and `strategy.last-good.yaml` happens only after the durable cutover fence and drain, is guarded by the strategy control lock and the config transaction barrier, and records `RELEASE_PACKAGE_UPGRADE` in the journal. The exact predecessor bytes are preserved in the cutover record; recovery restores them before validating the predecessor, so an old release is never paired with new pins.
 - Explicit rollback after a successful pin upgrade requires the matching pair of verified bundles, unchanged active/last-good config hashes and a new positive drain. It rewrites the affected pins/presets to match the predecessor and keeps the affected instances in SHADOW; it does not restore old TRADE modes. If config changed after cutover, the matching receipt is missing, or drain cannot be proven, stop and review; do not force the rollback.
+
+### Offline durable archive staging (operator-only, not activation)
+
+When a sealed target removes predecessor pins and the retired active/last-good
+pair has already passed the offline preflight (`rehearse_archive`: trusted
+predecessor, identical retired pair, both catalog-bound worker ACKs and a
+positive drain receipt), use `forex_ai.strategy.archive_transaction` on an
+isolated host copy; it never loads packages from CLI input or calls a broker.
+
+- `stage_archive(...)` persists four fsynced copies under an explicit empty
+  stage directory: original active/last-good and staged active/last-good, plus
+  `archive-stage.json` with SHA-256 hashes and a deterministic `stage_id`.
+  Live config files are only read; a non-empty stage directory is refused.
+- `apply_staged_archive(stage_dir, active=..., prior_root=..., target_root=...,
+  db=..., pins=..., apply=True)` never trusts the stage manifest as authority:
+  under the strategy control lock it recomputes `rehearse_archive` from the
+  trusted sealed prior/target roots, current active/last-good bytes, and fresh
+  journal worker ACKs plus positive drain, then requires byte-for-byte equality
+  with the stage. A missing database, stale ACK/drain, tampered/rehashed stage
+  or changed source fails closed (`ARCHIVE_STAGE_NOT_REVALIDATED`,
+  `ARCHIVE_ACK_REQUIRED`, `ARCHIVE_DRAIN_REQUIRED`, `ARCHIVE_DATABASE_UNAVAILABLE`,
+  `ARCHIVE_SOURCE_CHANGED`). Only then does it write the existing
+  `.pending-audit.json` paired barriers for active and last-good, rewrite both
+  `strategy.yaml` and `strategy.last-good.yaml`, record
+  `RELEASE_PACKAGE_ARCHIVE` in the journal and, only after that receipt is
+  durable, clear both barriers and the archive marker; `ARM`, modes, ENTRY
+  grants and presets are unchanged. Each attempt uses a fresh 256-bit
+  `revision` nonce in the archive marker, both per-file barriers and the
+  receipt. If the process fails after the files were written but before the
+  receipt is durable, both config barriers and the archive marker are kept so
+  ordinary config readers stay blocked with `STRATEGY_CONFIG_TRANSACTION_INCOMPLETE`
+  and the call fails closed with `ARCHIVE_RECOVERY_REQUIRED`. `apply=False` is
+  a preview.
+- `rollback_staged_archive(..., prior_root=..., target_root=..., db=..., pins=...,
+  apply=True)` requires the live pair to still match the exact staged hashes,
+  a matching `RELEASE_PACKAGE_ARCHIVE` journal receipt anchoring `stage_id`,
+  hashes and removed pins, valid sealed prior/target catalogs, and proof that
+  the predecessor differs only by retired tombstones (no active strategy or
+  non-RETIRED instance for removed pins). It restores the original bytes under
+  the same paired barrier and records `RELEASE_PACKAGE_ARCHIVE_ROLLBACK`; a
+  locally forged stage or an attempt that would revive access fails closed
+  (`ARCHIVE_ROLLBACK_ANCHOR_REQUIRED`, `ARCHIVE_ROLLBACK_ACCESS_REVIVAL_FORBIDDEN`).
+- If a crash interrupts the pair, `recover_archive_transaction(active, ...,
+  apply=False)` reports `COMMITTED_SUCCESSOR_VERIFIED`,
+  `RESTORED_PREDECESSOR_VERIFIED` or `MIXED_RESTORE_REQUIRED`. Recovery never
+  trusts the archive marker alone: a committed successor requires the matching
+  journal receipt (`db=...`) for the exact action, `stage_id`, pins,
+  before/after hashes **and this attempt's `revision` nonce**. A stale receipt
+  from an earlier archive, rollback or re-apply of the same stage does not
+  match the marker's fresh nonce, so an unproven successor fails closed with
+  `ARCHIVE_RECOVERY_COMMIT_UNPROVEN` and keeps both barriers and the marker.
+  For `RESTORED_PREDECESSOR_VERIFIED` or mixed restore, `apply=True` requires
+  `stage_dir=...` matching the marker's exact stage id, pins and before/after
+  hashes; mixed restore writes predecessor bytes from that verified stage, not
+  from the marker or sibling file. Missing or forged anchors fail closed with
+  `ARCHIVE_RECOVERY_ANCHOR_REQUIRED` and leave files, barriers and marker
+  untouched. `apply=True` for a proven committed successor clears the per-file
+  barriers first, then the archive marker, only after revalidating each barrier
+  and exact after-hash readback; unknown content or a mismatched barrier fails
+  closed with `ARCHIVE_RECOVERY_CONTENT_UNKNOWN` /
+  `ARCHIVE_RECOVERY_MARKER_INVALID` and keeps the barriers for review. This is a
+  deliberate offline-copy transaction layer; it does not deploy, reset worker
+  ACKs or authorize live activation.
+- After applying on a real host, a new restart/rollback and worker ACK window
+  is still required before claiming live migration acceptance; this module is
+  the offline durable transaction layer, not deployment authorization.
 
 ### Backup and recovery evidence
 

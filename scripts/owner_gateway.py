@@ -24,7 +24,7 @@ COOKIE_NAME = "__Host-forex_ai_owner"
 OWNER_SETUP_READ = frozenset({"/api/owner/setup", "/api/owner/mt5-preview",
                               "/api/owner/execution-switch", "/api/owner/auto-update", "/api/owner/services",
                               "/api/owner/providers", "/api/owner/telegram-bot", "/api/preflight",
-                              "/api/owner/close-all"})
+                              "/api/owner/close-all", "/api/owner/steward-config"})
 OWNER_SETUP_WRITE = frozenset({"/api/owner/settings", "/api/owner/mt5-bind",
                                "/api/owner/mt5-switch", "/api/owner/mt5-login",
                                "/api/owner/mt5-algo-trading",

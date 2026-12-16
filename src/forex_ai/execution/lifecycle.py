@@ -1085,6 +1085,56 @@ class DurableExecutionLifecycle:
                         broker_send_attempted=False,
                     )
 
+            def fresh_position_guard() -> tuple[str, ...]:
+                """Re-read the bound broker position and require tightening vs both SL anchors."""
+                if readback_provider is None:
+                    return ("MODIFY_READBACK_REQUIRED",)
+                try:
+                    snapshot = readback_provider()
+                except Exception:  # noqa: BLE001 - readback failure must fail closed.
+                    return ("MODIFY_READBACK_UNAVAILABLE",)
+                if snapshot is None:
+                    return ("MODIFY_READBACK_UNAVAILABLE",)
+                observed = snapshot.observed_account_fingerprint
+                if observed is not None and observed != self.account_fingerprint:
+                    return ("MODIFY_READBACK_ACCOUNT_MISMATCH",)
+                if current.broker_position_ticket is not None and position.ticket != current.broker_position_ticket:
+                    return ("MODIFY_POSITION_IDENTITY_MISMATCH",)
+                matches = [p for p in snapshot.positions if p.ticket == position.ticket]
+                if len(matches) != 1:
+                    return ("MODIFY_POSITION_READBACK_MISSING",)
+                fresh = matches[0]
+                if (
+                    (fresh.identifier is not None and position.identifier is not None
+                     and fresh.identifier != position.identifier)
+                    or fresh.symbol != current.symbol
+                    or fresh.side != current.side
+                    or position.symbol != current.symbol
+                    or position.side != current.side
+                    or Decimal(str(fresh.volume)) != Decimal(str(position.volume))
+                    or Decimal(str(fresh.sl)) != Decimal(str(position.sl))
+                    or Decimal(str(fresh.tp)) != Decimal(str(position.tp))
+                ):
+                    return ("MODIFY_POSITION_READBACK_CHANGED",)
+                if not is_sl_tightening(
+                    current.side, current_sl=Decimal(str(fresh.sl)), new_sl=new_stop_loss,
+                ):
+                    return ("SL_LOOSENING_FORBIDDEN", "SL_NOT_TIGHTER_THAN_BROKER_SL")
+                return ()
+
+            fresh_reasons = fresh_position_guard()
+            if fresh_reasons:
+                return LifecycleOperationResult(
+                    operation=MutationOperation.MODIFY,
+                    intent=current,
+                    mutation=None,
+                    lifecycle=lc_rec,
+                    protection_verified=bool(lc_rec.protection_verified) if lc_rec else False,
+                    blocking_reasons=fresh_reasons,
+                    broker_send_attempted=False,
+                    reconciled=False,
+                )
+
             try:
                 request = build_protection_request(
                     position,
@@ -1172,6 +1222,19 @@ class DurableExecutionLifecycle:
                     broker_send_attempted=False,
                 )
 
+            # Re-read the fresh broker position immediately before the single send.
+            changed_reasons = fresh_position_guard()
+            if changed_reasons:
+                mutation = cas_transition_mutation(
+                    self.db_path, mutation.mutation_id, expected_states=(MutationState.PREFLIGHT_PASSED,),
+                    target_state=MutationState.REJECTED, now_utc=now, reason=changed_reasons[0],
+                )
+                return LifecycleOperationResult(
+                    operation=MutationOperation.MODIFY, intent=current, mutation=mutation,
+                    lifecycle=lc_rec, fence_report=fence_report, blocking_reasons=changed_reasons,
+                    broker_send_attempted=False,
+                )
+
             mutation = cas_transition_mutation(
                 self.db_path, mutation.mutation_id, expected_states=(MutationState.PREFLIGHT_PASSED,),
                 target_state=MutationState.SEND_STARTED, now_utc=now, reason="SEND_STARTED",
@@ -1224,20 +1287,29 @@ class DurableExecutionLifecycle:
                     self.db_path, intent_id, now_utc=now, protection_verified=False, last_reason="MODIFY_PENDING_READBACK"
                 )
 
+        # ACK alone is never verification: always reconcile against broker readback.
+        verification_snapshot = None
         if readback_provider is not None:
-            rb_res = self.reconcile_modify(mutation.mutation_id, readback=readback_provider(), now_utc=now)
-            return replace(rb_res, fence_report=fence_report, broker_send_attempted=True)
-
-        return LifecycleOperationResult(
-            operation=MutationOperation.MODIFY,
-            intent=current,
-            mutation=mutation,
-            lifecycle=lc_rec,
-            fence_report=fence_report,
-            protection_verified=False,
-            broker_send_attempted=True,
-            reconciled=False,
+            try:
+                verification_snapshot = readback_provider()
+            except Exception:  # noqa: BLE001 - unverifiable readback is never ACK-verified.
+                verification_snapshot = None
+        if verification_snapshot is None:
+            return LifecycleOperationResult(
+                operation=MutationOperation.MODIFY,
+                intent=current,
+                mutation=mutation,
+                lifecycle=lc_rec,
+                fence_report=fence_report,
+                protection_verified=False,
+                blocking_reasons=("MODIFY_READBACK_UNAVAILABLE",),
+                broker_send_attempted=True,
+                reconciled=False,
+            )
+        rb_res = self.reconcile_modify(
+            mutation.mutation_id, readback=verification_snapshot, now_utc=now,
         )
+        return replace(rb_res, fence_report=fence_report, broker_send_attempted=True)
 
     def reconcile_modify(
         self,

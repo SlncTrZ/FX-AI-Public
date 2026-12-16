@@ -10,7 +10,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import type {ExecutionReadinessPayload,PortfolioComplianceResponse,StrategyControlItem,StrategyControlsState as State,StrategyPackageCatalog} from "./types";
 import type {UIConfig} from "./ui-config";
 type Strategy=StrategyControlItem & {latest_candidate_risk?:null|{at:string;symbol:string;risk_approved:boolean|null;risk_reasons:string[];result:"RISK_APPROVED"|"RISK_BLOCKED"|"RISK_NOT_EVALUATED"}};
-type Rank={strategy_id:string;instance_id?:string;rank:number|null;net_pnl:number|null;closed:number;wins:number;losses:number;pending:number;excluded:number;shadow_net_unavailable?:number;shadow_orders?:number;shadow_wr?:number|null;shadow_closed?:number;shadow_signals?:number};
+type Rank={strategy_id:string;instance_id?:string;rank:number|null;net_pnl:number|null;closed:number;wins:number;losses:number;pending:number;excluded:number;shadow_net_unavailable?:number;shadow_orders?:number;shadow_wr?:number|null;shadow_closed?:number;shadow_signals?:number;shadow_tp?:number;shadow_sl?:number;shadow_be?:number;shadow_time?:number;shadow_gap?:number;shadow_expired?:number;shadow_pin_changed?:number};
 type Ranking={aggregation_scope?:string;source:string;as_of:string;next_update_at:string;currency:string|null;status:string;window_seconds:number;history_scope?:string;effective_start_at?:string|null;session_started_at?:string|null;strategies:Rank[];instances?:Rank[]};
 type LifecycleAction="add"|"pause"|"resume"|"remove"|"retire"|"upgrade"|"uninstall";
 type PackageRow=StrategyPackageCatalog["packages"][number];
@@ -178,6 +178,121 @@ function PortfolioComplianceBanner({pollMs}:{pollMs:number}){
 // the Command Center. The backend endpoint and its evidence stay available.
 const SHOW_PORTFOLIO_BANNER = false;
 
+type StewardAck={state:string;acknowledged:boolean;applied:boolean;revision:string|null;requested_revision?:string|null;mode:string|null;internal_mode?:string|null;at_utc:string|null;matches_revision:boolean};
+type StewardHistoryItem={at_utc:string;symbol?:string|null;strategy_id:string;regime:string;session:string;evidence_count:number;evidence_origin:{real:number;shadow:number;sufficient_for_ranking:boolean};recommendation:string;reason:string;priority_delta:number;shadow_first:boolean;admission_change:string;applied:boolean};
+type StewardHistory={read_only:boolean;page:number;page_size:number;total:number;pages:number;items:StewardHistoryItem[];truncated:boolean};
+type StewardProjection={source:string;observed_at?:string;config_state:string;revision:string;requested_mode:string;applied_mode:string;scanner_ack:StewardAck;effective_mode:string;effective_label?:string;effective_reason?:string|null;advisory:{state:string;generated_at_utc:string|null;expires_at_utc:string|null;snapshot_mode:string|null;snapshot_reason?:string|null;config_revision?:string|null;expired:boolean;fenced:boolean};scope:{ranking_and_shadow_demotion_only:boolean;intervenes_positions:boolean;intervenes_risk:boolean};evidence:{state:string;label?:string;reason:string;ranking_activation_from_fixture_allowed:boolean;source_breakdown?:{real_outcomes:number;shadow_outcomes:number;advisory_buckets:number;sources_separated?:boolean}};history:StewardHistory};
+type StewardPreview={preview:true;can_apply:boolean;current_revision:string;requested_mode:string;mode:string;internal_mode:string;preview_fingerprint:string;warnings:string[];fail_safe_default:string};
+function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
+ const [projection,setProjection]=useState<StewardProjection|null>(null);
+ const [page,setPage]=useState(1);
+ const mode="SHADOW" as const;
+ const [preview,setPreview]=useState<StewardPreview|null>(null);
+ const [busy,setBusy]=useState(false);
+ const [message,setMessage]=useState("");
+ const [error,setError]=useState<StrategyError|null>(null);
+ const refresh=useCallback(async(targetPage=page)=>{
+  const response=await fetch(`/api/owner/steward-config?page=${targetPage}&page_size=10`,{cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(5000)});
+  if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status);
+  const data=await response.json();
+  if(data?.source!=="forex_ai_steward_control"||typeof data?.revision!=="string")throw Error("INVALID_STEWARD_STATE");
+  return data as StewardProjection;
+ },[page]);
+ useEffect(()=>{
+  if(!owner)return;
+  let disposed=false;
+  const load=async()=>{
+   try{const data=await refresh(page);if(!disposed)setProjection(data)}
+   catch{if(!disposed)setProjection(null)}
+  };
+  void load();
+  const timer=setInterval(()=>void load(),Math.max(5000,pollMs));
+  return()=>{disposed=true;clearInterval(timer)};
+ },[owner,page,pollMs,refresh]);
+ const request=async(body:Record<string,unknown>)=>{
+  const response=await fetch("/api/owner/instance-config",{method:"POST",credentials:"same-origin",
+   headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
+   body:JSON.stringify(body),signal:AbortSignal.timeout(40000)});
+  if(!response.ok)throw operatorRequestError(await response.json().catch(()=>null),response.status);
+  const data=await response.json();
+  if(!data?.ok)throw operatorRequestError(data,response.status);
+  return data.result;
+ };
+ const startPreview=async()=>{
+  if(!owner||!projection||busy)return;
+  setBusy(true);setPreview(null);setMessage("");setError(null);
+  try{
+   const plan=await request({operation:"steward_config",preview:true,mode,revision:projection.revision});
+   if(plan?.preview!==true||typeof plan?.preview_fingerprint!=="string")throw Error("INVALID_STEWARD_PREVIEW");
+   setPreview(plan as StewardPreview);
+  }catch(cause){setError({cause,fallback:"Kh?ng t?o ???c b?n xem tr??c c?u h?nh Steward."})}
+  finally{setBusy(false)}
+ };
+ const apply=async()=>{
+  if(!owner||!projection||!preview||busy||!preview.can_apply||preview.current_revision!==projection.revision)return;
+  setBusy(true);setMessage("");setError(null);
+  try{
+   const result=await request({operation:"steward_config",preview:false,mode,revision:projection.revision,preview_fingerprint:preview.preview_fingerprint});
+   if(result?.source!=="forex_ai_steward_control")throw Error("INVALID_STEWARD_STATE");
+   setProjection(result as StewardProjection);setPreview(null);setPage(1);
+   setMessage("?? l?u c?u h?nh Steward; scanner ACK v? hi?u l?c ???c hi?n th? ri?ng.");
+  }catch(cause){setError({cause,fallback:"Ch?a x?c minh ???c thay ??i c?u h?nh Steward."});setPreview(null)}
+  finally{setBusy(false)}
+ };
+ if(!owner||!projection)return null;
+ const ack=projection.scanner_ack;
+ const history=projection.history;
+ const breakdown=projection.evidence.source_breakdown;
+ const locked=busy||!projection;
+ return <section className="lc-steward-panel" aria-label="Steward control and history">
+  <div className="lc-strategy-group-title">STEWARD ? {projection.config_state} ? REV {projection.revision.slice(0,12)}</div>
+  <div className="lc-strategy-detail">
+   <p>REQUESTED: {projection.requested_mode} ? APPLIED: {projection.applied_mode} ? SCANNER ACK: {ack.state} ? EFFECTIVE: {projection.effective_mode}</p>
+   <p>ACK revision: {ack.matches_revision?"kh?p":"ch?a kh?p"}{ack.revision?` ? ${ack.revision.slice(0,12)}`:""}{ack.at_utc?` ? ${ack.at_utc}`:""} ? Advisory: {projection.advisory.state}{projection.advisory.expires_at_utc?` ? h?t h?n ${projection.advisory.expires_at_utc}`:""}</p>
+   {projection.effective_reason&&<p>L? do hi?u l?c: {projection.effective_reason}</p>}
+   <p>Ph?m vi: ch? x?p h?ng/gi?m SHADOW ? kh?ng can thi?p v? th? hay r?i ro.</p>
+   <p>{projection.evidence.label||projection.evidence.state} ? {projection.evidence.reason}{breakdown?` ? real ${breakdown.real_outcomes} / shadow ${breakdown.shadow_outcomes}`:""}</p>
+   <div className="lc-steward-actions">
+    <label>Ch? ?? Steward{" "}
+     <select aria-label="Steward mode" value="SHADOW" disabled>
+      <option value="SHADOW">SHADOW (fail-safe)</option>
+     </select>
+    </label>
+    <p>SHADOW-only surface; ACTIVE is not available here.</p>
+    <button type="button" disabled={locked} onClick={()=>void startPreview()}>Xem tr??c c?u h?nh Steward</button>
+   </div>
+   {preview&&<div className="lc-strategy-detail" role="region" aria-label="X?c nh?n c?u h?nh Steward">
+    <p>{preview.current_revision===projection.revision?"Xem tr??c":"C?u h?nh ?? ??i, c?n xem tr??c l?i"}: {preview.mode} ? {preview.internal_mode} ? rev tr??c {preview.current_revision.slice(0,12)}</p>
+    {preview.warnings.map((warning,index)=><p key={index}>{warning}</p>)}
+    <button type="button" disabled={locked||!preview.can_apply||preview.current_revision!==projection.revision} onClick={()=>void apply()}>X?c nh?n ?p d?ng Steward</button>
+    <button type="button" disabled={busy} onClick={()=>setPreview(null)}>H?y</button>
+   </div>}
+   {message&&<p role="status">{message}</p>}
+   {error&&<OwnerErrorNotice error={error.cause} fallback={error.fallback}/>}
+   <div className="lc-steward-history" aria-label="L?ch s? khuy?n ngh? Steward">
+    <strong>L?CH S? KHUY?N NGH? (??c-only) ? {history.total} m?c</strong>
+    {history.items.length===0?<p>Ch?a c? khuy?n ngh? Steward.</p>:
+     <table>
+      <thead><tr><th>UTC</th><th>Strategy</th><th>Regime / Session</th><th>Evidence</th><th>Recommendation / Reason</th><th>Admission change</th></tr></thead>
+      <tbody>{history.items.map((item,index)=><tr key={item.at_utc+"-"+item.strategy_id+"-"+index}>
+       <td>{item.at_utc}</td>
+       <td>{item.symbol?item.symbol+" ? ":""}{item.strategy_id}</td>
+       <td>{item.regime} / {item.session}</td>
+       <td>{item.evidence_count} ? real {item.evidence_origin.real} / shadow {item.evidence_origin.shadow}</td>
+       <td>{item.recommendation} ? {item.reason}</td>
+       <td>{item.admission_change}</td>
+      </tr>)}</tbody>
+     </table>}
+    <div className="lc-steward-actions">
+     <button type="button" disabled={busy||history.page<=1} onClick={()=>setPage(Math.max(1,history.page-1))}>Trang tr??c</button>
+     <span>Trang {history.page}/{Math.max(1,history.pages)}</span>
+     <button type="button" disabled={busy||history.page>=history.pages} onClick={()=>setPage(history.page+1)}>Trang sau</button>
+    </div>
+   </div>
+  </div>
+ </section>;
+}
+
 export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;pollMs:number;config:UIConfig;readiness?:ExecutionReadinessPayload|null}){
  const [expanded,setExpanded]=useState<Set<string>>(new Set()),[ranking,setRanking]=useState<Ranking|null>(null),[rankError,setRankError]=useState<{cause:unknown}|null>(null);
  const [ackLate,setAckLate]=useState(false);
@@ -322,6 +437,8 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
       {" · WR: "}{instanceStats?.shadow_wr!=null?instanceStats.shadow_wr.toFixed(1)+"%":"N/A"}
        {" · Entries: "}{instanceStats?(instanceStats.shadow_signals??instanceStats.shadow_orders??"N/A"):"UNAVAILABLE"}{instanceStats&&" (simulated)"}</p>
       {!!instanceStats?.shadow_net_unavailable&&<p>{instanceStats.shadow_net_unavailable} kết quả Shadow chưa đủ bằng chứng PnL ròng.</p>}
+      {!!instanceStats&&!!(instanceStats.shadow_tp||instanceStats.shadow_sl||instanceStats.shadow_be||instanceStats.shadow_time||instanceStats.shadow_gap||instanceStats.shadow_expired||instanceStats.shadow_pin_changed)&&
+       <p>OUTCOMES · TP {instanceStats.shadow_tp??0} · SL {instanceStats.shadow_sl??0} · BE {instanceStats.shadow_be??0} · TIME {instanceStats.shadow_time??0} · GAP {instanceStats.shadow_gap??0} · EXPIRED {instanceStats.shadow_expired??0}{instanceStats.shadow_pin_changed?` · PIN_CHANGED ${instanceStats.shadow_pin_changed}`:""} · WR chỉ tính TP/(TP+SL+GAP)</p>}
      {owner&&<OperatingProfileEditor strategy={s} state={state!} owner={owner} onSaved={refresh}/>}
      <div className="lc-strategy-profile-block">
        <p>Hồ sơ vốn · {(s.capital_profile?.taxonomy||"original").toUpperCase()} · {PROFILE_STATES.get(s.capital_profile?.status??"UNAVAILABLE")}{s.capital_profile?.sizing_mode?" · SIZING: "+s.capital_profile.sizing_mode.toUpperCase():""}{s.capital_profile?.risk_per_trade_pct!=null?" · Rủi ro: "+s.capital_profile.risk_per_trade_pct+"%":""}</p>
@@ -349,7 +466,17 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
    </article>;
   })}</section>:null;
   })}</div>
+   {state?.stale_shadow_inventory?.state==="AVAILABLE"&&state.stale_shadow_inventory.count>0&&
+    <section className="lc-strategy-group" aria-label="Stale SHADOW scope inventory">
+     <h3 className="lc-strategy-group-title">STALE SHADOW SCOPES - INVENTORY ONLY - {state.stale_shadow_inventory.count}</h3>
+     <div className="lc-strategy-detail" role="status">
+      <p>OPEN rows from a replaced pin/config stay OPEN; read-only inventory, no close/reassign, no PnL or slot effect.</p>
+      <ul>{state.stale_shadow_inventory.items.map(item=>
+       <li key={item.scope_id+":"+item.candidate_id}>{item.symbol} - {item.instance_id} - {item.strategy_id} - {item.candidate_id} - config {item.config_fingerprint.slice(0,12)} - scope {item.scope_id.slice(0,12)} - {item.status??"OPEN"}</li>)}</ul>
+     </div>
+    </section>}
    {SHOW_PORTFOLIO_BANNER&&<PortfolioComplianceBanner pollMs={pollMs}/>}
+   <StewardPanel owner={owner} pollMs={pollMs}/>
    {rankError&&<OwnerErrorNotice error={rankError.cause} fallback="Không tải được bảng xếp hạng chiến lược."/>}
    {stateError&&<OwnerErrorNotice error={stateError.cause} fallback="Không đọc được trạng thái chiến lược; các nút điều khiển đang tạm khóa."/>}
    {error&&<OwnerErrorNotice error={error.cause} fallback={error.fallback}/>}

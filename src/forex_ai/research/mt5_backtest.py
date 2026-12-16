@@ -161,8 +161,20 @@ def run_mt5_backtest(client: MT5Client, request: BacktestRequest) -> dict[str, A
     curve: list[dict[str, Any]] = [{"time": m5.index[0].isoformat(), "equity": equity}]
     basket: dict[str, Any] | None = None
 
+    def record_curve(when: pd.Timestamp, value: float) -> None:
+        point = {"time": when.isoformat(), "equity": round(value, 2)}
+        if curve and curve[-1]["time"] == point["time"]:
+            curve[-1] = point
+        else:
+            curve.append(point)
+
+    def observe_equity(value: float) -> None:
+        nonlocal peak, max_drawdown
+        peak = max(peak, value)
+        max_drawdown = max(max_drawdown, (peak - value) / peak)
+
     def close_basket(when: pd.Timestamp, exit_price: float, reason: str) -> None:
-        nonlocal basket, equity, peak, max_drawdown, wins, losses
+        nonlocal basket, equity, wins, losses
         assert basket is not None
         pnl = sum(_profit(client, side=basket["side"], symbol=request.symbol, volume=x["volume"], entry=x["entry"], exit_price=exit_price) for x in basket["layers"])
         equity += pnl
@@ -170,11 +182,25 @@ def run_mt5_backtest(client: MT5Client, request: BacktestRequest) -> dict[str, A
             wins += 1
         else:
             losses += 1
-        peak = max(peak, equity)
-        max_drawdown = max(max_drawdown, (peak - equity) / peak)
+        observe_equity(equity)
         trades.append({"time": when.isoformat(), "side": "BUY" if basket["side"] == 1 else "SELL", "layers": len(basket["layers"]), "entry": round(basket["layers"][0]["entry"], 5), "exit": round(exit_price, 5), "volume": round(sum(x["volume"] for x in basket["layers"]), 4), "pnl": round(pnl, 2), "reason": reason})
-        curve.append({"time": when.isoformat(), "equity": round(equity, 2)})
+        record_curve(when, equity)
         basket = None
+
+    def mark_to_market(when: pd.Timestamp, bid_close: float, spread: float) -> None:
+        nonlocal basket
+        assert basket is not None
+        side = basket["side"]
+        exit_price = bid_close if side == 1 else bid_close + spread
+        unrealized = sum(_profit(client, side=side, symbol=request.symbol, volume=x["volume"], entry=x["entry"], exit_price=exit_price) for x in basket["layers"])
+        marked = equity + unrealized
+        observe_equity(marked)
+        record_curve(when, marked)
+
+    def track_open_volume() -> None:
+        nonlocal max_volume
+        assert basket is not None
+        max_volume = max(max_volume, sum(x["volume"] for x in basket["layers"]))
 
     rows = m5.reset_index()
     for index in range(1, len(rows)):
@@ -204,23 +230,26 @@ def run_mt5_backtest(client: MT5Client, request: BacktestRequest) -> dict[str, A
                     basket["next_dca"] = trigger - request.dca_step if side == 1 else trigger + request.dca_step
                     weighted = sum(x["entry"] * x["volume"] for x in basket["layers"]) / sum(x["volume"] for x in basket["layers"])
                     basket["target"] = weighted + request.dca_recovery if side == 1 else weighted - request.dca_recovery
+                    track_open_volume()
 
         hour_vn = (timestamp + pd.Timedelta(hours=7)).hour
         allowed = request.session_mode == "24_5" or 13 <= hour_vn < 22
-        if basket is not None or not allowed:
-            continue
-        previous = rows.iloc[index - 1]
-        buy = row.bias == 1 and row.rsi > request.rsi_threshold and previous.close <= previous.ema and row.close > row.ema
-        sell = row.bias == -1 and row.rsi < 100 - request.rsi_threshold and previous.close >= previous.ema and row.close < row.ema
-        side = 1 if buy else -1 if sell else 0
-        if not side:
-            continue
-        entry = float(row.close) + (spread if side == 1 else 0.0)
-        base_volume = _floor_volume(equity * target_fraction * volume_min / probe_profit, volume_min, volume_max, volume_step)
-        if base_volume <= 0:
-            continue
-        max_volume = max(max_volume, base_volume)
-        basket = {"side": side, "layers": [{"entry": entry, "volume": base_volume}], "base_volume": base_volume, "target": entry + target_move if side == 1 else entry - target_move, "hard_stop": entry - request.sl_distance if side == 1 else entry + request.sl_distance, "next_dca": entry - request.dca_step if side == 1 else entry + request.dca_step}
+        if basket is None and allowed:
+            previous = rows.iloc[index - 1]
+            buy = row.bias == 1 and row.rsi > request.rsi_threshold and previous.close <= previous.ema and row.close > row.ema
+            sell = row.bias == -1 and row.rsi < 100 - request.rsi_threshold and previous.close >= previous.ema and row.close < row.ema
+            side = 1 if buy else -1 if sell else 0
+            if side:
+                entry = float(row.close) + (spread if side == 1 else 0.0)
+                base_volume = _floor_volume(equity * target_fraction * volume_min / probe_profit, volume_min, volume_max, volume_step)
+                if base_volume > 0:
+                    basket = {"side": side, "layers": [{"entry": entry, "volume": base_volume}], "base_volume": base_volume, "target": entry + target_move if side == 1 else entry - target_move, "hard_stop": entry - request.sl_distance if side == 1 else entry + request.sl_distance, "next_dca": entry - request.dca_step if side == 1 else entry + request.dca_step}
+                    track_open_volume()
+
+        if basket is not None:
+            # Bar-close mark-to-market for equity/drawdown/curve; realized
+            # equity is only changed by close_basket.
+            mark_to_market(timestamp, float(row.close), spread)
 
     if basket:
         final_spread = float(m5["spread"].iloc[-1]) * point
@@ -231,4 +260,4 @@ def run_mt5_backtest(client: MT5Client, request: BacktestRequest) -> dict[str, A
         source = "MT5 M5 broker history (H1 OHLC derived from closed M5) + MT5 order_calc_profit"
     if history_was_limited:
         source += "; requested range exceeded terminal history, used newest available MT5 M5 bars"
-    return {"source": source, "symbol": request.symbol, "period": {"from": m5.index[0].isoformat(), "to": m5.index[-1].isoformat(), "m5_bars": len(m5), "h1_bars": len(h1), "h1_derived_from_mt5_m5": h1_is_derived, "history_limited_to_terminal_data": history_was_limited}, "contract": {key: info.get(key) for key in ("name", "currency_profit", "trade_contract_size", "trade_tick_size", "point", "volume_min", "volume_max", "volume_step")}, "metrics": {"initial_equity": request.initial_equity, "final_equity": round(equity, 2), "return_pct": round((equity / request.initial_equity - 1) * 100, 2), "trades": completed, "winrate": round(100 * wins / completed, 2) if completed else 0.0, "max_drawdown_pct": round(max_drawdown * 100, 2), "max_volume": max_volume}, "equity_curve": curve[-300:], "trades": trades[-100:]}
+    return {"source": source, "symbol": request.symbol, "period": {"from": m5.index[0].isoformat(), "to": m5.index[-1].isoformat(), "m5_bars": len(m5), "h1_bars": len(h1), "h1_derived_from_mt5_m5": h1_is_derived, "history_limited_to_terminal_data": history_was_limited}, "contract": {key: info.get(key) for key in ("name", "currency_profit", "trade_contract_size", "trade_tick_size", "point", "volume_min", "volume_max", "volume_step")}, "metrics": {"initial_equity": request.initial_equity, "final_equity": round(equity, 2), "return_pct": round((equity / request.initial_equity - 1) * 100, 2), "trades": completed, "winrate": round(100 * wins / completed, 2) if completed else 0.0, "max_drawdown_pct": round(max_drawdown * 100, 2), "max_volume": round(max_volume, 8), "max_volume_basis": "max_concurrent_open_basket_volume_including_dca_layers", "max_drawdown_basis": "marked_to_market_m5_bar_close_plus_realized_exits", "mark_to_market_limitations": "bar-close M5 mark-to-market only (no intrabar path); bid/ask approximated from each bar spread; stop wins when stop and target are both inside one bar; realized equity/PnL changes only when a basket closes; equity_curve keeps the last 300 points."}, "equity_curve": curve[-300:], "trades": trades[-100:]}

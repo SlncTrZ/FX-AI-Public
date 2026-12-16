@@ -1,10 +1,11 @@
 """Tests for Forex-AI Telegram Notification Subsystem.
-Wing: ops | Topic: notifications | Updated: 2026-12-11 10:29
+Wing: ops | Topic: notifications | Updated: 2026-12-16 21:45
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from telethon import errors
 
-from forex_ai.notifications.spooler import SpoolPayload, TelegramSpooler
+from forex_ai.notifications.spooler import TelegramSpooler
 from forex_ai.notifications.telethon_client import (
     TelegramConfig,
     TelethonNotifier,
@@ -27,7 +28,6 @@ from forex_ai.notifications.templates import (
     format_weekly_report,
 )
 from forex_ai.notifications.worker import NotificationWorker
-
 
 # ============================================================================
 # 1. TEMPLATES TESTS
@@ -276,9 +276,11 @@ def test_load_telegram_config_from_env_file(tmp_path: Path) -> None:
 
 
 def test_load_telegram_config_missing_raises() -> None:
-    with patch.dict("os.environ", {}, clear=True):
-        with pytest.raises(ValueError, match="Missing required TELEGRAM_API_ID"):
-            load_telegram_config(env_path=Path("non_existent_env_file.env"), auto_create_template=False)
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        pytest.raises(ValueError, match="Missing required TELEGRAM_API_ID"),
+    ):
+        load_telegram_config(env_path=Path("non_existent_env_file.env"), auto_create_template=False)
 
 
 def test_optional_owner_recipients_do_not_require_windows_home(tmp_path: Path) -> None:
@@ -637,3 +639,446 @@ def test_default_spool_dir_is_absolute_and_cwd_independent(
     worker = NotificationWorker(notifier=MagicMock())
     assert spooler.spool_dir == DEFAULT_SPOOL_DIR.expanduser().resolve()
     assert worker.spool_dir == spooler.spool_dir
+
+
+def _write_custom_spool_file(
+    spool_dir: Path,
+    *,
+    name: str,
+    message: str,
+    priority: int,
+    timestamp_ns: int,
+) -> Path:
+    path = spool_dir / name
+    path.write_text(
+        json.dumps(
+            {
+                "event_type": "custom",
+                "data": {"message": message},
+                "priority": priority,
+                "created_at": "2026-12-16T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert timestamp_ns > 0
+    return path
+
+
+@pytest.mark.anyio
+async def test_worker_priority_and_fifo_under_backlog_over_50(tmp_path: Path) -> None:
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    low_base_ns = time.time_ns() - 180_000_000_000
+    for index in range(60):
+        ts_ns = low_base_ns + index * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_10_custom_low{index:04d}.json",
+            message=f"low-{index:03d}",
+            priority=10,
+            timestamp_ns=ts_ns,
+        )
+    high_base_ns = low_base_ns + 400_000_000
+    for index in range(2):
+        ts_ns = high_base_ns + index * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_02_custom_high{index:04d}.json",
+            message=f"high-{index}",
+            priority=2,
+            timestamp_ns=ts_ns,
+        )
+
+    notifier = AsyncMock()
+    notifier.send_message.return_value = True
+    worker = NotificationWorker(notifier, spool_dir=spool_dir)
+
+    count = await worker.process_spool_once()
+
+    assert count == 50
+    sent = [call.kwargs["text"] for call in notifier.send_message.await_args_list]
+    assert sent[:4] == ["high-0", "high-1", "low-000", "low-001"]
+    assert sent[4:] == [f"low-{index:03d}" for index in range(2, 48)]
+    remaining = sorted(spool_dir.glob("*.json"))
+    assert len(remaining) == 12
+    assert all("_10_" in path.name for path in remaining)
+
+
+@pytest.mark.anyio
+async def test_worker_starvation_guard_reserves_oldest_item_per_tier_each_batch(
+    tmp_path: Path,
+) -> None:
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    base_ns = time.time_ns() - 120_000_000_000
+
+    for index, label in enumerate(("low-old", "low-new")):
+        ts_ns = base_ns + index * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_10_custom_{label}.json",
+            message=label,
+            priority=10,
+            timestamp_ns=ts_ns,
+        )
+    for index in range(55):
+        ts_ns = base_ns + 5_000_000 + index * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_02_custom_high{index:04d}.json",
+            message=f"high-{index:03d}",
+            priority=2,
+            timestamp_ns=ts_ns,
+        )
+
+    notifier = AsyncMock()
+    notifier.send_message.return_value = True
+    worker = NotificationWorker(notifier, spool_dir=spool_dir)
+
+    first_count = await worker.process_spool_once(limit=50)
+    first_sent = [call.kwargs["text"] for call in notifier.send_message.await_args_list]
+
+    assert first_count == 50
+    assert first_sent[:-1] == [f"high-{index:03d}" for index in range(49)]
+    assert first_sent[-1] == "low-old"
+    assert len(list(spool_dir.glob("*.json"))) == 7
+
+    second_count = await worker.process_spool_once(limit=50)
+    second_sent = [
+        call.kwargs["text"] for call in notifier.send_message.await_args_list[50:]
+    ]
+
+    assert second_count == 7
+    assert second_sent == [
+        *(f"high-{index:03d}" for index in range(49, 55)),
+        "low-new",
+    ]
+    assert list(spool_dir.glob("*.json")) == []
+
+
+@pytest.mark.anyio
+async def test_worker_overflow_fairness_limit_one_with_continuous_high_arrivals(
+    tmp_path: Path,
+) -> None:
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    base_ns = time.time_ns() - 60_000_000_000
+
+    def add_alert(cycle: int, tier: str) -> None:
+        priority = 2 if tier == "high" else 10
+        index = cycle * 2 if tier == "high" else cycle * 2 + 1
+        ts_ns = base_ns + index * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_{priority:02d}_custom_{tier}{cycle}.json",
+            message=f"{tier}-{cycle}",
+            priority=priority,
+            timestamp_ns=ts_ns,
+        )
+
+    add_alert(0, "high")
+    add_alert(0, "low")
+    notifier = AsyncMock()
+    notifier.send_message.return_value = True
+    worker = NotificationWorker(notifier, spool_dir=spool_dir)
+
+    for cycle in range(6):
+        assert await worker.process_spool_once(limit=1) == 1
+        add_alert(cycle + 1, "high")
+        add_alert(cycle + 1, "low")
+
+    sent = [call.kwargs["text"] for call in notifier.send_message.await_args_list]
+    assert sent == [
+        "high-0",
+        "low-0",
+        "high-1",
+        "low-1",
+        "high-2",
+        "low-2",
+    ]
+
+
+@pytest.mark.anyio
+async def test_worker_overflow_fairness_51_priorities_at_limit_50(
+    tmp_path: Path,
+) -> None:
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    base_ns = time.time_ns() - 120_000_000_000
+
+    for priority in range(1, 52):
+        ts_ns = base_ns + priority * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_{priority:02d}_custom_p{priority:02d}.json",
+            message=f"p{priority:02d}-0",
+            priority=priority,
+            timestamp_ns=ts_ns,
+        )
+
+    notifier = AsyncMock()
+    notifier.send_message.return_value = True
+    worker = NotificationWorker(notifier, spool_dir=spool_dir)
+
+    assert await worker.process_spool_once(limit=50) == 50
+    first_sent = [call.kwargs["text"] for call in notifier.send_message.await_args_list]
+    assert first_sent == [f"p{priority:02d}-0" for priority in range(1, 51)]
+
+    for priority in range(1, 51):
+        ts_ns = base_ns + (100 + priority) * 1_000_000
+        _write_custom_spool_file(
+            spool_dir,
+            name=f"{ts_ns}_{priority:02d}_custom_p{priority:02d}.json",
+            message=f"p{priority:02d}-1",
+            priority=priority,
+            timestamp_ns=ts_ns,
+        )
+
+    assert await worker.process_spool_once(limit=50) == 50
+    second_sent = [
+        call.kwargs["text"] for call in notifier.send_message.await_args_list[50:]
+    ]
+    assert second_sent == [
+        *(f"p{priority:02d}-1" for priority in range(1, 50)),
+        "p51-0",
+    ]
+    assert (spool_dir / f"{base_ns + (100 + 50) * 1_000_000}_50_custom_p50.json").exists()
+
+
+@pytest.mark.anyio
+async def test_worker_daemon_emits_bounded_periodic_sanitized_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from forex_ai.notifications import worker as worker_module
+
+    caplog.set_level(logging.INFO, logger="forex_ai.notifications.worker")
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    secret = "SECRET_METRIC_BODY_token=abc123"
+    (spool_dir / "metric-secret.json").write_text(
+        json.dumps(
+            {
+                "event_type": "custom",
+                "data": {"message": secret},
+                "priority": 2,
+                "target_chat_id": 987654321,
+                "created_at": "2026-12-16T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fake_now = [0.0]
+    monkeypatch.setattr(worker_module, "monotonic", lambda: fake_now[0])
+    notifier = AsyncMock()
+    worker = NotificationWorker(notifier, spool_dir=spool_dir)
+    stop_event = asyncio.Event()
+    poll_count = 0
+
+    async def fake_process_spool_once(limit: int = 50) -> int:
+        nonlocal poll_count
+        assert limit == 50
+        poll_count += 1
+        fake_now[0] += 1.0
+        if poll_count >= 7:
+            stop_event.set()
+        return 0
+
+    monkeypatch.setattr(worker, "process_spool_once", fake_process_spool_once)
+    metrics_calls = 0
+    original_metrics = worker.metrics
+
+    def counted_metrics() -> dict[str, object]:
+        nonlocal metrics_calls
+        metrics_calls += 1
+        return original_metrics()
+
+    monkeypatch.setattr(worker, "metrics", counted_metrics)
+
+    await worker.run_daemon(
+        poll_interval=0.001,
+        stop_event=stop_event,
+        metrics_interval_seconds=3.0,
+    )
+
+    assert poll_count == 7
+    assert metrics_calls == 2
+    summary_records = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "forex_ai.notifications.worker"
+        and "NotificationWorker metrics:" in record.getMessage()
+    ]
+    assert len(summary_records) == 2
+    summary_line = summary_records[0]
+    assert '"backlog": 1' in summary_line
+    assert '"due": 1' in summary_line
+    assert '"deferred": 0' in summary_line
+    assert '"priority_tiers": 1' in summary_line
+    assert "oldest_age_seconds" in summary_line
+    assert "max_delivery_latency_seconds" in summary_line
+    assert secret not in caplog.text
+    assert "metric-secret.json" not in caplog.text
+    assert "987654321" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_worker_metrics_are_content_free_and_measure_age_latency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from forex_ai.notifications import worker as worker_module
+
+    now = 2_000_000_000.0
+    monkeypatch.setattr(worker_module, "wall_time", lambda: now)
+    monkeypatch.setattr(worker_module, "monotonic", lambda: 50.0)
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    secret = "SECRET_ALERT_BODY_token=abc123"
+    old_ns = int((now - 100.0) * 1_000_000_000)
+    old_path = _write_custom_spool_file(
+        spool_dir,
+        name=f"{old_ns}_02_custom_old.json",
+        message=secret,
+        priority=2,
+        timestamp_ns=old_ns,
+    )
+    new_ns = int((now - 20.0) * 1_000_000_000)
+    _write_custom_spool_file(
+        spool_dir,
+        name=f"{new_ns}_10_custom_new.json",
+        message="newer",
+        priority=10,
+        timestamp_ns=new_ns,
+    )
+
+    notifier = AsyncMock()
+    notifier.send_message.return_value = True
+    worker = NotificationWorker(notifier, spool_dir=spool_dir)
+
+    before = worker.metrics()
+    assert before["backlog"] == 2
+    assert before["due"] == 2
+    assert before["deferred"] == 0
+    assert before["backlog_by_priority"] == {"2": 1, "10": 1}
+    assert before["oldest_age_seconds"] == pytest.approx(100.0)
+    assert before["average_age_seconds"] == pytest.approx(60.0)
+    assert before["delivered_total"] == 0
+    assert before["failed_total"] == 0
+    assert before["last_delivery_latency_seconds"] is None
+    assert before["max_delivery_latency_seconds"] is None
+    rendered_before = json.dumps(before)
+    assert secret not in rendered_before
+    assert "custom_old" not in rendered_before
+
+    assert await worker.process_one(old_path) is True
+
+    after = worker.metrics()
+    assert after["backlog"] == 1
+    assert after["delivered_total"] == 1
+    assert after["last_delivery_latency_seconds"] == pytest.approx(100.0)
+    assert after["max_delivery_latency_seconds"] == pytest.approx(100.0)
+    assert secret not in json.dumps(after)
+
+
+@pytest.mark.anyio
+async def test_worker_dispatch_exception_retries_safely_and_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from forex_ai.notifications import worker as worker_module
+
+    now = 100.0
+    monkeypatch.setattr(worker_module, "monotonic", lambda: now)
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    spool_file = spool_dir / "important.json"
+    spool_file.write_text(
+        json.dumps(
+            {
+                "event_type": "custom",
+                "data": {"message": "SECRET_PAYLOAD"},
+                "priority": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    notifier = AsyncMock()
+    notifier.send_message = AsyncMock(side_effect=RuntimeError("SECRET_EXCEPTION_TOKEN"))
+    worker = NotificationWorker(notifier, spool_dir=spool_dir, max_file_retries=2)
+
+    assert await worker.process_one(spool_file) is False
+    assert spool_file.exists()
+    assert notifier.send_message.await_count == 1
+    assert worker.metrics()["deferred"] == 1
+    assert "SECRET_PAYLOAD" not in caplog.text
+    assert "SECRET_EXCEPTION_TOKEN" not in caplog.text
+
+    now += 1.9
+    assert await worker.process_one(spool_file) is False
+    assert notifier.send_message.await_count == 1
+
+    now += 0.1
+    assert await worker.process_one(spool_file) is False
+    assert notifier.send_message.await_count == 2
+    assert not spool_file.exists()
+    assert (worker.failed_dir / spool_file.name).exists()
+    metrics = worker.metrics()
+    assert metrics["backlog"] == 0
+    assert metrics["deferred"] == 0
+    assert metrics["failed_total"] == 1
+
+
+@pytest.mark.anyio
+async def test_worker_retry_backoff_does_not_block_other_due_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from forex_ai.notifications import worker as worker_module
+
+    now = 2_000_000_000.0
+    monkeypatch.setattr(worker_module, "wall_time", lambda: now)
+    monkeypatch.setattr(worker_module, "monotonic", lambda: now)
+    spool_dir = tmp_path / "spool"
+    spool_dir.mkdir()
+    high_ns = int((now - 10.0) * 1_000_000_000)
+    low_ns = int((now - 5.0) * 1_000_000_000)
+    _write_custom_spool_file(
+        spool_dir,
+        name=f"{high_ns}_02_custom_high.json",
+        message="high-retry",
+        priority=2,
+        timestamp_ns=high_ns,
+    )
+    _write_custom_spool_file(
+        spool_dir,
+        name=f"{low_ns}_10_custom_low.json",
+        message="low-due",
+        priority=10,
+        timestamp_ns=low_ns,
+    )
+
+    notifier = AsyncMock()
+    notifier.send_message = AsyncMock(
+        side_effect=[RuntimeError("SECRET_FAILURE"), True, True]
+    )
+    worker = NotificationWorker(notifier, spool_dir=spool_dir, max_file_retries=3)
+
+    assert await worker.process_spool_once(limit=1) == 0
+    assert worker.metrics()["deferred"] == 1
+
+    assert await worker.process_spool_once(limit=1) == 1
+    assert [call.kwargs["text"] for call in notifier.send_message.await_args_list] == [
+        "high-retry",
+        "low-due",
+    ]
+
+    now += 2.0
+    assert await worker.process_spool_once(limit=1) == 1
+    assert [call.kwargs["text"] for call in notifier.send_message.await_args_list] == [
+        "high-retry",
+        "low-due",
+        "high-retry",
+    ]
+    metrics = worker.metrics()
+    assert metrics["backlog"] == 0
+    assert metrics["delivered_total"] == 2
+    assert metrics["failed_total"] == 0

@@ -81,7 +81,8 @@ def read_shadow_comparison_from_journal(
     records = []
     for row in rows:
         raw_status = str(row["status"] or "").upper()
-        mapped_status = "CLOSED" if raw_status in ("CLOSED_TP", "CLOSED_SL", "CLOSED_BE", "CLOSED_TIME", "EXPIRED", "CLOSED") else raw_status
+        mapped_status = "CLOSED" if raw_status in ("CLOSED_TP", "CLOSED_SL", "CLOSED_BE", "CLOSED_TIME",
+                                                   "CLOSED_GAP", "CLOSED_PIN_CHANGED", "EXPIRED", "CLOSED") else raw_status
         admitted = row["managed_admitted"]
         records.append({
             "candidate_id": row["candidate_id"],
@@ -113,6 +114,8 @@ def _summarize(rows: list[Mapping[str, Any]]) -> dict[str, Any]:
         "net_simulated_pnl": float(net_pnl) if net_pnl is not None else None,
         "win_rate_pct": win_rate,
         "simulated_only": True,
+        "execution_scope": "VIRTUAL_SHADOW_ONLY",
+        "broker_outcomes_included": False,
     }
 
 
@@ -141,4 +144,7 @@ def compare_shadow_cohorts(records: Iterable[Mapping[str, Any]]) -> dict[str, An
         "admission_unverified": _summarize(unknown_rows),
         "cohort_isolation_verified": True,
         "real_send_count": 0,
+        "execution_scope": "VIRTUAL_SHADOW_ONLY",
+        "broker_outcomes_included": False,
+        "label": "SHADOW_VIRTUAL_ONLY_BROKER_SEPARATED",
     }

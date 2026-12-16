@@ -177,7 +177,14 @@ def sync_trades_from_deals(db_path) -> int:
 
             magic = first_entry["magic"]
             has_reversal = any(d["entry"] == 2 for d in deals)
-            source_mode = "mixed" if has_reversal else ("system" if magic == 260904 else "manual")
+            # Attribute the whole position from every deal, not just the first
+            # entry: a manual partial close/exit on a system position (or an
+            # automated exit on a manual entry) makes the outcome mixed.
+            origins = {"system" if d["magic"] == 260904 else "manual" for d in deals}
+            if has_reversal or len(origins) > 1:
+                source_mode = "mixed"
+            else:
+                source_mode = next(iter(origins))
 
             payload = {
                 "deals_sha256": evidence_hash,

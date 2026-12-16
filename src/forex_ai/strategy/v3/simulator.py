@@ -8,19 +8,160 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from forex_ai.journal.db import read_session, session, write_session
+from forex_ai.journal.db import log_audit_event, read_session, session, write_session
 from forex_ai.mt5.contracts import SymbolContract
 from forex_ai.strategy.contracts import CandidateEnvelope, Candle
 from forex_ai.strategy.partial_reduction import volume_on_grid
 
 UTC = timezone.utc
+TERMINAL_SHADOW_STATUSES = frozenset({
+    "CLOSED_TP", "CLOSED_SL", "CLOSED_BE", "CLOSED_TIME", "CLOSED_GAP",
+    "EXPIRED", "CLOSED_PIN_CHANGED",
+})
+PROTECTED_STOP_STATUSES = frozenset({"CLOSED_SL", "CLOSED_GAP", "CLOSED_BE", "EXPIRED"})
+
+
+def scope_id_for(account_fingerprint: str, instance_id: str,
+                 config_fingerprint: str, decision_timeframe: str) -> str:
+    """Stable SHADOW scope identity: account + instance + config pin + timeframe."""
+    return hashlib.sha256(json.dumps(
+        (account_fingerprint, instance_id, config_fingerprint, decision_timeframe)
+    ).encode()).hexdigest()
+
+
+def _stale_shadow_rows(
+    con,
+    *,
+    account_fingerprint: str,
+    known_scopes: Iterable[tuple[str, str, str]],
+    include_absent_instances: bool,
+) -> list[Any]:
+    """Read-only selection of OPEN rows bound to a replaced pin/scope."""
+    from forex_ai.strategy.config import VALID_TIMEFRAMES
+
+    scopes = tuple(known_scopes)
+    valid = {
+        scope_id_for(account_fingerprint, instance_id, config_fingerprint, timeframe)
+        for instance_id, config_fingerprint, timeframe in scopes
+    }
+    known_instances = {instance_id for instance_id, _, _ in scopes}
+    rows = con.execute(
+        "SELECT candidate_id, instance_id, strategy_id, symbol, config_fingerprint, scope_id "
+        "FROM shadow_simulated_trades_v1 WHERE status='OPEN' ORDER BY scope_id, candidate_id"
+    ).fetchall()
+    stale: list[Any] = []
+    for row in rows:
+        scope = row["scope_id"]
+        if scope in valid:
+            continue
+        if not include_absent_instances and row["instance_id"] not in known_instances:
+            continue
+        if not any(
+            scope_id_for(account_fingerprint, row["instance_id"],
+                         row["config_fingerprint"], timeframe) == scope
+            for timeframe in VALID_TIMEFRAMES
+        ):
+            continue
+        stale.append(row)
+    return stale
+
+
+def inventory_stale_shadow_scopes(
+    db_path: Path,
+    *,
+    account_fingerprint: str,
+    known_scopes: Iterable[tuple[str, str, str]],
+    include_absent_instances: bool = True,
+) -> list[dict[str, Any]]:
+    """Report OPEN SHADOW scopes replaced by a pin/config change without mutating rows."""
+    path = Path(db_path)
+    if not path.is_file():
+        return []
+    with read_session(path) as con:
+        if con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadow_simulated_trades_v1'"
+        ).fetchone() is None:
+            return []
+        rows = _stale_shadow_rows(
+            con, account_fingerprint=account_fingerprint, known_scopes=known_scopes,
+            include_absent_instances=include_absent_instances,
+        )
+    return [{
+        "candidate_id": row["candidate_id"],
+        "instance_id": row["instance_id"],
+        "strategy_id": row["strategy_id"],
+        "symbol": row["symbol"],
+        "config_fingerprint": row["config_fingerprint"],
+        "scope_id": row["scope_id"],
+        "status": "OPEN",
+    } for row in rows]
+
+
+STALE_INVENTORY_EVENT = "SHADOW_STALE_SCOPE_INVENTORY"
+
+
+def record_stale_shadow_scope_inventory(
+    db_path: Path,
+    *,
+    account_fingerprint: str,
+    known_scopes: Iterable[tuple[str, str, str]],
+    include_absent_instances: bool = True,
+) -> list[dict[str, Any]]:
+    """Audit stale OPEN SHADOW scopes read-only and idempotently.
+
+    A replaced pin/config scope must not rebind an old virtual position and
+    must not close or reassign it automatically. Stale rows stay OPEN and are
+    reported as inventory only; one audit record per account/scope/candidate
+    is written, and repeated scans never duplicate it or mutate the position.
+    """
+    path = Path(db_path)
+    inventory = inventory_stale_shadow_scopes(
+        path, account_fingerprint=account_fingerprint, known_scopes=known_scopes,
+        include_absent_instances=include_absent_instances,
+    )
+    if not inventory or not path.is_file():
+        return inventory
+    entity_ids = [f"{item['scope_id']}:{item['candidate_id']}" for item in inventory]
+    with read_session(path) as con:
+        if con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_events'"
+        ).fetchone() is None:
+            return inventory
+        placeholders = ",".join("?" for _ in entity_ids)
+        existing = {
+            row["entity_id"] for row in con.execute(
+                f"SELECT entity_id FROM audit_events WHERE event_type=? AND entity_id IN ({placeholders})",
+                (STALE_INVENTORY_EVENT, *entity_ids),
+            )
+        }
+    for item, entity_id in zip(inventory, entity_ids):
+        if entity_id in existing:
+            continue
+        log_audit_event(
+            path,
+            event_type=STALE_INVENTORY_EVENT,
+            source="shadow_simulator",
+            symbol=item["symbol"],
+            entity_id=entity_id,
+            payload={
+                **item,
+                "status": "OPEN",
+                "reason": "SHADOW_PIN_OR_SCOPE_CHANGED",
+                "read_only": True,
+                "intervenes_positions": False,
+                "intervenes_risk": False,
+                "affects_pnl_or_slots": False,
+            },
+        )
+    return inventory
 
 
 @dataclass(frozen=True)
@@ -60,7 +201,11 @@ class ShadowSimulator:
         if any(scope) and not all(scope):
             raise ValueError("SHADOW_SCOPE_INCOMPLETE")
         self.scope = scope
-        self.scope_id = hashlib.sha256(json.dumps(scope).encode()).hexdigest() if all(scope) else None
+        self.scope_id = (
+            scope_id_for(account_fingerprint, instance_id, config_fingerprint, decision_timeframe)
+            if account_fingerprint and instance_id and config_fingerprint and decision_timeframe
+            else None
+        )
         if exit_planner is not None and not (self.scope_id and strategy_id and callable(exit_planner)):
             raise ValueError('SHADOW_EXIT_SCOPE_REQUIRED')
         self.exit_planner = exit_planner
@@ -240,7 +385,7 @@ class ShadowSimulator:
             if step["filled_at_utc"] is None:
                 # SL/expiry wins when intrabar order is not known. If TP wins,
                 # only thresholds at or before the TP can precede it.
-                if status in {"CLOSED_SL", "CLOSED_BE", "EXPIRED"}:
+                if status in PROTECTED_STOP_STATUSES:
                     continue
                 if status == "CLOSED_TP" and exit_price is not None:
                     extreme = Decimal(str(exit_price))
@@ -264,8 +409,8 @@ class ShadowSimulator:
             if all(value.is_finite() for value in values):
                 value = float(sum(values, Decimal(0)))
                 return value if math.isfinite(value) else None
-        except Exception:
-            pass  # Calculator failure is unavailable evidence, not zero PnL.
+        except Exception:  # noqa: BLE001, S110 - unavailable evidence, not zero PnL
+            pass
         return None
 
     def update_virtual_positions(
@@ -322,11 +467,17 @@ class ShadowSimulator:
             if planner is None and expires_at and now_utc >= datetime.fromisoformat(expires_at):
                 status, close_price = "EXPIRED", current_candle.close
             elif (current_candle.low <= sl if side == "BUY" else current_candle.high >= sl):
-                status, close_price = ("CLOSED_BE" if sl == entry else "CLOSED_SL"), sl
-                if sl != initial_sl:
-                    close_price = min(sl, current_candle.open) if side == 'BUY' else max(sl, current_candle.open)
-                    if close_price != entry:
-                        status = 'CLOSED_SL'
+                # Gap rule applies to every stop, including the initial SL:
+                # if the bar opens beyond the stop, the fill is the worse open.
+                gap_fill = (min(sl, current_candle.open) if side == "BUY"
+                            else max(sl, current_candle.open))
+                close_price = gap_fill
+                if gap_fill != sl:
+                    status = "CLOSED_GAP"
+                elif sl == entry:
+                    status = "CLOSED_BE"
+                else:
+                    status = "CLOSED_SL"
             elif (current_candle.high >= tp if side == "BUY" else current_candle.low <= tp):
                 status, close_price = "CLOSED_TP", tp
             elif planner is not None:
@@ -467,7 +618,17 @@ class ShadowSimulator:
         self,
         instance_id: str | None = None,
     ) -> dict[str, Any]:
-        """Aggregate virtual trade metrics for SHADOW reporting."""
+        """Aggregate virtual trade metrics for SHADOW reporting.
+
+        Outcome buckets are disjoint: TP, SL, BE, TIME, GAP, EXPIRED and
+        CLOSED_PIN_CHANGED (written only by the explicit offline operator
+        migration, never by scans). Stale OPEN rows are excluded from closed
+        stats and remain inventory only. Win rate uses directional outcomes
+        only (TP / (TP + SL + GAP)); BE, TIME, EXPIRED and pin-changed rows
+        are reported separately and never counted as losses or winners. Net
+        PnL remains unavailable unless every terminal row has explicit net
+        evidence (costs are never invented).
+        """
         with session(self.db_path) as con:
             query = f"SELECT status, pnl_net FROM {self.table} WHERE status != 'OPEN'"
             params: tuple = ()
@@ -483,23 +644,46 @@ class ShadowSimulator:
                 params += (instance_id,)
 
             rows = con.execute(query, params).fetchall()
+            counts = Counter(r["status"] for r in rows)
             closed_trades = len(rows)
-            wins = sum(1 for r in rows if r["status"] == "CLOSED_TP")
-            losses = sum(1 for r in rows if r["status"] == "CLOSED_SL")
+            tp = counts["CLOSED_TP"]
+            sl = counts["CLOSED_SL"]
+            gap = counts["CLOSED_GAP"]
+            breakeven = counts["CLOSED_BE"]
+            timed = counts["CLOSED_TIME"]
+            expired = counts["EXPIRED"]
+            pin_changed = counts["CLOSED_PIN_CHANGED"]
+            wins = tp
+            losses = sl + gap
+            directional = wins + losses
             financial_available = bool(rows) and all(r["pnl_net"] is not None for r in rows)
             total_net_pnl = sum(float(r["pnl_net"]) for r in rows) if financial_available else None
-            win_rate = round(wins * 100.0 / closed_trades, 2) if closed_trades > 0 else 0.0
+            net_unavailable = sum(1 for r in rows if r["pnl_net"] is None)
+            win_rate = round(wins * 100.0 / directional, 2) if directional > 0 else None
 
             return {
                 "source": "forex_ai_v3_shadow_simulation",
                 "classification": "HYPOTHETICAL",
+                "execution_scope": "VIRTUAL_SHADOW_ONLY",
+                "broker_outcomes_included": False,
                 "simulation_state": "UNAVAILABLE" if unavailable else "AVAILABLE",
                 "unavailable_reason": unavailable,
                 "instance_id": instance_id,
                 "closed_trades": closed_trades,
+                "directional_trades": directional,
                 "wins": wins,
                 "losses": losses,
+                "breakeven": breakeven,
+                "timed": timed,
+                "gap_stops": gap,
+                "expired": expired,
+                "pin_changed": pin_changed,
+                "buckets": {
+                    "TP": tp, "SL": sl, "BE": breakeven, "TIME": timed,
+                    "GAP": gap, "EXPIRED": expired, "PIN_CHANGED": pin_changed,
+                },
                 "win_rate": win_rate,
                 "total_net_pnl": round(total_net_pnl, 2) if total_net_pnl is not None else None,
+                "net_pnl_unavailable_rows": net_unavailable,
                 "financial_state": "AVAILABLE" if financial_available else "UNAVAILABLE",
             }

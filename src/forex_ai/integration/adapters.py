@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable, Mapping
 
 from forex_ai.mt5.contracts import AccountSnapshot, Bar, BrokerPosition, SymbolContract, TickSnapshot
@@ -11,17 +11,32 @@ from forex_ai.risk.broker_engine import CandidateInput, ExistingPosition
 from forex_ai.strategy.contracts import Candle, CandidateEnvelope, MarketSnapshot, TimeframeSnapshot
 
 _BROKER_OFFSET_ENV = "FOREX_AI_BROKER_UTC_OFFSET_SECONDS"
+_MAX_TICK_TIME_MSC = 253_402_300_799_999  # 9999-12-31T23:59:59.999Z; overflow fails closed.
 
 
-def broker_utc_offset_seconds() -> int:
+def quote_prices_valid(bid: Any, ask: Any) -> bool:
+    """Both quote sides must be finite, strictly positive, and not crossed."""
+    try:
+        bid_value = Decimal(str(bid))
+        ask_value = Decimal(str(ask))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    return (
+        bid_value.is_finite() and ask_value.is_finite()
+        and bid_value > 0 and ask_value > 0 and bid_value <= ask_value
+    )
+
+
+def broker_utc_offset_seconds(account_fingerprint: str | None = None) -> int:
     """Broker server-time offset from UTC, e.g. 7200 for a GMT+2 server.
 
     MT5 stamps ticks and bars in server time; FX-AI stores and evaluates UTC.
     Explicit ``FOREX_AI_BROKER_UTC_OFFSET_SECONDS`` takes precedence when set
     (tests / emergency override). Otherwise reads the shared account-scoped
     verified offset from ``broker-clock.json`` so all running, restarted, new,
-    and timer workers stay synchronized. Unverified or invalid values fail
-    closed to 0 (explicit UTC assumption).
+    and timer workers stay synchronized. When ``account_fingerprint`` is given,
+    only that account's verified offset is used. Unverified or invalid values
+    fail closed to 0 (explicit UTC assumption).
     """
     raw = (os.getenv(_BROKER_OFFSET_ENV) or "").strip()
     if raw:
@@ -32,7 +47,7 @@ def broker_utc_offset_seconds() -> int:
         return value if -14 * 3600 <= value <= 14 * 3600 else 0
     from forex_ai.mt5.broker_clock import resolve_verified_broker_offset_seconds
 
-    verified = resolve_verified_broker_offset_seconds()
+    verified = resolve_verified_broker_offset_seconds(account_fingerprint=account_fingerprint)
     return verified if verified is not None else 0
 
 
@@ -87,24 +102,36 @@ def symbol_contract(
     )
 
 
-def raw_tick_time_msc(raw: Mapping[str, Any] | None) -> int:
+def raw_tick_time_msc(raw: Mapping[str, Any] | None, *, account_fingerprint: str | None = None) -> int:
     """Normalize a raw MT5 tick timestamp to UTC epoch milliseconds."""
     if not raw:
         return 0
     time_msc = raw.get("time_msc")
     if time_msc is None and raw.get("time") is not None:
-        time_msc = int(raw["time"]) * 1000
-    if time_msc is None or int(time_msc) <= 0:
+        try:
+            time_msc = int(raw["time"]) * 1000
+        except (OverflowError, TypeError, ValueError):
+            return 0
+    try:
+        timestamp = int(time_msc) if time_msc is not None else 0
+    except (OverflowError, TypeError, ValueError):
         return 0
-    return int(time_msc) - broker_utc_offset_seconds() * 1000
+    if timestamp <= 0 or timestamp > _MAX_TICK_TIME_MSC:
+        return 0
+    offset_s = (broker_utc_offset_seconds() if account_fingerprint is None
+                else broker_utc_offset_seconds(account_fingerprint))
+    return timestamp - offset_s * 1000
 
 
-def tick_snapshot(raw: Mapping[str, Any], *, symbol: str, captured_at_utc: datetime) -> TickSnapshot:
+def tick_snapshot(
+    raw: Mapping[str, Any], *, symbol: str, captured_at_utc: datetime,
+    account_fingerprint: str | None = None,
+) -> TickSnapshot:
     return TickSnapshot(
         symbol=symbol,
         bid=float(raw["bid"]),
         ask=float(raw["ask"]),
-        time_msc=raw_tick_time_msc(raw),
+        time_msc=raw_tick_time_msc(raw, account_fingerprint=account_fingerprint),
         captured_at_utc=captured_at_utc,
     )
 

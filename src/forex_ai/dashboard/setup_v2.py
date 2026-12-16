@@ -530,53 +530,14 @@ def _symbol_candidates_by_base(conn: Any) -> dict[str, list[str]]:
 
 def _read_terminal_trade_allowed(conn: Any) -> bool | None:
     """Safely read MT5 terminal_info().trade_allowed without throwing."""
-    try:
-        mt5_mod = getattr(conn, "mt5", None) or getattr(conn, "_mt5", None)
-        getter = getattr(conn, "terminal_info", None) or getattr(mt5_mod, "terminal_info", None)
-        if callable(getter):
-            info = getter()
-            if info is not None:
-                val = info.get("trade_allowed") if isinstance(info, Mapping) else getattr(info, "trade_allowed", None)
-                if isinstance(val, bool):
-                    return val
-    except Exception:
-        pass
-    return None
-
-
-def _toggle_mt5_algo_trading_window(*, toggle_fn: Callable[[], None] | None = None) -> None:
-    """Send Ctrl+E to the active MT5 window inside forex-mt5 container."""
-    if toggle_fn is not None:
-        toggle_fn()
-        return
-    if not _is_windows() and shutil.which("docker"):
-        cmd = (
-            'WID=$(xdotool search --onlyvisible --class "terminal64.exe" 2>/dev/null | head -n1); '
-            '[ -z "$WID" ] && WID=$(xdotool search --onlyvisible --name "MetaTrader|MT5|Demo Account|Real Account|Exness" 2>/dev/null | head -n1); '
-            '[ -z "$WID" ] && WID=$(xdotool search --onlyvisible --name "." 2>/dev/null | head -n1); '
-            '[ -n "$WID" ] && xdotool windowfocus "$WID" && xdotool key --clearmodifiers ctrl+e'
-        )
-        subprocess.run(
-            ["docker", "exec", "-e", "DISPLAY=:0", "forex-mt5", "sh", "-c", cmd],
-            capture_output=True,
-            text=True,
-            timeout=6,
-            check=False,
-        )
+    from forex_ai.mt5.algo_trading import read_terminal_trade_allowed
+    return read_terminal_trade_allowed(conn)
 
 
 def _ensure_mt5_algo_trading(conn: Any, *, enable_fn: Callable[[], None] | None = None) -> bool | None:
-    """Ensure MT5 terminal Algo Trading is ON after bind/switch; returns observed state."""
-    current = _read_terminal_trade_allowed(conn)
-    if current is not False:
-        return current
-    try:
-        _toggle_mt5_algo_trading_window(toggle_fn=enable_fn)
-        import time
-        time.sleep(0.6)
-    except Exception:
-        pass
-    return _read_terminal_trade_allowed(conn)
+    """Read/ensure MT5 Algo state after bind/switch; external is read-only."""
+    from forex_ai.mt5.algo_trading import ensure_algo_trading_on
+    return ensure_algo_trading_on(conn, toggle_fn=enable_fn)
 
 
 def set_mt5_algo_trading_from_owner(
@@ -599,18 +560,12 @@ def set_mt5_algo_trading_from_owner(
             raise SetupDenied("MT5_NOT_CONNECTED", 503)
         own_conn = True
     try:
-        current = _read_terminal_trade_allowed(conn)
-        if current is None:
-            raise SetupDenied("MT5_TERMINAL_INFO_UNAVAILABLE", 503)
-        if current == desired:
-            return {"algo_trading": current, "changed": False}
-        _toggle_mt5_algo_trading_window(toggle_fn=toggle_fn)
-        import time
-        time.sleep(0.6)
-        after = _read_terminal_trade_allowed(conn)
-        if after != desired:
-            raise SetupDenied("MT5_ALGO_TRADING_TOGGLE_FAILED", 409)
-        return {"algo_trading": after, "changed": True}
+        from forex_ai.mt5.algo_trading import AlgoTradingError, toggle_algo_trading
+        try:
+            after, changed = toggle_algo_trading(conn, desired, toggle_fn=toggle_fn)
+        except AlgoTradingError as exc:
+            raise SetupDenied(exc.reason, exc.status) from exc
+        return {"algo_trading": after, "changed": changed}
     finally:
         if own_conn:
             conn.close()

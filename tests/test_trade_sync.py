@@ -1,7 +1,8 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
-from forex_ai.journal.db import connect
+
+from forex_ai.journal.db import connect, initialize
 from forex_ai.journal.trade_sync import sync_trades_from_deals
 
 
@@ -191,3 +192,65 @@ def test_reversal_reopens_position_and_only_settles_when_flat(tmp_path):
         invalid = con.execute("SELECT * FROM trades").fetchone()
         assert invalid["net_pnl"] is None and invalid["close_time"] is None
         assert json.loads(invalid["payload_json"])["position_lifecycle"] == "INCOMPLETE_DEAL_HISTORY"
+
+
+def test_mixed_magic_manual_partial_close_is_mixed_with_realized_accounting(tmp_path):
+    db = tmp_path / "journal.db"
+    initialize(db)
+    base = int(datetime(2026, 11, 5, tzinfo=UTC).timestamp())
+
+    def deal(ticket, entry, side, volume, price, profit, magic):
+        with connect(db) as con:
+            con.execute(
+                """INSERT INTO mt5_deals
+                   (ticket,position_id,symbol,time,time_msc,type,entry,volume,
+                    price,profit,commission,swap,fee,magic,comment,raw_json)
+                   VALUES (?,201,'XAUUSD',?,?,?,?,?,?,?,0,0,0,?,'test','{}')""",
+                (ticket, base + ticket, (base + ticket) * 1000, side, entry,
+                 volume, price, profit, magic),
+            )
+
+    deal(1, 0, 0, 1.0, 100.0, 0.0, 260904)  # system entry
+    deal(2, 1, 1, 0.4, 105.0, 4.0, 0)       # manual partial close
+    deal(3, 1, 1, 0.6, 110.0, 7.0, 260904)  # system closes remainder
+    assert sync_trades_from_deals(db) == 1
+    with connect(db) as con:
+        row = con.execute("SELECT * FROM trades WHERE mt5_position_id=201").fetchone()
+        assert row is not None
+        assert row["source_mode"] == "mixed"
+        assert row["volume"] == 1.0
+        assert row["entry_price"] == 100.0
+        assert row["gross_pnl"] == 11.0
+        assert row["net_pnl"] == 11.0
+        assert row["close_time"] is not None
+
+
+def test_mixed_magic_preserves_pure_system_and_manual_modes(tmp_path):
+    db = tmp_path / "journal.db"
+    initialize(db)
+    base = int(datetime(2026, 11, 5, tzinfo=UTC).timestamp())
+
+    def deal(position_id, ticket, entry, side, volume, price, profit, magic):
+        with connect(db) as con:
+            con.execute(
+                """INSERT INTO mt5_deals
+                   (ticket,position_id,symbol,time,time_msc,type,entry,volume,
+                    price,profit,commission,swap,fee,magic,comment,raw_json)
+                   VALUES (?,?,'XAUUSD',?,?,?,?,?,?,?,0,0,0,?,'test','{}')""",
+                (ticket, position_id, base + ticket, (base + ticket) * 1000,
+                 side, entry, volume, price, profit, magic),
+            )
+
+    # Manual entry + system exit is mixed in the other magic direction.
+    deal(202, 1, 0, 0, 1.0, 100.0, 0.0, 0)
+    deal(202, 2, 1, 1, 1.0, 105.0, 5.0, 260904)
+    # Pure origins remain distinguishable so experience memory can filter system.
+    deal(203, 3, 0, 0, 1.0, 100.0, 0.0, 260904)
+    deal(203, 4, 1, 1, 1.0, 104.0, 4.0, 260904)
+    deal(204, 5, 0, 0, 1.0, 100.0, 0.0, 0)
+    deal(204, 6, 1, 1, 1.0, 103.0, 3.0, 0)
+
+    assert sync_trades_from_deals(db) == 3
+    with connect(db) as con:
+        modes = dict(con.execute("SELECT mt5_position_id, source_mode FROM trades").fetchall())
+    assert modes == {202: "mixed", 203: "system", 204: "manual"}

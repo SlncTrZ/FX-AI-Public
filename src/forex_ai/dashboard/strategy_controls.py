@@ -376,6 +376,44 @@ def _capital_account_evidence(con, *, now: datetime) -> tuple[dict | None, str |
     return {"account_fingerprint":fp,"currency":identity["currency"],"mappings":mappings},None
 
 
+def _stale_shadow_inventory_projection(db, snapshot, *, account_context, account_reason):
+    """Read-only dashboard projection of stale OPEN SHADOW scopes.
+
+    Inventory is scoped to the verified current account and the active +
+    retained inactive configuration. It never closes, reassigns or values a
+    position and never writes audit events from the dashboard read path.
+    """
+    base = {
+        "read_only": True,
+        "policy": "INVENTORY_ONLY_NO_CLOSE_OR_REASSIGN",
+        "state": "UNAVAILABLE",
+        "reason": None,
+        "count": 0,
+        "items": [],
+    }
+    if account_context is None:
+        return {**base, "reason": account_reason or "ACCOUNT_IDENTITY_UNAVAILABLE"}
+    configs = [spec.config for spec in snapshot.strategies.values()]
+    configs.extend(record.spec.config for record in snapshot.inactive_instances.values())
+    known_scopes = [
+        (cfg.resolved_instance_id, cfg.fingerprint,
+         str(cfg.parameters.get("decision_timeframe", "M15")))
+        for cfg in configs
+    ]
+    try:
+        from forex_ai.strategy.v3.simulator import inventory_stale_shadow_scopes
+
+        items = inventory_stale_shadow_scopes(
+            Path(db),
+            account_fingerprint=account_context["account_fingerprint"],
+            known_scopes=known_scopes,
+            include_absent_instances=True,
+        )
+    except (sqlite3.Error, OSError, ValueError):
+        return {**base, "reason": "STALE_SHADOW_INVENTORY_UNAVAILABLE"}
+    return {**base, "state": "AVAILABLE", "count": len(items), "items": items}
+
+
 def _capital_profile_projection(config, op_raw, *, account_context, account_reason, revision, acknowledged,
                                 financial_receipts, now):
     """Saved preview and worker-acknowledged effective profile are distinct."""
@@ -773,6 +811,8 @@ def read_strategy_controls(*, db_path: Path | None = None, path: Path | None = N
         "entries_allowed_by_control": bool(entry_control),
         "strategies": strategies_out,
         "package_catalog": _package_catalog_projection(snapshot, acknowledged=acknowledged),
+        "stale_shadow_inventory": _stale_shadow_inventory_projection(
+            db, snapshot, account_context=account_context, account_reason=account_reason),
     }
 
 

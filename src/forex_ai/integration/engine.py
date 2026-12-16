@@ -338,7 +338,7 @@ class DecisionOrchestrator:
         strategies: tuple[StrategyBinding, ...] | None = None,
         provider: DecisionProviderProtocol | None = None,
         risk_profile_for_symbol: Callable[..., RiskProfile] | None = None,
-        inactive_shadow_configs: tuple[StrategyConfig, ...] = (),
+        inactive_shadow_configs: tuple[StrategyConfig, ...] | None = None,
     ):
         self.db_path = db_path
         self.risk_profile = risk_profile
@@ -346,7 +346,8 @@ class DecisionOrchestrator:
         # None binds the bundled package config; an explicit catalog is authoritative.
         self.strategies = (production_strategy_bindings(bundled_strategy_snapshot())
                            if strategies is None else strategies)
-        self.inactive_shadow_configs = inactive_shadow_configs
+        self._scope_universe_complete = inactive_shadow_configs is not None
+        self.inactive_shadow_configs = tuple(inactive_shadow_configs or ())
         self.missed_tracker = MissedSetupTracker(db_path)
         self.evaluation_queue = D3EvaluationQueue(db_path, model_id=observation_model_id())
         self.provider = provider
@@ -552,6 +553,33 @@ class DecisionOrchestrator:
         else:
             self.missed_tracker.sizing_context = None
         persist_safety_snapshot(self.db_path, safety)
+        # Inventory stale SHADOW scopes read-only before any replay/opening.
+        # A pin or config change must not rebind old OPEN rows to the new
+        # configuration. Inventory never closes or reassigns positions.
+        try:
+            from forex_ai.strategy.v3.simulator import (
+                record_stale_shadow_scope_inventory,
+            )
+            known_scopes = [
+                (cfg.resolved_instance_id, cfg.fingerprint,
+                 str(cfg.parameters.get("decision_timeframe", "M15")))
+                for cfg in (*[binding.config for binding in self.strategies],
+                            *self.inactive_shadow_configs)
+            ]
+            record_stale_shadow_scope_inventory(
+                self.db_path,
+                account_fingerprint=account.identity_fingerprint,
+                known_scopes=known_scopes,
+                include_absent_instances=self._scope_universe_complete,
+            )
+        except Exception as exc:  # noqa: BLE001 - simulator must not break a scan
+            log_audit_event(
+                self.db_path,
+                event_type="SHADOW_STALE_SCOPE_INVENTORY_FAILED",
+                source="decision_engine",
+                symbol=market.symbol,
+                payload={"error": repr(exc)},
+            )
         eligible_bindings = tuple(
             binding for binding in self.strategies
             if instance_eligible_for_symbol(binding.config, market.symbol, canonical_symbol=canonical_symbol)

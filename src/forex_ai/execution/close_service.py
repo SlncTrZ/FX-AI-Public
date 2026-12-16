@@ -209,10 +209,16 @@ class GuardedCloseService:
                         or request.get("symbol") != intent.symbol):
                     raise CloseDisarmed("strategy close requires exact position and residual volume")
                 digest = hashlib.sha256(json.dumps([self.account_fingerprint, intent_id, partial_step]).encode()).hexdigest()
-                key = f"strategy-close:{digest}"
-                prior = next((m for m in close_mutations if m.idempotency_key == key), None)
-                if prior is not None:
+                base_key = f"strategy-close:{digest}"
+                prior = [m for m in close_mutations
+                         if m.idempotency_key == base_key or m.idempotency_key.startswith(base_key + ":r")]
+                # Only a definitely-unsent pre-send disarm is retryable; any
+                # accepted/unknown/broker-rejected attempt keeps at-most-once.
+                if any(m.state is not MutationState.REJECTED
+                       or not str(m.last_reason).startswith("PRE_SEND_DISARMED")
+                       for m in prior):
                     raise PartialStepAlreadyClaimed("strategy close step already claimed")
+                key = base_key if not prior else f"{base_key}:r{len(prior)}"
                 request = {**request, "comment": f"FXPC:{digest[:26]}"}
                 metadata["_strategy_partial_step"] = partial_step
 
@@ -236,6 +242,27 @@ class GuardedCloseService:
                 passed = is_final_check_passed(check_response)
                 if passed and pre_send_guard is not None:
                     pre_send_guard()
+            except CloseDisarmed as exc:
+                # Definitely unsent: the pre-send guard refused this attempt.
+                # Record a retryable disarm instead of burning the partial step.
+                cas_transition_mutation(
+                    self.db_path,
+                    mutation.mutation_id,
+                    expected_states=(MutationState.CREATED,),
+                    target_state=MutationState.REJECTED,
+                    now_utc=now,
+                    reason=f"PRE_SEND_DISARMED:{exc}"[:120],
+                )
+                _persist_trade_closure(
+                    self.db_path,
+                    intent_id=intent_id,
+                    requested_at_utc=now,
+                    exit_reason=exit_reason,
+                    request=request,
+                    response={"reason": str(exc)},
+                    outcome_class="PRE_SEND_DISARMED",
+                )
+                raise
             except Exception:
                 cas_transition_mutation(
                     self.db_path,

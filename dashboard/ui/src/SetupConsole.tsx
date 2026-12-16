@@ -33,12 +33,22 @@ type ExecutionSwitchStatus={
 };
 type ProviderRole="decision"|"reasoning"|"vision";
 type ProviderSlot="primary"|"fallback1"|"fallback2";
-type ProviderSlotState={endpoint:string;model:string;api_key_set:boolean;api_key_display:string};
+type ProviderRuntimeScope="RUNTIME_CONSUMED"|"SAVED_TEST_ONLY";
+type ProviderSlotState={endpoint:string;model:string;api_key_set:boolean;api_key_display:string;
+ runtime_scope?:ProviderRuntimeScope;runtime_consumer?:string|null};
 type ProviderDraftSlot={endpoint:string;model:string;api_key:string};
 type ProviderSnapshot={
  saved_at_utc:string|null;worker_applied:boolean;worker_applied_note:string;
  roles:Record<ProviderRole,Record<ProviderSlot,ProviderSlotState>>;
 };
+function providerRoleUsage(snapshot:ProviderSnapshot|null,role:ProviderRole){
+ const runtime=PROVIDER_SLOTS.filter(([slot])=>snapshot?.roles?.[role]?.[slot]?.runtime_scope==="RUNTIME_CONSUMED").map(([,title])=>title);
+ const savedOnly=PROVIDER_SLOTS.filter(([slot])=>snapshot?.roles?.[role]?.[slot]?.runtime_scope==="SAVED_TEST_ONLY").map(([,title])=>title);
+ if(runtime.length===PROVIDER_SLOTS.length)return {label:"Runtime đọc: cả 3 slot",kind:"runtime"};
+ if(savedOnly.length===PROVIDER_SLOTS.length)return {label:"Chỉ lưu & test — không có runtime consumer",kind:"saved-only"};
+ if(runtime.length||savedOnly.length)return {label:`Runtime đọc: ${runtime.join(", ")} · Chỉ lưu & test: ${savedOnly.join(", ")}`,kind:"mixed"};
+ return {label:"",kind:"unknown"};
+}
 type BotSettingsSnapshot={
  chat_id:string;bot_token_set:boolean;bot_token_display:string;ready:boolean;
  worker_applied:boolean;worker_applied_note:string;
@@ -304,7 +314,7 @@ export function SetupConsole({owner}:{owner:boolean}){
     body:JSON.stringify({role,slot,endpoint:slotDraft.endpoint,model:slotDraft.model,api_key:slotDraft.api_key}),
    });
    const r=res.result;
-   setProviderTests(prev=>({...prev,[k]:r.ok?{ok:true,label:`Kết nối thử thành công (${r.model})`}:{ok:false,error:{
+   setProviderTests(prev=>({...prev,[k]:r.ok?{ok:true,label:`Kết nối thử thành công (${r.model}) · chỉ test, không kích hoạt runtime`}:{ok:false,error:{
     cause:operatorRequestError({error:r.error_code,message:r.message},200,r.status),
     fallback:PROVIDER_FAILURES.get(r.status)??"Thử kết nối nhà cung cấp thất bại.",
    }}}));
@@ -736,9 +746,11 @@ export function SetupConsole({owner}:{owner:boolean}){
     <strong className="lc-setup-section-title">MODEL &amp; FALLBACK PROVIDERS</strong>
     <span style={muted}>{providerSaved?.saved_at_utc?`Đã lưu · ${providerSaved.worker_applied?"Worker đã áp dụng":"Worker chưa áp dụng"}`:"Chưa có cấu hình provider"}</span>
    </div>
+   <p className="lc-provider-usage-note">“Chỉ lưu &amp; test” nghĩa là cấu hình vẫn được lưu và kiểm tra bằng Test API Provider nhưng chưa có consumer runtime; lưu hoặc test không bật provider hay thay đổi routing.</p>
    <div className="lc-provider-groups">
     {PROVIDER_ROLES.map(([role,roleTitle])=>{
      const collapsed=collapsedRoles[role];
+     const roleUsage=providerRoleUsage(providerSaved,role);
      return <div key={role} className="lc-provider-card">
       <div className="lc-provider-card-head">
        <div className="lc-provider-card-title-wrap">
@@ -749,7 +761,10 @@ export function SetupConsole({owner}:{owner:boolean}){
         </button>
         <strong className="lc-provider-role-title">{roleTitle}</strong>
        </div>
-       <span className="lc-provider-role-sub">Primary + 2 Fallbacks</span>
+       <div className="lc-provider-card-meta">
+        <span className="lc-provider-role-sub">Primary + 2 Fallbacks</span>
+        {roleUsage.label&&<span className={`lc-provider-role-runtime is-${roleUsage.kind}`} data-runtime-scope={roleUsage.kind}>{roleUsage.label}</span>}
+       </div>
       </div>
       {!collapsed&&<>
        <div className="lc-provider-col-head" aria-hidden="true">
@@ -757,6 +772,8 @@ export function SetupConsole({owner}:{owner:boolean}){
        </div>
        {PROVIDER_SLOTS.map(([slot,slotTitle])=>{
         const k=`${role}:${slot}`,val=providerDraft[role][slot],t=providerTests[k];
+        const slotState=providerSaved?.roles?.[role]?.[slot];
+        const scope=slotState?.runtime_scope;
         const updateSlot=(patch:Partial<ProviderDraftSlot>)=>{
          setProviderDraft(prev=>({...prev,[role]:{...prev[role],[slot]:{...prev[role][slot],...patch}}}));
          setProviderTests(prev=>{const cp={...prev};delete cp[k];return cp;});
@@ -769,6 +786,9 @@ export function SetupConsole({owner}:{owner:boolean}){
           <input type="password" aria-label={`Provider ${role} ${slot} API Key`} placeholder={providerSaved?.roles?.[role]?.[slot]?.api_key_set?SECRET_MASK:"API Key"} value={val.api_key} disabled={providerBusy} onChange={e=>updateSlot({api_key:e.target.value})} autoComplete="new-password" spellCheck={false}/>
           <button type="button" className="lc-provider-test-btn" disabled={providerTestingKey!==null||providerBusy||!val.endpoint||!val.model} onClick={()=>void testProviderSlot(role,slot)}>{providerTestingKey===k?"Đang thử…":"Test API Provider"}</button>
          </div>
+          {scope&&<div className={`lc-provider-usage ${scope==="RUNTIME_CONSUMED"?"is-runtime":"is-saved-only"}`} data-runtime-scope={scope}>
+           {scope==="RUNTIME_CONSUMED"?`Runtime đọc: ${slotState?.runtime_consumer??"có consumer"}`:"Chỉ lưu & test — không có runtime consumer"}
+          </div>}
           {t&&(t.ok?<div className="lc-provider-result is-pass" role="status">{slotTitle}: {t.label}</div>:
            <div className="lc-provider-result is-fail"><OwnerErrorNotice error={t.error.cause} fallback={t.error.fallback}/></div>)}
         </div>;
