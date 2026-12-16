@@ -417,8 +417,23 @@ class DecisionOrchestrator:
         """
         from forex_ai.strategy.v3.simulator import ShadowSimulator
 
+        def audit_failure(exc: Exception) -> None:
+            log_audit_event(
+                self.db_path,
+                event_type="SHADOW_SIMULATION_FAILED",
+                source="decision_engine",
+                symbol=market.symbol,
+                entity_id=candidate.candidate_id if candidate is not None else None,
+                payload={
+                    "strategy_id": binding.config.version.strategy_id,
+                    "instance_id": binding.config.resolved_instance_id,
+                    "error": repr(exc),
+                },
+            )
+
+        simulator = None
         try:
-            if account is None or contract is None or calc_profit is None:
+            if account is None:
                 raise ValueError("SHADOW_FINANCIAL_CONTEXT_UNAVAILABLE")
             simulator = ShadowSimulator(self.db_path,
                 account_fingerprint=account.identity_fingerprint,
@@ -427,6 +442,9 @@ class DecisionOrchestrator:
                 decision_timeframe=str(binding.config.parameters.get("decision_timeframe", "M15")),
                 strategy_id=binding.config.version.strategy_id, exit_planner=binding.exit_planner,
                 calc_profit=calc_profit)
+            # Existing stops can still execute with unavailable financial values.
+            if contract is None or calc_profit is None:
+                raise ValueError("SHADOW_FINANCIAL_CONTEXT_UNAVAILABLE")
             if candidate is not None:
                 if tick is None or safety is None or risk_context is None or calc_margin is None:
                     raise ValueError("SHADOW_FINANCIAL_CONTEXT_UNAVAILABLE")
@@ -474,23 +492,18 @@ class DecisionOrchestrator:
                         original_risk_anchor=(result.executable_entry, result.stop_loss) if plan else None)
                 else:
                     simulator.mark_unavailable(market.symbol, "SHADOW_SIZING_UNAVAILABLE")
+        except Exception as exc:  # noqa: BLE001 - failed admission must not strand existing positions
+            audit_failure(exc)
+            if simulator is None:
+                return
+
+        try:
             if decision_tf is not None and decision_tf.closed_bars:
                 simulator.replay_closed_bars(market.symbol, decision_tf.closed_bars, now)
             else:
                 simulator.mark_unavailable(market.symbol, "SHADOW_BARS_UNAVAILABLE")
         except Exception as exc:  # noqa: BLE001 - simulator must never break a scan
-            log_audit_event(
-                self.db_path,
-                event_type="SHADOW_SIMULATION_FAILED",
-                source="decision_engine",
-                symbol=market.symbol,
-                entity_id=candidate.candidate_id if candidate is not None else None,
-                payload={
-                    "strategy_id": binding.config.version.strategy_id,
-                    "instance_id": binding.config.resolved_instance_id,
-                    "error": repr(exc),
-                },
-            )
+            audit_failure(exc)
 
     def scan(
         self,

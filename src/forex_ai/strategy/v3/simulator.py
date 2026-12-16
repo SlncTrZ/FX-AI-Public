@@ -86,6 +86,9 @@ class ShadowSimulator:
                 scope_id TEXT NOT NULL, candidate_id TEXT NOT NULL, current_sl REAL NOT NULL,
                 applied_at_utc TEXT NOT NULL, reason TEXT NOT NULL,
                 PRIMARY KEY(scope_id,candidate_id))""")
+            con.execute("""CREATE TABLE IF NOT EXISTS shadow_exit_management_v1 (
+                scope_id TEXT NOT NULL, candidate_id TEXT NOT NULL, managed INTEGER NOT NULL CHECK(managed IN (0,1)),
+                PRIMARY KEY(scope_id,candidate_id))""")
 
     def open_virtual_trade(
         self,
@@ -147,6 +150,9 @@ class ShadowSimulator:
             )
             if cur.rowcount != 1:
                 return False
+            if self.scope_id:
+                con.execute('INSERT INTO shadow_exit_management_v1 VALUES (?,?,?)',
+                            (self.scope_id, candidate.candidate_id, int(self.exit_planner is not None)))
             if partial_close_steps:
                 if (not self.scope_id or partial_close_contract is None
                         or partial_close_contract.symbol != candidate.symbol):
@@ -175,12 +181,48 @@ class ShadowSimulator:
 
     def _open_rows(self, con, symbol: str):
         if self.scope_id:
-            return con.execute("SELECT t.*, p.current_sl, p.applied_at_utc FROM shadow_simulated_trades_v1 t "
+            return con.execute("SELECT t.*, p.current_sl, p.applied_at_utc, m.managed FROM shadow_simulated_trades_v1 t "
                                "LEFT JOIN shadow_exit_plans_v1 p USING(scope_id,candidate_id) "
+                               "LEFT JOIN shadow_exit_management_v1 m USING(scope_id,candidate_id) "
                                "WHERE t.symbol=? AND t.status='OPEN' AND t.scope_id=? ORDER BY t.candidate_id",
                                (symbol, self.scope_id)).fetchall()
         return con.execute("SELECT * FROM shadow_trades_v3 WHERE symbol=? AND status='OPEN' ORDER BY candidate_id",
                            (symbol,)).fetchall()
+
+    def _bar_step(self) -> timedelta:
+        tf = str(self.scope[3])
+        units = {"M": 60, "H": 3600, "D": 86400, "W": 604800}
+        if not tf or tf[0] not in units or not tf[1:].isdigit() or int(tf[1:]) <= 0:
+            raise ValueError("SHADOW_TIMEFRAME_UNAVAILABLE")
+        return timedelta(seconds=units[tf[0]] * int(tf[1:]))
+
+    def _recovery_error(self, rows, previous: str | None, now: datetime,
+                        candle_open: datetime | None = None) -> str | None:
+        # Legacy rows lack a management flag, but a persisted stop proves management.
+        stops = [r for r in rows if r['current_sl'] is not None]
+        if self.exit_planner is None and (stops or any(r['managed'] for r in rows)):
+            return 'SHADOW_EXIT_PLANNER_UNAVAILABLE'
+        if not stops:
+            return None
+        invalid = 'SHADOW_EXIT_WATERMARK_UNAVAILABLE'
+        if not previous:
+            return invalid
+        step = self._bar_step()
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        try:
+            last = datetime.fromisoformat(previous)
+            if last.tzinfo is None or (last - epoch) % step or last + step > now:
+                return invalid
+            for row in stops:
+                applied = datetime.fromisoformat(row['applied_at_utc'])
+                if (applied.tzinfo is None or (applied - epoch) % step or applied > last + step
+                        or applied - step < datetime.fromisoformat(row['opened_at_utc'])):
+                    return invalid
+            if candle_open is not None and candle_open != last + step:
+                return 'SHADOW_BAR_GAP'
+        except (TypeError, ValueError, OverflowError):
+            return invalid
+        return None
 
     def _steps(self, con, cid: str):
         if not self.scope_id:
@@ -244,7 +286,16 @@ class ShadowSimulator:
         with read_session(self.db_path) as con:
             con.execute("BEGIN")
             rows = self._open_rows(con, symbol)
+            watermark = self._last_bar(con, symbol) if self.scope_id else None
             steps = {r["candidate_id"]: self._steps(con, r["candidate_id"]) for r in rows}
+
+        if advance_watermark and watermark != previous_bar:
+            raise RuntimeError('SHADOW_REPLAY_STATE_CHANGED')
+        if self.scope_id:
+            error = self._recovery_error(rows, watermark, now_utc, current_candle.time_utc)
+            if error:
+                self.mark_unavailable(symbol, error)
+                return []
 
         # Broker pricing may block. Do not hold even a read transaction over the call.
         resolved: list[VirtualTrade] = []
@@ -259,7 +310,8 @@ class ShadowSimulator:
             status = close_price = None
             expires_at = r["expires_at_utc"]
             initial_sl = sl
-            if self.exit_planner and r['strategy_id'] != self.strategy_id:
+            planner = self.exit_planner if self.scope_id and r['managed'] != 0 else None
+            if planner is not None and r['strategy_id'] != self.strategy_id:
                 raise ValueError('SHADOW_STRATEGY_MISMATCH')
             if self.scope_id and r['current_sl'] is not None:
                 if current_candle.time_utc < datetime.fromisoformat(r['applied_at_utc']):
@@ -267,7 +319,7 @@ class ShadowSimulator:
                 sl = r['current_sl']
             # A package with its own position clock uses expiry only for entry.
             # Existing protection wins before any change at the close of this bar.
-            if not self.exit_planner and expires_at and now_utc >= datetime.fromisoformat(expires_at):
+            if planner is None and expires_at and now_utc >= datetime.fromisoformat(expires_at):
                 status, close_price = "EXPIRED", current_candle.close
             elif (current_candle.low <= sl if side == "BUY" else current_candle.high >= sl):
                 status, close_price = ("CLOSED_BE" if sl == entry else "CLOSED_SL"), sl
@@ -277,13 +329,13 @@ class ShadowSimulator:
                         status = 'CLOSED_SL'
             elif (current_candle.high >= tp if side == "BUY" else current_candle.low <= tp):
                 status, close_price = "CLOSED_TP", tp
-            elif self.exit_planner is not None:
+            elif planner is not None:
                 # These packages are long-only. A short requires an observed ask.
                 if side == 'SELL' and current_candle.spread_close is None:
                     raise ValueError('SHADOW_ASK_UNAVAILABLE')
                 bid = Decimal(str(current_candle.close))
                 ask = bid + Decimal(str(current_candle.spread_close or 0))
-                action, proposed, reason = self.exit_planner(
+                action, proposed, reason = planner(
                     side=side, entry=Decimal(str(entry)), initial_stop=Decimal(str(initial_sl)),
                     current_stop=Decimal(str(sl)), bid=bid, ask=ask, opened_at=opened, now_utc=now_utc)
                 if action == 'MODIFY_SL':
@@ -311,7 +363,7 @@ class ShadowSimulator:
         if not (fills or resolved or adjustments or advance_watermark):
             return []
         with write_session(self.db_path) as con:
-            if advance_watermark and self._last_bar(con, symbol) != previous_bar:
+            if self.scope_id and self._last_bar(con, symbol) != watermark:
                 raise RuntimeError("SHADOW_REPLAY_STATE_CHANGED")
             # An intervening partial fill, close or newly opened trade invalidates
             # the snapshot. The caller must not advance the replay watermark.
@@ -355,11 +407,7 @@ class ShadowSimulator:
         """
         if not self.scope_id:
             raise ValueError("SHADOW_SCOPE_REQUIRED")
-        tf = str(self.scope[3])
-        units = {"M": 60, "H": 3600, "D": 86400, "W": 604800}
-        if not tf or tf[0] not in units or not tf[1:].isdigit() or int(tf[1:]) <= 0:
-            raise ValueError("SHADOW_TIMEFRAME_UNAVAILABLE")
-        step = timedelta(seconds=units[tf[0]] * int(tf[1:]))
+        step = self._bar_step()
         if now_utc.tzinfo is None:
             raise ValueError("timezone-aware update clock required")
         ordered = sorted(bars, key=lambda b: b.time_utc)
@@ -370,11 +418,14 @@ class ShadowSimulator:
         with read_session(self.db_path) as con:
             con.execute("BEGIN")
             previous_bar = self._last_bar(con, symbol)
-            last = datetime.fromisoformat(previous_bar) if previous_bar else None
-            opens = con.execute("SELECT opened_at_utc FROM shadow_simulated_trades_v1 "
-                "WHERE scope_id=? AND symbol=? AND status='OPEN'", (self.scope_id, symbol)).fetchall()
+            opens = self._open_rows(con, symbol)
+        error = self._recovery_error(opens, previous_bar, now_utc)
+        if error:
+            self.mark_unavailable(symbol, error)
+            return []
+        last = datetime.fromisoformat(previous_bar) if previous_bar else None
         # Older rows have no fractional field; compare datetimes, not ISO strings.
-        start = min((datetime.fromisoformat(row[0]) for row in opens), default=None)
+        start = min((datetime.fromisoformat(row['opened_at_utc']) for row in opens), default=None)
         pending = [b for b in closed if (last is None or b.time_utc > last)
                    and (start is None or b.time_utc >= start)]
         if len(pending) > max_bars:
