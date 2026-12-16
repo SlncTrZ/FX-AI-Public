@@ -24,6 +24,7 @@ from scripts.release_bundle import (
 TIMER = "forex-ai-execute-pending.timer"
 SCAN_TIMER = "forex-ai-candidate-scan.timer"
 SCAN = "forex-ai-candidate-scan.service"
+AUDIT = "forex-ai-daily-audit.service"
 
 
 def staged(base: Path, tag: str) -> tuple[dict, dict]:
@@ -866,6 +867,51 @@ def test_drain_waits_for_standalone_operational_oneshot(tmp_path, monkeypatch):
     assert clock[0] == 101.0
     assert manual in states_read and manual not in stopped
     assert entry in stopped
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+@pytest.mark.parametrize("outcome", ["inactive", "failed", "activating", "unknown-type"])
+def test_daily_audit_must_finish_without_cancellation(tmp_path, monkeypatch, outcome, scheduled):
+    rt = FakeSystemd(tmp_path / "home", tmp_path / "db", os_name="posix")
+    clock = [0.0]
+    timers = ["forex-ai-daily-audit.timer"] if scheduled else []
+
+    def ctl(*args, timeout=90.0):
+        state = "activating" if not clock[0] else outcome
+        if args[0] == "stop":
+            assert AUDIT not in args
+            return ""
+        if args[0] == "list-units":
+            return AUDIT if state == "activating" else ""
+        assert args[0] == "show"
+        return {"Triggers": AUDIT, "Type": "" if outcome == "unknown-type" else "oneshot",
+                "ActiveState": state if args[-1] == AUDIT else "inactive"}[args[2]]
+
+    monkeypatch.setattr(rt, "ctl", ctl)
+    monkeypatch.setattr("scripts.release_bundle.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("scripts.release_bundle.time.sleep", lambda n: clock.__setitem__(0, clock[0] + n))
+    if outcome == "inactive":
+        rt.drain(timers)
+        assert clock[0] == 1
+    else:
+        reason = {"failed": "RELEASE_DAILY_AUDIT_FAILED", "activating": "WORKERS_DRAIN_TIMEOUT",
+                  "unknown-type": "RELEASE_UNCLASSIFIED_BUSY_SERVICE"}[outcome]
+        with pytest.raises(RuntimeError, match=reason):
+            rt.drain(timers)
+    assert AUDIT not in rt._drained_persistent_services
+
+
+@pytest.mark.parametrize("operation", ["stop_services", "restart"])
+def test_stale_persistent_inventory_cannot_interrupt_daily_audit(tmp_path, monkeypatch, operation):
+    rt = FakeSystemd(tmp_path / "home", tmp_path / "db", os_name="posix")
+
+    def ctl(*args, **kwargs):
+        assert args[:3] == ("show", "-p", "Type")
+        return "oneshot"
+
+    monkeypatch.setattr(rt, "ctl", ctl)
+    with pytest.raises(RuntimeError, match="RELEASE_ONESHOT_IN_PERSISTENT_SET"):
+        getattr(rt, operation)([AUDIT])
 
 
 def test_drain_rejects_systemctl_that_finishes_after_wall_budget(tmp_path, monkeypatch):

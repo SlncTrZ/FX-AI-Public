@@ -22,12 +22,12 @@ rules, deploy software, or authorize live trading.
 - `ci.yml` (main, pull requests and manual runs): Linux runs the full backend
   suite and builds the wheel. Windows runs the same regression collection in
   three parallel groups on the exact Windows lock. All three must pass; a
-  single green group does not establish Windows coverage. The frozen XAUUSD
-  H1/M30 replay runs on Linux and on the first Windows group. UI and Owner
-  browser checks run separately against real Chromium. No production secrets.
+  single green group does not establish Windows coverage. M5/M15 distribution and
+  starter signal checks run on Linux and on the first Windows group. UI and
+  Owner browser checks run separately against real Chromium. No production secrets.
 - `release.yml` (annotated release tags): publication has its own checks,
-  including Linux regression, **three Windows shards** and the frozen H1/M30
-  replay on Linux and Windows shard 1. The stamped UI job runs its own browser
+  including Linux regression, **three Windows shards** and M5/M15 distribution and
+  starter signal checks on Linux and Windows shard 1. The stamped UI job runs its own browser
   checks, not the separate Owner fixture from `ci.yml`. A green `ci.yml` run
   does not replace tag validation or the release workflow. Successful publish
   produces the wheel and stamped UI in a verified archive with SHA-256 and a

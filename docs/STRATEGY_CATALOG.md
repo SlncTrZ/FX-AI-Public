@@ -19,3 +19,17 @@ Do not infer symbol/TF from a display label or broad market universe. No automat
 Source topology: `src/forex_ai/strategy/` holds only shared libraries (contracts, base, scope, session, history planner, indicators access, LAB semantics/presets, package manifest/release/loader). Every strategy is scoped and registered by its own package. A package may reuse pure evaluator helpers from the shared library when those files are included in its reviewed dependency pins.
 
 Read [configuration guide](../config/STRATEGY_CONFIG.md) and [Owner controls](STRATEGY_CONTROLS.md) for use. Dynamic catalog and lifecycle decisions follow the protocol; no manual duplicate parameter tables.
+
+## Decision-clock scope
+
+The Full and Public distributions contain M5/M15 decision packages only.
+Higher-timeframe candles and indicators remain available as context. The
+previous M30/H1 packages are not installed, pinned or configured by either
+new distribution. Release history remains available in predecessor artifacts
+and Git; do not copy former packages into the new installation.
+
+Existing installations with the removed pins cannot take the ordinary
+preserve-and-add-only update. Use a separately accepted archive migration
+only after positive broker and journal drain and both worker acknowledgments
+under the predecessor. Keep existing protection and reconciliation active until
+then. Fresh installation passing does not establish upgrade or rollback support.

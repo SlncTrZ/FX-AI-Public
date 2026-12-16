@@ -30,6 +30,7 @@ OWNER = "forex-ai-owner-gateway.service"
 EXTERNAL = "forex-ai-kronos.service"
 GATEWAYS = {OWNER, "forex-ai-lan-gateway.service"}
 ENTRY = "forex-ai-execute-pending.service"
+DAILY_AUDIT = "forex-ai-daily-audit.service"
 # These research oneshots can be interrupted without touching execution state.
 # Some persist research via SQLite; that is not the same as being read-only.
 # Let all other oneshots finish, including daily-audit's non-atomic output.
@@ -626,6 +627,23 @@ class Runtime:
                 ctl("show", "-p", "Triggers", "--value", timer).split()
                 if service.endswith(".service")}
 
+    @staticmethod
+    def _is_oneshot(name: str, control) -> bool:
+        unit_type = control("show", "-p", "Type", "--value", name)
+        if unit_type == "oneshot":
+            return True
+        if name == DAILY_AUDIT or unit_type not in {
+            "simple", "exec", "forking", "dbus", "notify", "notify-reload", "idle"
+        }:
+            raise RuntimeError("RELEASE_UNCLASSIFIED_BUSY_SERVICE:" + name)
+        return False
+
+    def _require_persistent(self, services: list[str]) -> None:
+        # A recovery record or newly synced unit can differ from the initial inventory.
+        for name in services:
+            if self._is_oneshot(name, self.ctl):
+                raise RuntimeError("RELEASE_ONESHOT_IN_PERSISTENT_SET:" + name)
+
     def _busy_oneshots(self, control) -> set[str]:
         # An independently started oneshot is absent from timer Triggers and
         # is often "activating" for its entire execution. The fx-ai-* release
@@ -633,15 +651,7 @@ class Runtime:
         rows = control("list-units", f"--state={BUSY_SERVICE_STATES}", "--plain",
                        "--no-legend", "forex-ai-*.service")
         names = {line.split()[0] for line in rows.splitlines() if line.strip()}
-        oneshots = set()
-        for name in sorted(names - {EXTERNAL}):
-            unit_type = control("show", "-p", "Type", "--value", name)
-            if unit_type == "oneshot":
-                oneshots.add(name)
-            elif unit_type not in {"simple", "exec", "forking", "dbus",
-                                  "notify", "notify-reload", "idle"}:
-                raise RuntimeError("RELEASE_UNCLASSIFIED_BUSY_SERVICE:" + name)
-        return oneshots
+        return {name for name in sorted(names - {EXTERNAL}) if self._is_oneshot(name, control)}
 
     def _remaining_drain(self, deadline: float) -> float:
         remaining = deadline - time.monotonic()
@@ -683,8 +693,7 @@ class Runtime:
         if timers:
             ctl("stop", *timers)
         scheduled = self.scheduled(timers, control=ctl) | {ENTRY}
-        persistent = {name for name in scheduled if name == ENTRY or
-                      ctl("show", "-p", "Type", "--value", name) != "oneshot"}
+        persistent = {name for name in scheduled if name == ENTRY or not self._is_oneshot(name, ctl)}
         # Save the running set before stop, which can fail after stopping some units.
         self._drained_persistent_services = [
             name for name in sorted(persistent - {ENTRY}) if
@@ -701,15 +710,25 @@ class Runtime:
                     pass
 
         stop(persistent)
+        watched = scheduled.copy()
         while True:
             busy = self._busy_oneshots(ctl)
             stop(busy & STOPPABLE_RESEARCH_ONESHOTS)
-            if all(ctl("show", "-p", "ActiveState", "--value", name)
-                   in ("inactive", "failed") for name in sorted(scheduled | busy)):
+            # A standalone audit disappears from busy inventory on failure too.
+            watched.update(busy & {DAILY_AUDIT})
+            for name in sorted(watched | busy):
+                state = ctl("show", "-p", "ActiveState", "--value", name)
+                if name == DAILY_AUDIT and state == "failed":
+                    raise RuntimeError("RELEASE_DAILY_AUDIT_FAILED")
+                if state not in ("inactive", "failed"):
+                    break
+            else:
                 # Re-read inventory to catch manual starts during the preceding
                 # per-unit state checks. Also recheck just before alias movement.
-                if not self._busy_oneshots(ctl):
+                late = self._busy_oneshots(ctl)
+                if not late:
                     return
+                watched.update(late & {DAILY_AUDIT})
             time.sleep(min(1.0, self._remaining_drain(deadline)))
 
     def stop_services(self, services: list[str]) -> None:
@@ -721,6 +740,7 @@ class Runtime:
                         or self._control.task_pid(self._control.task_command(name)) != 0):
                     raise RuntimeError("RELEASE_WORKER_DID_NOT_STOP:" + name)
             return
+        self._require_persistent(services)
         try:
             self.ctl("stop", *services)
         except subprocess.CalledProcessError:
@@ -740,6 +760,7 @@ class Runtime:
                 self._control.run_task(name)
             return
         if services:
+            self._require_persistent(services)
             self.ctl("restart", *services)
 
     def process_environment(self, pid: int, keys: set[bytes]) -> dict[str, str]:
@@ -1311,7 +1332,7 @@ class Runtime:
                     services = self.active("service")
                 else:
                     services = [name for name in self.active("service")
-                                if self.ctl("show", "-p", "Type", "--value", name) != "oneshot"]
+                                if not self._is_oneshot(name, self.ctl)]
             if not {DASHBOARD, OWNER} <= set(services):
                 raise RuntimeError("RELEASE_DASHBOARD_AND_OWNER_REQUIRED")
             self.assert_unit_paths(services, timers)

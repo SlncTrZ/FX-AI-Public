@@ -346,6 +346,10 @@ def plan_installed_upgrade(*, active: Path, prior_root: Path, target_root: Path,
     backup_path = active.with_name("strategy.last-good.yaml")
     last_good = _read_config(backup_path)
 
+    # Upgrade opt-in cannot authorize removal, even when neither YAML still
+    # mentions a historical pin. Check before the idempotent return.
+    if old.keys() - new.keys():
+        raise PackageReleaseError("PACKAGE_TRANSITION_ARCHIVE_OR_UPGRADE_REQUIRED")
     already_new = True
     try:
         _references(saved, new)
@@ -363,7 +367,7 @@ def plan_installed_upgrade(*, active: Path, prior_root: Path, target_root: Path,
 
     retired = saved.get("lifecycle", {}).get("retired_packages", {}) or {}
     changed = sorted(sid for sid, desc in old.items()
-                     if sid not in new or new[sid].fingerprint != desc.fingerprint)
+                     if new[sid].fingerprint != desc.fingerprint)
     for sid in changed:
         if sid in retired:
             raise PackageReleaseError("PACKAGE_TRANSITION_RETIRED_PIN_CHANGED")

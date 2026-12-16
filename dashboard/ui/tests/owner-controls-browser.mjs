@@ -51,10 +51,10 @@ try{
  await openConfig(page);
  const modes=await (await page.request.get(base+"/fixture/modes")).json();
  const expectedCards=Object.keys(modes).length;
- assert.ok(expectedCards>=5,"fixture must expose the bundled catalog: "+expectedCards);
+ assert.ok(expectedCards>=3,"fixture must expose the bundled catalog: "+expectedCards);
  assert.equal(await page.locator(".lc-strategy-card").count(),expectedCards,
   "one owner card per configured instance");
- const id="xauusd_m30_keylevel_breakout";
+ const id="xauusd_m5_macro_fundamental_event";
   const first=page.locator(`[data-strategy-id="${id}"]`);
   await first.waitFor();
   const expectedRelease=process.env.FOREX_UI_EXPECT_RELEASE_ID;

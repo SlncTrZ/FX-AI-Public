@@ -162,17 +162,22 @@ def record_strategy_applied(db_path: Path, snapshot, *, worker: str) -> None:
     if snapshot.loaded_from_last_good or snapshot.rejected_error:
         return
     log_audit_event(db_path, event_type="STRATEGY_CONFIG_APPLIED", source=worker,
-        entity_id=snapshot.fingerprint, payload={
-            "revision": snapshot.fingerprint,
-            "protocol": 2,
-            "package_catalog_fingerprint": snapshot.package_catalog_fingerprint,
-            "inactive_instances": _inactive_receipts(snapshot),
-            "retired_packages": dict(snapshot.retired_packages),
-            "registered_ids": list(snapshot.strategies),
-            "strategy_types": {sid: spec.config.version.strategy_id for sid, spec in snapshot.strategies.items()},
-            "instance_fingerprints": {sid: spec.config.fingerprint for sid, spec in snapshot.strategies.items()},
-            "modes": {sid: spec.run_mode.value for sid, spec in snapshot.strategies.items()},
-        })
+        entity_id=snapshot.fingerprint, payload=strategy_applied_payload(snapshot))
+
+
+def strategy_applied_payload(snapshot: StrategyConfigSnapshot) -> dict:
+    """Exact protocol payload shared by worker receipts and offline verification."""
+    return {
+        "revision": snapshot.fingerprint,
+        "protocol": 2,
+        "package_catalog_fingerprint": snapshot.package_catalog_fingerprint,
+        "inactive_instances": _inactive_receipts(snapshot),
+        "retired_packages": dict(snapshot.retired_packages),
+        "registered_ids": list(snapshot.strategies),
+        "strategy_types": {sid: spec.config.version.strategy_id for sid, spec in snapshot.strategies.items()},
+        "instance_fingerprints": {sid: spec.config.fingerprint for sid, spec in snapshot.strategies.items()},
+        "modes": {sid: spec.run_mode.value for sid, spec in snapshot.strategies.items()},
+    }
 
 
 def record_financial_policy_applied(db_path: Path, snapshot, *, worker: str,

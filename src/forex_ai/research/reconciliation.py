@@ -1,10 +1,10 @@
 """Parity & Stream Reconciliation Engine.
-Wing: research | Topic: reconciliation | Updated: 2026-11-02 15:45
+Wing: research | Topic: reconciliation | Updated: 2026-12-16 11:40
 
 Đối chiếu các dòng dữ liệu độc lập:
 1. Research Replay
-2. Forward Observe Journal (missed_setups_v1, scan_records_v1)
-3. Broker Execution (order_intents_v1, trades)
+2. Forward Observe Journal (missed_setups_v1)
+3. Broker intents (order_intents_v1), không đối chiếu lệnh khớp.
 
 Nguyên tắc bắt buộc:
 - TUYỆT ĐỐI KHÔNG CỘNG DỒN returns/PnL của các tài khoản độc lập.
@@ -44,7 +44,7 @@ class CandidateMatch:
 
 @dataclass(frozen=True)
 class ReconciliationReport:
-    """Báo cáo đối soát chi tiết giữa Research, Observe Journal và Broker Execution."""
+    """Đối soát Research, Observe Journal và bản ghi intent."""
     timestamp_utc: datetime
     total_research_candidates: int
     total_observe_candidates: int
@@ -63,7 +63,7 @@ def reconcile_streams(
     research_candidates: list[dict[str, Any]] | None = None,
     allow_sum_independent_returns: bool = False,
 ) -> ReconciliationReport:
-    """Đối chiếu matched candidate IDs giữa research, observe journal và broker execution."""
+    """Đối chiếu candidate IDs giữa research, observe journal và broker intents."""
     if allow_sum_independent_returns:
         raise AccountingAggregationError(
             "CẤM CỘNG DỒN PnL hoặc returns của các tài khoản/chiến lược độc lập theo quy tắc Forex-AI AGENTS.md"
@@ -120,7 +120,8 @@ def reconcile_streams(
         elif in_brk and not in_res:
             missingness_counts["BROKER_EXECUTION_ONLY"] = missingness_counts.get("BROKER_EXECUTION_ONLY", 0) + 1
 
-    notes = ["NOT_TESTED: broker send coverage and cash accounting are not supplied.",
+    notes = ["Legacy BROKER_EXECUTION_ONLY and NOT_EXECUTED_IN_BROKER labels refer only to intent presence or absence.",
+             "NOT_TESTED: broker send coverage and cash accounting are not supplied.",
              "NOT_TESTED: observe-mode attribution requires an intent-level, as-of decision join."]
     if not db_path.is_file():
         notes.append("UNKNOWN: DATABASE_ABSENT")

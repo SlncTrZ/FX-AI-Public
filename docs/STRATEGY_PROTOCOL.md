@@ -118,7 +118,7 @@ strategies/
       config.yaml
       tests/
       evidence/
-    M30_Keylevel_Breakout/
+    M5_Macro_Fundamental_Event/
       ...
   BTCUSD/
     M15_Squeeze_Breakout/

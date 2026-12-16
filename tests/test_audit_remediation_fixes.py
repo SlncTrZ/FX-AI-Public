@@ -89,21 +89,20 @@ def test_required_closed_bars_matches_canonical_strategy_names():
     """required_closed_bars evaluates canonical strategy names correctly."""
     snapshot = bundled_strategy_snapshot()
 
-    # Without retired Kronos, max required closed bars is determined by remaining strategies (>= 70 bars)
-    all_bars = required_closed_bars(snapshot, production_only=False, include_observe=True)
-    assert all_bars >= 70
+    assert required_closed_bars(snapshot, production_only=False, include_observe=True) >= 60
+    assert required_closed_bars(snapshot, include_observe=False) == 2
 
-    # Keylevel breakout in canonical form requires left_bars(15) + right_bars(5) + 20 = 40 bars
-    modified = dict(snapshot.strategies)
-    kl_spec = modified["xauusd_m30_keylevel_breakout"]
-    modified["xauusd_m30_keylevel_breakout"] = StrategySpec(run_mode=RunMode.TRADE, config=kl_spec.config)
-    kl_snapshot = StrategyConfigSnapshot(
-        schema_version=1,
-        strategies=modified,
-        fingerprint="kl_fp",
+    # Use the same retained M5 strategy in Full and Public. Test the planner's
+    # real minimum without depending on a retired package being configured.
+    sid = "xauusd_m5_macro_fundamental_event"
+    macro_snapshot = StrategyConfigSnapshot(
+        schema_version=snapshot.schema_version,
+        strategies={sid: StrategySpec(run_mode=RunMode.TRADE, config=snapshot.strategies[sid].config)},
+        fingerprint="macro_fp",
         source_path=snapshot.source_path,
     )
-    assert required_closed_bars(kl_snapshot, include_observe=False) >= 40
+    assert required_closed_bars(macro_snapshot, include_observe=False) == 60
+    assert required_raw_bars(macro_snapshot, include_observe=False) == 61
 
 
 def test_invalid_session_mode_fails_closed():

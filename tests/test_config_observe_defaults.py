@@ -88,7 +88,8 @@ def test_bundled_execution_stays_disabled():
 # spread fields; existing instance parameters are unchanged.
 # 2026-12-05: append btcusd_m5_macro_fundamental_event in SHADOW to both copies;
 # existing 22 instances and modes are unchanged.
-STRATEGY_YAML_SHA256 = "a52a2df32cdb119489d75d7f048f8618c70b1669a6358e048b47e1cde2521cb9"
+# 2026-12-16: remove M30/H1 decision packages and their pins.
+STRATEGY_YAML_SHA256 = "15e3f901d800cf33a6504d3a58d7611e3dc198dedbfad35379853a5c79cd42dd"
 
 
 def test_strategy_bindings_are_byte_identical():
@@ -103,9 +104,10 @@ def test_strategy_bindings_are_byte_identical():
     assert digest("strategy.last-good.yaml") == active
     channel = json.loads((ROOT / "config/update-channel.json").read_text(encoding="utf-8"))
     if channel["edition"] == "public":
-        strategies = load_strategy_snapshot(ROOT / "config/strategy.yaml", allow_last_good=False).strategies
-        assert len(strategies) == 5
-        assert all(spec.run_mode.value == "shadow" for spec in strategies.values())
+        snapshot = load_strategy_snapshot(ROOT / "config/strategy.yaml", allow_last_good=False)
+        assert len(snapshot.strategies) == 3
+        assert not snapshot.retired_packages
+        assert all(spec.run_mode.value == "shadow" for spec in snapshot.strategies.values())
     else:
         assert active == STRATEGY_YAML_SHA256
 

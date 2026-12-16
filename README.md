@@ -10,10 +10,26 @@ Hệ thống tách bạch rõ ràng quyền hạn: **Strategy Package** sở h�
 
 | Bản | Kho GitHub | Cập nhật |
 |---|---|---|
-| **Public Edition** | [`SlncTrZ/FX-AI-Public`](https://github.com/SlncTrZ/FX-AI-Public) | Bản công khai gồm 5 gói chiến lược starter; tải GitHub Release không cần token. |
+| **Public Edition** | [`SlncTrZ/FX-AI-Public`](https://github.com/SlncTrZ/FX-AI-Public) | Bản công khai gồm 3 gói chiến lược starter; tải GitHub Release không cần token. |
 | **Private Full** | `SlncTrZ/FX-AI` (private) | Kho nguồn và kênh phát hành dành cho người được cấp quyền; updater dùng token đọc repo. |
 
 Public Edition nhận bản đã lọc một chiều từ repo nguồn và có lịch sử Git riêng. Xem [hướng dẫn cập nhật](docs/UPDATE_RUNBOOK.md#scheduled-pull-from-github-linux-demo-opt-in) để bật **AUTO UPDATE** hoặc chạy **UPDATE NOW**.
+
+### Máy đã cài gói M30/H1 bị loại khỏi bản mới
+
+Chạy từ môi trường Python có mã FX-AI mới, trên **bản sao ngoại tuyến nhất quán** của hai thư mục release đã niêm phong và cấu hình đã cài. Giữ `strategy.last-good.yaml` cạnh `strategy.yaml` nếu máy có file này; không dùng cấu hình mẫu thay thế.
+
+```bash
+python -B -m forex_ai.strategy.archive_preflight \
+  --prior-root /snapshot/prior --target-root /snapshot/target \
+  --active /snapshot/config/strategy.yaml
+```
+
+- Exit `2`: `ARCHIVE_REQUIRED` liệt kê mọi pin mất, kể cả gói không còn instance. So sánh `active` và `last_good` theo từng ID: `retired` là trạng thái gói, `instances` là trạng thái từng instance, `null` là thiếu bản dự phòng. `changed_pins` cần nâng cấp riêng (`UPGRADE_REQUIRED` nếu chỉ đổi pin). Exit `1`: snapshot không hợp lệ. Exit `0` chỉ xác nhận không mất/đổi pin.
+- Công cụ chỉ đọc, không xác nhận ACK hay drain. Khi thiếu pin, dừng nâng cấp; không xóa tham chiếu, chép mặc định, dùng tùy chọn nâng pin để bỏ qua chặn hoặc khôi phục last-good cũ có thể mở lại ENTRY.
+- Trên đúng bản tiền nhiệm và đúng pin, quy trình do Owner duyệt phải retire, xác nhận **cả hai worker** nhận cùng revision và chứng minh đúng tài khoản đã hết phơi nhiễm từ broker và journal (kể cả lệnh chờ, UNKNOWN, claim và reservation). Duy trì bảo vệ và đối soát. Lưu bản gốc, cấu hình, lịch sử và bằng chứng; chỉ chuyển phiên bản khi có quy trình archive và rollback đã nghiệm thu không hồi sinh ENTRY. Xem [vòng đời gói](docs/STRATEGY_PROTOCOL.md).
+
+**Diễn tập cô lập:** `python -B -m pytest -q tests/test_archive_preflight.py -k isolated_roundtrip` dùng release và journal giả lập. Hàm `rehearse_archive` chỉ tạo cặp YAML trong bộ nhớ khi registry tiền nhiệm đã nạp, hai bản cấu hình giống hệt nhau và đã retire đúng pin, cả hai ACK còn hạn khớp revision, journal và broker đã drain. Test ghi vào thư mục tạm, kiểm tra theo catalog đích rồi khôi phục đúng byte gốc nếu cả hai bản staging chưa bị sửa. Đây không phải lệnh cài đặt hay rollback trên máy đang chạy.
 
 ## Kiến trúc & Năng lực cốt lõi
 

@@ -50,7 +50,7 @@ def main():
     db = root/"fixture.db"
     active = root/"strategy.yaml"
     raw = yaml.safe_load(bundled_strategy_snapshot().source_path.read_text())
-    target_sid = "xauusd_m30_keylevel_breakout"
+    target_sid = "xauusd_m5_macro_fundamental_event"
     for sid,item in raw["strategies"].items():
         # Schema 4 has no `enabled` key; mode is the only runtime selector.
         item.pop("enabled", None)

@@ -1,8 +1,7 @@
-"""Cross-asset SL normalization, keylevel entry_exec vs signal_reference_price, and 3+9 regime tests."""
+"""Cross-asset SL normalization and 3+9 regime tests."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,15 +17,11 @@ from forex_ai.journal.db import initialize
 from forex_ai.strategy.contracts import (
     Candle,
     MarketSnapshot,
-    StrategyConfig,
-    StrategyVersion,
     TimeframeSnapshot,
 )
 from forex_ai.strategy.common.sl_normalization import resolve_symbol_sl_bounds
 from tests.package_fixture import all_package_dirs, load_package
 
-keylevel_module = load_package("deploy/strategies/XAUUSD/M30_Keylevel_Breakout")
-keylevel_breakout = keylevel_module.plugin()
 ALL_PACKAGES = tuple(
     str(path.relative_to(PROJECT_ROOT)).replace("\\", "/") for path in all_package_dirs()
 )
@@ -84,36 +79,6 @@ def test_bundled_package_params_do_not_leak_xau_dollar_sl_thresholds_into_fx_or_
             else:
                 assert lo >= 25.0, (rel_path, symbol, lo)
                 assert hi >= 100.0, (rel_path, symbol, hi)
-
-
-def test_keylevel_breakout_separates_signal_reference_price_from_entry_exec(monkeypatch):
-    now = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)
-    bars = tuple(
-        Candle(now - timedelta(minutes=30 * (40 - i)), 2700.0, 2701.0, 2699.0, 2700.0, 100.0)
-        for i in range(39)
-    ) + (Candle(now - timedelta(minutes=30), 2700.0, 2704.0, 2699.5, 2703.0, 150.0),)
-    # Ask has 2.0 spread above closed bar reference price (2703.0 -> ask=2705.0)
-    snap = MarketSnapshot(
-        "XAUUSDm",
-        now,
-        int(now.timestamp() * 1000),
-        bid=2704.5,
-        ask=2705.0,
-        timeframes={"M30": TimeframeSnapshot("M30", bars)},
-    )
-    structure = SimpleNamespace(resistance=2701.5, support=2692.0, resistance_trendline=None, support_trendline=None)
-    import sys
-    keylevel_mod = sys.modules[keylevel_breakout.__module__]
-    monkeypatch.setattr(keylevel_mod, "extract_structure", lambda *a, **k: structure)
-    meta = keylevel_breakout.metadata
-    cfg = StrategyConfig(StrategyVersion(meta.strategy_id, meta.version), {"decision_timeframe": "M30", "target_r": 2.0}, symbols=meta.symbols)
-    res = keylevel_breakout.evaluate(snap, cfg, now)
-    assert res.candidate is not None
-    assert res.candidate.reference_entry == pytest.approx(2705.0)
-    assert res.evidence.values["signal_reference_price"] == pytest.approx(2703.0)
-    assert res.evidence.values["entry_exec"] == pytest.approx(2705.0)
-    assert res.evidence.values["spread_at_signal"] == pytest.approx(0.5)
-    assert (res.candidate.take_profit - 2705.0) / (2705.0 - res.candidate.stop_loss) == pytest.approx(2.0)
 
 
 def test_regime_router_taxonomy_3_macro_and_9_detailed_regimes(tmp_path):

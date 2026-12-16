@@ -36,11 +36,11 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --require-hashes -r requirements.lock
           python -m pip check
-      - name: Check Public H1 and M30 starter packages
+      - name: Verify M5/M15 distribution and starter signals
         run: >-
           python -B -m pytest -v -p no:cacheprovider --tb=short
-          deploy/strategies/XAUUSD/H1_Trend_Pullback/tests/test_h1_trend_pullback.py
-          deploy/strategies/XAUUSD/M30_Keylevel_Breakout/tests/test_xauusd_m30_keylevel_breakout_package.py
+          tests/test_strategy_distribution.py
+          deploy/strategies/XAUUSD/M5_Macro_Fundamental_Event/tests/test_xauusd_m5_macro_fundamental_event_package.py
       - name: Full backend regression
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -83,12 +83,12 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --require-hashes -r requirements-windows-sandbox.lock
           python -m pip check
-      - name: Check Public H1 and M30 starter packages
+      - name: Verify M5/M15 distribution and starter signals
         if: matrix.shard == 1
         run: >-
           python -B -m pytest -v -p no:cacheprovider --tb=short
-          deploy/strategies/XAUUSD/H1_Trend_Pullback/tests/test_h1_trend_pullback.py
-          deploy/strategies/XAUUSD/M30_Keylevel_Breakout/tests/test_xauusd_m30_keylevel_breakout_package.py
+          tests/test_strategy_distribution.py
+          deploy/strategies/XAUUSD/M5_Macro_Fundamental_Event/tests/test_xauusd_m5_macro_fundamental_event_package.py
       - name: Windows sandbox regression without broker activation
         env:
           PYTHONDONTWRITEBYTECODE: '1'

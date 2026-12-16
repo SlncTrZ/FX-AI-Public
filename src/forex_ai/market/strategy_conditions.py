@@ -33,7 +33,7 @@ from forex_ai.market.signal_wall_decision import _parse_with_provenance
 POLICY = "strategy-conditions-observe-v1"
 # Keep the dashboard protocol, but rotate fingerprints so the first new
 # snapshot cannot match reviews from the permissive parser.
-_SCORE_EVIDENCE_POLICY = "provider-confidence-and-distribution-v1"
+_SCORE_EVIDENCE_POLICY = "provider-confidence-and-distribution-v2"
 EVENT = "STRATEGY_CONDITION_REVIEW"
 TRIGGER_RATIO = .40
 UTC = timezone.utc

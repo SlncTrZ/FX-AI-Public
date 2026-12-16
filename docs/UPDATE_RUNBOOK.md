@@ -42,6 +42,31 @@ active aliases, configuration, journal and worker identities together.
 Do not infer that a second rollback is safe from a successful restart alone.
 Older records without a saved pointer need independent predecessor evidence.
 
+### Linux oneshot drain and restart guard
+
+Cutover and recovery stop managed timers, then check busy `forex-ai-*.service`
+units, including standalone starts with no timer and oneshots still `activating`.
+The **50-second wall-clock budget** covers timer stops, systemctl calls and
+polling together. Only explicitly listed research jobs may be interrupted
+besides the fenced entry worker. `RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT`
+aborts the switch; let the worker finish and inspect its result before retrying.
+Do not start jobs during cutover: the final check before moving aliases rejects
+new work with `RELEASE_ONESHOT_STARTED_AFTER_DRAIN`.
+
+`forex-ai-daily-audit.service` writes the previous UTC day's report directly.
+Never stop or restart it to clear a timeout. Its persistent 00:05 UTC timer
+does not guarantee replay of an already triggered run. On
+`RELEASE_DAILY_AUDIT_FAILED`, inspect the unit journal and verify the complete
+`YYYY-MM-DD-daily-audit.md` for the affected UTC date. If needed, regenerate
+that date with `scripts/run_daily_agent_audit.py --date YYYY-MM-DD` using the
+intended journal and output directory before retrying.
+
+The coordinator rechecks service types before bulk stop and restart, including
+recovery. `RELEASE_ONESHOT_IN_PERSISTENT_SET` or
+`RELEASE_UNCLASSIFIED_BUSY_SERVICE` requires checking the installed unit type
+against the release and recovery inventory. Do not force a restart or remove
+the cutover marker to bypass the guard.
+
 ### News ingest cutover (webhook replaces the Telethon producer)
 
 When crossing from a legacy news daemon to the webhook, the producer and its worker both change. Treat the unit set as part of the cutover, not a config detail:
