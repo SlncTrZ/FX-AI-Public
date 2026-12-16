@@ -55,7 +55,7 @@ class MacroFundamentalEventParameters(_StrictModel):
     atr_period: int = Field(default=14, ge=2)
     stop_buffer_atr: float = Field(default=0.2, ge=0.0)
     min_stop_distance: float = Field(default=5.0, ge=0.0)
-    max_risk_usd: float = Field(default=10.0, gt=0.0)
+    max_risk_usd: float = Field(default=10.0, gt=0.0, lt=12.0)
     min_risk_atr: float = Field(default=0.2, gt=0.0)
     max_risk_atr: float = Field(default=6.0, gt=0.0)
     target_r: float = Field(default=2.0, gt=0.0)

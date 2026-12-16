@@ -25,7 +25,7 @@ strategies:
   xauusd_m15_super_nova:
     strategy_type: xauusd_m15_super_nova
     version: 2.0.0
-    package_fingerprint: 515eb50dee87df90952fc81ca925315e03bfad623be4aa00120b33d0eff516e0
+    package_fingerprint: a28ff16da4421b00d0504c66b38db9576aedac770eefc683edd71d1b89bc7f15
     run_mode: shadow
     symbols:
     - XAUUSD
@@ -47,7 +47,7 @@ strategies:
   xauusd_m5_macro_fundamental_event:
     strategy_type: xauusd_m5_macro_fundamental_event
     version: 2.0.0
-    package_fingerprint: c4e2d3f9a08b9d7998a67742611cbac032d196f466337e2effdeb47d0f027065
+    package_fingerprint: 64f4629a8df81cd4ee967f22a8730fb3d34c4209268da5dca117d55ad83e27f6
     run_mode: shadow
     symbols:
     - XAUUSD

@@ -351,7 +351,10 @@ def evaluate(snapshot: MarketSnapshot, config: StrategyConfig, now_utc: datetime
         raw_risk = raw_stop - entry
 
     risk = max(raw_risk, min_stop_dist)
-    risk = min(risk, float(p.get("max_risk_usd", 10.0)))
+    ceiling = float(p.get("max_risk_usd", 10.0))
+    if not 0 < ceiling < 12 or min_stop_dist > ceiling:
+        return StrategyResult.no_setup("INVALID_RISK_RANGE", {"min_allowed": min_stop_dist})
+    risk = min(risk, ceiling)
     min_risk_atr = float(p.get("min_risk_atr", 0.2))
     max_risk_atr = float(p.get("max_risk_atr", 6.0))
     lo_bound, hi_bound = resolve_symbol_sl_bounds(

@@ -7,7 +7,7 @@ signal rules, indicators and SL/TP math are unchanged. FX-AI owns financial
 authority; this package carries no certification and no trade grant.
 """
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import math
@@ -36,6 +36,20 @@ def price_targets(*, side, entry, sl_distance, tp_distance):
     if sl <= 0 or tp <= 0:
         raise ValueError("SUPERNOVA_PRICE_TARGET_UNREPRESENTABLE")
     return sl, tp
+
+
+def _gold_target(market, now, step, stop, default):
+    """Scale the target by recent true range, retaining the reference on short history."""
+    frame = market.timeframes.get('M15')
+    bars = frame.closed_bars[-15:] if frame else ()
+    if len(bars) < 15:
+        return default, None
+    if bars[-1].time_utc + timedelta(minutes=15) > min(now, market.captured_at_utc):
+        raise ValueError('SUPERNOVA_UNCLOSED_BAR')
+    ranges = [max(b.high, a.close) - min(b.low, a.close) for a, b in zip(bars, bars[1:])]
+    atr = D(str(sum(ranges) / len(ranges)))
+    distance = min(default * 2, max(stop, atr * default / stop))
+    return (distance // step) * step, atr
 
 
 def evidence_current(con,data,symbol,now,max_age):
@@ -117,6 +131,11 @@ def evaluate(market, config, now_utc, *, db_path=None, account=None, contract=No
                 if entry%step: return no_setup("SUPERNOVA_ENTRY_TICK_ALIGNMENT")
                 sl_distance=D(str(p[asset+"_sl_usd"]))
                 tp_distance=D(str(p[asset+"_tp_usd"]))
+                if asset == 'xau' and sl_distance >= 12:
+                    return no_setup('XAU_STOP_STRUCTURE_TOO_WIDE')
+                target_atr = None
+                if asset == 'xau':
+                    tp_distance, target_atr = _gold_target(market, now, step, sl_distance, tp_distance)
                 sl,tp=price_targets(side=side,entry=entry,sl_distance=sl_distance,tp_distance=tp_distance)
                 if sl%step or tp%step:
                     return no_setup("SUPERNOVA_TARGET_TICK_ALIGNMENT")
@@ -131,6 +150,8 @@ def evaluate(market, config, now_utc, *, db_path=None, account=None, contract=No
                      "source_model_fingerprint":data["model_fingerprint"],"source_evidence_fingerprint":data["evidence_fingerprint"],
                      "confidence":confidence,"fixed_lot":str(volume),
                      "sl_price_distance":str(sl_distance),"tp_price_distance":str(tp_distance),
+                     "target_atr":str(target_atr) if target_atr is not None else None,
+                     "target_tick_size":str(step),
                      "target_unit":"SYMBOL_PRICE","account_currency":account.currency,
                      "sizing_basis":"FIXED_LOT_EXPERIMENT"})
                 candidate=build_candidate(snapshot=market,config=config,side=side,entry=float(entry),stop_loss=float(sl),take_profit=float(tp),
@@ -139,14 +160,14 @@ def evaluate(market, config, now_utc, *, db_path=None, account=None, contract=No
                 candidate=replace(candidate,candidate_id=cid,correlation_id="candidate-"+cid,opportunity_key=key)
                 return StrategyResult(candidate,Invalidation("STOP_LOSS",float(sl),"FIXED_PRICE_STOP"),evidence)
             except (KeyError,TypeError,ValueError,ArithmeticError) as exc:
-                if isinstance(exc,ValueError) and str(exc) in {"SUPERNOVA_PRICE_DISTANCE_INVALID","SUPERNOVA_PRICE_TARGET_UNREPRESENTABLE"}:
+                if isinstance(exc,ValueError) and str(exc) in {"SUPERNOVA_PRICE_DISTANCE_INVALID","SUPERNOVA_PRICE_TARGET_UNREPRESENTABLE","SUPERNOVA_UNCLOSED_BAR"}:
                     return no_setup(str(exc))
                 continue
     return no_setup("SUPERNOVA_NO_FRESH_CONFIRMED_5_OF_5")
 
 
-def validate_cash_targets(candidate,config,*,account,entry,calc_profit):
-    """Legacy call signature: validate fixed PRICE offsets, not cash PnL.
+def validate_cash_targets(candidate,config,*,account,entry,calc_profit,evidence=None):
+    """Validate the price offsets against the original sealed signal evidence.
 
     Account currency and broker profit output never scale XAU/BTC price levels.
     The execution caller still checks fresh risk, margin and broker constraints.
@@ -154,11 +175,16 @@ def validate_cash_targets(candidate,config,*,account,entry,calc_profit):
     p=config.parameters
     asset="xau" if candidate.symbol.upper().startswith("XAU") else "btc"
     try:
+        distance = D(str(p[asset+"_tp_usd"]))
+        if asset == 'xau' and evidence is not None:
+            if evidence.evidence_hash != candidate.evidence_hash:
+                return 'SUPERNOVA_PRICE_TARGET_DRIFT'
+            distance = D(evidence.values['tp_price_distance'])
         expected_sl,expected_tp=price_targets(
             side=candidate.side,
             entry=D(str(entry)),
             sl_distance=D(str(p[asset+"_sl_usd"])),
-            tp_distance=D(str(p[asset+"_tp_usd"])),
+            tp_distance=distance,
         )
         actual_sl=D(str(candidate.stop_loss))
         actual_tp=D(str(candidate.take_profit))

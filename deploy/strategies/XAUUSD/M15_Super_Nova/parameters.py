@@ -50,7 +50,7 @@ class SuperNovaParameters(_StrictModel):
     decision_timeframe: str = "M5"
     confidence_min: float = Field(default=.80, ge=0, lt=1)
     fixed_lot: float = Field(default=.01, gt=0, allow_inf_nan=False)
-    xau_sl_usd: float = Field(default=3, gt=0, allow_inf_nan=False)
+    xau_sl_usd: float = Field(default=3, gt=0, lt=12, allow_inf_nan=False)
     xau_tp_usd: float = Field(default=6, gt=0, allow_inf_nan=False)
     btc_sl_usd: float = Field(default=3, gt=0, allow_inf_nan=False)
     btc_tp_usd: float = Field(default=6, gt=0, allow_inf_nan=False)

@@ -4,8 +4,8 @@ files:
   evidence/README.md: bbe9d110e65af08d6d4d2baa1e59633c30e1d7728c252f7fc53d8cdfabfb136c
   evidence/shared_dependencies.json: 4c4ebc8ce636b53239c1bd41199ab8a5007b11c34bc95e4948377822a717287b
   evidence/source_lineage.json: 8fbd9bb6efa40ad24ccffa09c0c7b1da3b7c9f74270c3d88ecaaa2b937834c12
-  parameters.py: 3fa2abb1cf4d6204b5c484d0b745e03f152571614f2bb8caac828948347928fb
-  strategy.py: 7edbfb67851fbe2e719f584a91ff9e56ccb21f814ce30dee75ff221a1c78caa9
+  parameters.py: d6db0f587454be85b509cbc8688cf848fbd59b2e0a2490069de6ef67dddfcc49
+  strategy.py: 2e2e629482c4a85c78f2980c87c3471429d4713170e34d74e9a6d30bd3a503f0
   tests/test_xauusd_m15_super_nova_package.py: 298817da59894591eead818194e58a495f78bb80e89abd1c2a6b631ff15e37d4
 instrument: XAUUSD
 schema_version: 1
