@@ -46,7 +46,14 @@ def _owner(tmp_path, *, dispatched=True):
             is_final_check_passed=order_check_passed,
         )
         assert completed.state is ExecutionState.ACCEPTED
-    return db, ready.intent_id, now
+    # SQLiteIntentRepository.save stamps its own wall clock. Measure recovery
+    # from the persisted update, not from the start of a potentially slow dispatch.
+    with session(db) as con:
+        updated_at = con.execute(
+            "SELECT updated_at_utc FROM order_intents_v1 WHERE intent_id=?",
+            (ready.intent_id,),
+        ).fetchone()[0]
+    return db, ready.intent_id, datetime.fromisoformat(updated_at)
 
 
 def _audit(db):
@@ -236,6 +243,7 @@ def test_late_genuine_capture_upgrades_only_recovered_gap(tmp_path):
 
     db, intent_id, now = _owner(tmp_path)
     q = ExecutionSafetyAdvisoryQueue(db)
+    assert q.enqueue_missing(now_utc=now + timedelta(seconds=119)) == 0
     assert q.enqueue_missing(now_utc=now + timedelta(seconds=125)) == 1
     assert q.get(intent_id)["assessment_phase"] == "ASYNC_RECOVERY_AUDIT_GAP"
 
@@ -245,7 +253,7 @@ def test_late_genuine_capture_upgrades_only_recovered_gap(tmp_path):
         frozen, {"symbol": frozen.symbol, "volume": .1},
         context={"bid": 1.1, "ask": 1.1002},
         now_utc=now + timedelta(seconds=130),
-        captured_at_utc=now,
+        captured_at_utc=frozen.created_at_utc,
     ) is True
     assert q.get(intent_id)["status"] == "PENDING"
     with session(db) as con:
@@ -253,7 +261,7 @@ def test_late_genuine_capture_upgrades_only_recovered_gap(tmp_path):
             "SELECT input_json FROM execution_safety_advisory_v1 WHERE intent_id=?",
             (intent_id,),
         ).fetchone()[0])
-    assert raw["context"]["captured_at_utc"] == now.isoformat()
+    assert raw["context"]["captured_at_utc"] == frozen.created_at_utc.isoformat()
     assert raw["context"]["bid"] == "1.1"
 
     class Provider:
@@ -282,9 +290,14 @@ def test_late_genuine_capture_upgrades_only_recovered_gap(tmp_path):
 
 
 def test_recovery_waits_for_last_journaled_send_even_if_intent_timestamp_old(tmp_path):
-    db, intent_id, now = _owner(tmp_path)
+    db, intent_id, _ = _owner(tmp_path)
     q = ExecutionSafetyAdvisoryQueue(db)
     with session(db) as con:
+        now = datetime.fromisoformat(con.execute(
+            "SELECT timestamp_utc FROM execution_broker_events_v1 "
+            "WHERE intent_id=? AND phase='SEND' ORDER BY id DESC LIMIT 1",
+            (intent_id,),
+        ).fetchone()[0])
         con.execute(
             "UPDATE order_intents_v1 SET updated_at_utc=? WHERE intent_id=?",
             ((now - timedelta(hours=1)).isoformat(), intent_id),
