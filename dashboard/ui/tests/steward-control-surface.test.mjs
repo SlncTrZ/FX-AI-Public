@@ -5,15 +5,19 @@ import {readFileSync} from 'node:fs';
 const controls = readFileSync(new URL('../src/StrategyControls.tsx', import.meta.url), 'utf8');
 const types = readFileSync(new URL('../src/types.ts', import.meta.url), 'utf8');
 
-test('Steward operator surface is SHADOW-only and offers no ACTIVE switch', () => {
-  assert.match(controls, /aria-label="Steward mode" value="SHADOW" disabled/);
+test('Steward operator surface supports SHADOW and gated ACTIVE preview/apply', () => {
+  assert.match(controls, /useState<"SHADOW"\|"ACTIVE">\("SHADOW"\)/);
+  assert.match(controls, /aria-label="Steward mode" value=\{mode\}/);
   assert.match(controls, /<option value="SHADOW">SHADOW \(fail-safe\)<\/option>/);
-  assert.doesNotMatch(controls, /<option value="ACTIVE"/);
-  assert.doesNotMatch(controls, /setMode/);
-  assert.match(controls, /const mode="SHADOW" as const/);
-  assert.match(controls, /SHADOW-only surface; ACTIVE is not available here\./);
+  assert.match(controls, /<option value="ACTIVE">ACTIVE \(rank\/demote only\)<\/option>/);
+  assert.match(controls, /FOREX_AI_STEWARD_MODE=RANKING_ACTIVE ceiling/);
+  assert.match(controls, /authenticated Owner preview\/CAS\/apply/);
+  assert.match(controls, /exact revision scanner ACK/);
+  assert.match(controls, /valid scoped real outcome evidence/);
+  assert.doesNotMatch(controls, /SHADOW-only surface; ACTIVE is not available here\./);
   assert.match(controls, /preview:true,mode,revision:projection\.revision/);
   assert.match(controls, /preview:false,mode,revision:projection\.revision/);
+  assert.match(controls, /preview\.blockers/);
 });
 
 test('stale SHADOW scope inventory is visible read-only without position actions', () => {

@@ -1,6 +1,6 @@
 """AI-STW-01/02: Owner Steward config, scanner ACK, fencing, history and evidence labels.
 
-Wing: learning | Topic: steward_config | Updated: 2026-12-16 19:30
+Wing: learning | Topic: steward_config | Updated: 2026-12-16 23:06
 """
 from __future__ import annotations
 
@@ -163,7 +163,8 @@ def _last_audit(db, event_type):
     return json.loads(row[0])
 
 
-def test_active_is_rejected_on_preview_and_apply_without_mutating_surface(runtime):
+def test_active_is_rejected_on_preview_and_apply_without_mutating_surface(runtime, monkeypatch):
+    monkeypatch.delenv("FOREX_AI_STEWARD_MODE", raising=False)
     db, active, config = runtime
     shadow = _apply(db, active, config, "SHADOW", sc.DEFAULT_REVISION)
     shadow_revision = shadow["applied_revision"]
@@ -198,9 +199,10 @@ def test_active_is_rejected_on_preview_and_apply_without_mutating_surface(runtim
     assert sc.read_steward_config(config)["requested_mode"] == "SHADOW"
 
 
-def test_switch_to_shadow_fences_old_active_advice_and_late_receipts(runtime):
+def test_switch_to_shadow_fences_old_active_advice_and_late_receipts(runtime, monkeypatch):
     db, active, config = runtime
-    # Legacy no-config ACTIVE snapshot is authorized and effective.
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    # Legacy no-config ACTIVE snapshot is active only under explicit env ceiling.
     _seed_advisory(db, generated=NOW, effective="RANKING_ACTIVE", configured="RANKING_ACTIVE")
     assert load_active_steward_advisory(
         db, NOW + timedelta(minutes=5), config_path=config,
@@ -247,8 +249,9 @@ def test_switch_to_shadow_fences_old_active_advice_and_late_receipts(runtime):
     assert late_projection["effective_mode"] == "SHADOW_ONLY"
 
 
-def test_forged_active_config_fails_closed_and_cannot_activate(runtime):
+def test_forged_active_config_fails_closed_and_cannot_activate(runtime, monkeypatch):
     db, _active, config = runtime
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
     body = sc._canonical_revision_body(
         requested_mode="ACTIVE", updated_at_utc=NOW.isoformat(),
         previous_revision=None, actor="test",
@@ -256,15 +259,15 @@ def test_forged_active_config_fails_closed_and_cannot_activate(runtime):
     revision = sc._revision_for(body)
     config.write_text(json.dumps({**body, "revision": revision}), encoding="utf-8")
 
-    parsed = sc.read_steward_config(config)
+    parsed = sc.read_steward_config(config, db_path=db)
     assert parsed["present"] is True and parsed["valid"] is False
-    assert parsed["reason"] == "STEWARD_ACTIVE_NOT_ALLOWED"
+    assert parsed["reason"] == "STEWARD_ACTIVE_OWNER_APPROVAL_MISSING"
     assert parsed["requested_mode"] == "SHADOW" and parsed["mode"] == "SHADOW_ONLY"
 
     runtime_mode = sc.resolve_runtime_mode(db, config_path=config)
     assert runtime_mode["configured_mode"] == "SHADOW_ONLY"
     assert runtime_mode["effective_mode"] == "SHADOW_ONLY"
-    assert runtime_mode["reason"] == "STEWARD_ACTIVE_NOT_ALLOWED"
+    assert runtime_mode["reason"] == "STEWARD_ACTIVE_OWNER_APPROVAL_MISSING"
     assert runtime_mode["config_revision"] is None
 
     _seed_advisory(db, generated=NOW, effective="RANKING_ACTIVE", configured="RANKING_ACTIVE")
@@ -273,7 +276,7 @@ def test_forged_active_config_fails_closed_and_cannot_activate(runtime):
     assert snapshot["configured_mode"] == "SHADOW_ONLY"
     assert snapshot["effective_mode"] == "SHADOW_ONLY"
     assert snapshot["requested_mode"] == "SHADOW"
-    assert snapshot["reason"] == "STEWARD_ACTIVE_NOT_ALLOWED"
+    assert snapshot["reason"] == "STEWARD_ACTIVE_OWNER_APPROVAL_MISSING"
     assert snapshot["steward_config_revision"] is None
 
     projection = sc.read_steward_projection(db, config_path=config, now_utc=NOW)
@@ -281,7 +284,7 @@ def test_forged_active_config_fails_closed_and_cannot_activate(runtime):
     assert projection["requested_mode"] == "SHADOW"
     assert projection["applied_mode"] == "PENDING"
     assert projection["effective_mode"] == "SHADOW_ONLY"
-    assert projection["effective_reason"] == "STEWARD_ACTIVE_NOT_ALLOWED"
+    assert projection["effective_reason"] == "STEWARD_ACTIVE_OWNER_APPROVAL_MISSING"
     # The agent wrote a fail-safe SHADOW snapshot after fencing the legacy ACTIVE row.
     assert projection["advisory"]["state"] == "SHADOW_ONLY"
 
@@ -291,7 +294,7 @@ def test_forged_active_config_fails_closed_and_cannot_activate(runtime):
     assert sc.record_steward_config_applied(db, forged_ack) is False
 
 
-def test_legacy_no_config_active_snapshot_stays_active_without_env(tmp_path, monkeypatch):
+def test_legacy_active_snapshot_requires_explicit_env_ceiling(tmp_path, monkeypatch):
     monkeypatch.delenv("FOREX_AI_STEWARD_MODE", raising=False)
     db = tmp_path / "journal.db"
     initialize(db)
@@ -299,8 +302,21 @@ def test_legacy_no_config_active_snapshot_stays_active_without_env(tmp_path, mon
     _seed_advisory(db, generated=NOW, effective="RANKING_ACTIVE", configured="RANKING_ACTIVE")
     assert load_active_steward_advisory(
         db, NOW + timedelta(minutes=5), config_path=missing,
+    ) is None
+    fenced = sc.read_steward_projection(
+        db, config_path=missing, now_utc=NOW + timedelta(minutes=5),
+    )
+    assert fenced["config_state"] == "DEFAULT"
+    assert fenced["effective_mode"] == "SHADOW_ONLY"
+    assert fenced["advisory"]["state"] == "FENCED"
+
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    assert load_active_steward_advisory(
+        db, NOW + timedelta(minutes=5), config_path=missing,
     ) is not None
-    projection = sc.read_steward_projection(db, config_path=missing, now_utc=NOW + timedelta(minutes=5))
+    projection = sc.read_steward_projection(
+        db, config_path=missing, now_utc=NOW + timedelta(minutes=5),
+    )
     assert projection["config_state"] == "DEFAULT"
     assert projection["effective_mode"] == "RANKING_ACTIVE"
     assert projection["advisory"]["state"] == "RANKING_ACTIVE"
@@ -309,7 +325,9 @@ def test_legacy_no_config_active_snapshot_stays_active_without_env(tmp_path, mon
     ) is None
 
 
-def test_legacy_env_and_cli_active_remain_when_no_durable_config(tmp_path, monkeypatch):
+def test_legacy_env_active_requires_ceiling_and_cli_snapshot_fenced_without_env(
+    tmp_path, monkeypatch,
+):
     db = tmp_path / "journal.db"
     initialize(db)
     missing = tmp_path / "steward-config.json"
@@ -329,15 +347,19 @@ def test_legacy_env_and_cli_active_remain_when_no_durable_config(tmp_path, monke
     ) is not None
 
     monkeypatch.delenv("FOREX_AI_STEWARD_MODE", raising=False)
+    assert load_active_steward_advisory(
+        db, NOW + timedelta(hours=1), config_path=missing,
+    ) is None
     later = NOW + timedelta(hours=7)
     cli_snapshot = run_steward_agent(
         db, mode="RANKING_ACTIVE", now_utc=later, config_path=missing,
     )
     assert cli_snapshot["configured_mode"] == "RANKING_ACTIVE"
     assert cli_snapshot["effective_mode"] == "RANKING_ACTIVE"
+    # No env ceiling means the CLI-generated active snapshot is fenced.
     assert load_active_steward_advisory(
         db, later + timedelta(minutes=5), config_path=missing,
-    ) is not None
+    ) is None
 
 
 def test_invalid_or_tampered_config_fails_closed_to_shadow(runtime):

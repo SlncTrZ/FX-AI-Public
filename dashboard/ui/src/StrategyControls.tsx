@@ -182,11 +182,11 @@ type StewardAck={state:string;acknowledged:boolean;applied:boolean;revision:stri
 type StewardHistoryItem={at_utc:string;symbol?:string|null;strategy_id:string;regime:string;session:string;evidence_count:number;evidence_origin:{real:number;shadow:number;sufficient_for_ranking:boolean};recommendation:string;reason:string;priority_delta:number;shadow_first:boolean;admission_change:string;applied:boolean};
 type StewardHistory={read_only:boolean;page:number;page_size:number;total:number;pages:number;items:StewardHistoryItem[];truncated:boolean};
 type StewardProjection={source:string;observed_at?:string;config_state:string;revision:string;requested_mode:string;applied_mode:string;scanner_ack:StewardAck;effective_mode:string;effective_label?:string;effective_reason?:string|null;advisory:{state:string;generated_at_utc:string|null;expires_at_utc:string|null;snapshot_mode:string|null;snapshot_reason?:string|null;config_revision?:string|null;expired:boolean;fenced:boolean};scope:{ranking_and_shadow_demotion_only:boolean;intervenes_positions:boolean;intervenes_risk:boolean};evidence:{state:string;label?:string;reason:string;ranking_activation_from_fixture_allowed:boolean;source_breakdown?:{real_outcomes:number;shadow_outcomes:number;advisory_buckets:number;sources_separated?:boolean}};history:StewardHistory};
-type StewardPreview={preview:true;can_apply:boolean;current_revision:string;requested_mode:string;mode:string;internal_mode:string;preview_fingerprint:string;warnings:string[];fail_safe_default:string};
+type StewardPreview={preview:true;can_apply:boolean;blockers?:string[];current_revision:string;requested_mode:string;mode:string;internal_mode:string;preview_fingerprint:string;warnings:string[];fail_safe_default:string};
 function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
  const [projection,setProjection]=useState<StewardProjection|null>(null);
  const [page,setPage]=useState(1);
- const mode="SHADOW" as const;
+ const [mode,setMode]=useState<"SHADOW"|"ACTIVE">("SHADOW");
  const [preview,setPreview]=useState<StewardPreview|null>(null);
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState("");
@@ -254,16 +254,18 @@ function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
    <p>{projection.evidence.label||projection.evidence.state} ? {projection.evidence.reason}{breakdown?` ? real ${breakdown.real_outcomes} / shadow ${breakdown.shadow_outcomes}`:""}</p>
    <div className="lc-steward-actions">
     <label>Ch? ?? Steward{" "}
-     <select aria-label="Steward mode" value="SHADOW" disabled>
+     <select aria-label="Steward mode" value={mode} onChange={event=>setMode(event.target.value==="ACTIVE"?"ACTIVE":"SHADOW")}>
       <option value="SHADOW">SHADOW (fail-safe)</option>
+      <option value="ACTIVE">ACTIVE (rank/demote only)</option>
      </select>
     </label>
-    <p>SHADOW-only surface; ACTIVE is not available here.</p>
+    <p>ACTIVE requires FOREX_AI_STEWARD_MODE=RANKING_ACTIVE ceiling, authenticated Owner preview/CAS/apply, exact revision scanner ACK, and valid scoped real outcome evidence.</p>
     <button type="button" disabled={locked} onClick={()=>void startPreview()}>Xem tr??c c?u h?nh Steward</button>
    </div>
    {preview&&<div className="lc-strategy-detail" role="region" aria-label="X?c nh?n c?u h?nh Steward">
     <p>{preview.current_revision===projection.revision?"Xem tr??c":"C?u h?nh ?? ??i, c?n xem tr??c l?i"}: {preview.mode} ? {preview.internal_mode} ? rev tr??c {preview.current_revision.slice(0,12)}</p>
     {preview.warnings.map((warning,index)=><p key={index}>{warning}</p>)}
+    {(preview.blockers||[]).map((blocker,index)=><p key={blocker+index} role="alert">{blocker}</p>)}
     <button type="button" disabled={locked||!preview.can_apply||preview.current_revision!==projection.revision} onClick={()=>void apply()}>X?c nh?n ?p d?ng Steward</button>
     <button type="button" disabled={busy} onClick={()=>setPreview(null)}>H?y</button>
    </div>}

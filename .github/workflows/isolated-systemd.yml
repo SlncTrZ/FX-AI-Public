@@ -1,0 +1,49 @@
+name: FX-AI isolated systemd gate
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-systemd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated-systemd:
+    name: Isolated real user systemd cutover/recovery fault gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      FX_AI_SYSTEMD_GATE_PREFIX: forex-ai-it-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install verified Linux lock
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements.lock
+          python -m pip check
+      - name: Show existing user systemd availability (no host changes)
+        run: |
+          set -eu
+          uid="$(id -u)"
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+          if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+            export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+          fi
+          echo "uid=$uid XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-}"
+          systemctl --user show-environment >/dev/null
+      - name: Run 3-case isolated real-systemd fault-injection gate
+        run: python -B -m pytest -v -p no:cacheprovider --tb=short tests/isolated_systemd_gate.py
+      - name: Cleanup isolated transient units
+        if: always()
+        run: python -B tests/isolated_systemd_gate.py --cleanup-prefix "$FX_AI_SYSTEMD_GATE_PREFIX"

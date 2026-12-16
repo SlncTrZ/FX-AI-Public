@@ -254,11 +254,11 @@ def run_steward_agent(db_path, *, mode=None, now_utc=None, dry_run=False, config
     )
 
     now = now_utc or datetime.now(UTC)
-    owner_config = read_steward_config(config_path)
+    owner_config = read_steward_config(config_path, db_path=db_path)
     if owner_config.get("present"):
         # Durable Owner config is the single authority once it exists. ACTIVE
-        # stays SHADOW_ONLY until the scanner ACK matches its exact revision.
-        resolved = resolve_runtime_mode(Path(db_path), owner_config)
+        # stays SHADOW_ONLY until ceiling/owner/ACK/evidence gates pass.
+        resolved = resolve_runtime_mode(Path(db_path), owner_config, now_utc=now)
         configured_mode = resolved["configured_mode"]
         effective_mode = resolved["effective_mode"]
         config_revision = resolved.get("config_revision")

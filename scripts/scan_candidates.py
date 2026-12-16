@@ -299,7 +299,7 @@ from forex_ai.runtime.strategy_worker import serial_invocation
 def main() -> int:
     cfg = load_runtime_config()
     initialize(cfg.db_path)
-    owner_steward_config = read_steward_config()
+    owner_steward_config = read_steward_config(db_path=cfg.db_path)
     if owner_steward_config.get("present") and owner_steward_config.get("valid"):
         # Record the exact revision ACK before any active advisory can apply.
         try:

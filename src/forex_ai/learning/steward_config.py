@@ -1,12 +1,13 @@
 """Steward Owner control, scanner ACK and read-only advisory history.
 
-Wing: learning | Topic: steward_config | Updated: 2026-12-16 19:02
+Wing: learning | Topic: steward_config | Updated: 2026-12-16 23:06
 
 The Owner control is a durable, CAS-fenced JSON revision next to the runtime
-strategy configuration. This new surface is SHADOW-only: preview/apply reject
-``ACTIVE`` and a forged/tampered ACTIVE config fails closed to ``SHADOW_ONLY``.
-The legacy environment/CLI mode (when no durable config exists) is preserved
-unchanged; no new surface can widen it to ``RANKING_ACTIVE``. Switching to
+strategy configuration. ``SHADOW`` is the fail-safe default. Opt-in ``ACTIVE``
+requires the pre-existing deployment ceiling ``FOREX_AI_STEWARD_MODE=RANKING_ACTIVE``,
+an authenticated Owner apply record matching the exact revision, a matching
+scanner ACK for that exact revision, and sufficient scoped real outcome
+evidence; otherwise runtime fails closed to ``SHADOW_ONLY``. Switching to
 SHADOW fences old active advisory snapshots immediately, including late
 receipts. This module never places orders or changes position/risk policy.
 """
@@ -22,7 +23,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,9 +47,12 @@ INTERNAL_TO_PUBLIC = {SHADOW_ONLY: STEWARD_MODE_SHADOW, RANKING_ACTIVE: STEWARD_
 ACK_EVENT = "STEWARD_CONFIG_APPLIED"
 OWNER_EVENT = "OWNER_STEWARD_CONFIG"
 OWNER_ROLLBACK_EVENT = "OWNER_STEWARD_CONFIG_ROLLBACK"
+OWNER_SOURCE = "owner_controls"
 ADVISORY_EVENT = "STEWARD_ADVISORY_DECISION"
 INTERVENTION_EVENT = "STEWARD_INTERVENTION"
 SCANNER_SOURCE = "candidate_scanner"
+MIN_ACTIVATION_REAL_OUTCOMES = 5
+EVIDENCE_WINDOW = timedelta(days=30)
 DEFAULT_REVISION = hashlib.sha256(
     b"steward-config:v1:default:SHADOW_ONLY"
 ).hexdigest()
@@ -131,7 +135,61 @@ def _preview_fingerprint(
     ).hexdigest()
 
 
-def read_steward_config(path: Path | str | None = None, *, strategy_path: Path | str | None = None) -> dict[str, Any]:
+def _latest_owner_events(db_path: Path | str | None) -> list[tuple[str, dict[str, Any]]]:
+    if db_path is None or not Path(db_path).is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+            rows = con.execute(
+                "SELECT event_type, payload_json FROM audit_events "
+                "WHERE event_type IN (?,?) AND source=? AND entity_id='steward' ORDER BY id",
+                (OWNER_EVENT, OWNER_ROLLBACK_EVENT, OWNER_SOURCE),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [(row[0], _parse_json_object(row[1])) for row in rows]
+
+
+def _owner_apply_verified(db_path: Path | str | None, cfg: Mapping[str, Any]) -> bool:
+    """Verify a durable ACTIVE config revision was written by authenticated Owner apply."""
+    revision = cfg.get("revision")
+    requested = cfg.get("requested_mode")
+    internal = cfg.get("mode")
+    previous = cfg.get("previous_revision")
+    actor = cfg.get("actor")
+    updated = cfg.get("updated_at_utc")
+    if not all((
+        isinstance(revision, str) and revision,
+        requested == STEWARD_MODE_ACTIVE,
+        internal == RANKING_ACTIVE,
+        isinstance(actor, str) and actor,
+        isinstance(updated, str) and updated,
+    )):
+        return False
+    approved = False
+    for event_type, payload in _latest_owner_events(db_path):
+        if event_type == OWNER_ROLLBACK_EVENT:
+            if payload.get("rejected_revision") == revision:
+                approved = False
+            continue
+        if (
+            payload.get("revision") == revision
+            and payload.get("requested_mode") == requested
+            and payload.get("internal_mode") == internal
+            and payload.get("previous_revision") == previous
+            and payload.get("actor") == actor
+            and payload.get("updated_at_utc") == updated
+        ):
+            approved = True
+    return approved
+
+
+def read_steward_config(
+    path: Path | str | None = None,
+    *,
+    db_path: Path | str | None = None,
+    strategy_path: Path | str | None = None,
+) -> dict[str, Any]:
     """Read and validate the durable config. Invalid content fails closed to SHADOW."""
     target = steward_config_path(path, strategy_path=strategy_path)
     base = {
@@ -142,6 +200,8 @@ def read_steward_config(path: Path | str | None = None, *, strategy_path: Path |
         "revision": DEFAULT_REVISION,
         "updated_at_utc": None,
         "previous_revision": None,
+        "actor": None,
+        "owner_verified": False,
         "reason": None,
     }
     if target.is_symlink() or (target.exists() and not target.is_file()):
@@ -168,7 +228,7 @@ def read_steward_config(path: Path | str | None = None, *, strategy_path: Path |
     actor = raw.get("actor")
     revision = raw.get("revision")
     if (
-        not isinstance(updated, str) or not updated
+        not isinstance(updated, str) or not updated or _instant(updated) is None
         or not (previous is None or (isinstance(previous, str) and 0 < len(previous) <= 128))
         or not isinstance(actor, str) or not actor
         or not isinstance(revision, str) or len(revision) != 64
@@ -180,11 +240,7 @@ def read_steward_config(path: Path | str | None = None, *, strategy_path: Path |
     )
     if _revision_for(body) != revision:
         return {**base, "present": True, "valid": False, "reason": "STEWARD_CONFIG_HASH_MISMATCH"}
-    if requested == STEWARD_MODE_ACTIVE:
-        # A forged/hand-written ACTIVE file cannot widen the new surface; fail
-        # closed to SHADOW even if its revision hash is internally consistent.
-        return {**base, "present": True, "valid": False, "reason": "STEWARD_ACTIVE_NOT_ALLOWED"}
-    return {
+    parsed = {
         **base,
         "present": True,
         "valid": True,
@@ -194,7 +250,22 @@ def read_steward_config(path: Path | str | None = None, *, strategy_path: Path |
         "updated_at_utc": updated,
         "previous_revision": previous,
         "actor": actor,
+        "owner_verified": False,
     }
+    if requested == STEWARD_MODE_ACTIVE:
+        if not _owner_apply_verified(db_path, parsed):
+            return {
+                **base,
+                "present": True,
+                "valid": False,
+                "revision": revision,
+                "updated_at_utc": updated,
+                "previous_revision": previous,
+                "actor": actor,
+                "reason": "STEWARD_ACTIVE_OWNER_APPROVAL_MISSING",
+            }
+        parsed["owner_verified"] = True
+    return parsed
 
 
 def _atomic_write_config(path: Path, data: bytes) -> None:
@@ -267,14 +338,18 @@ def record_steward_config_applied(
     *,
     now_utc: datetime | None = None,
 ) -> bool:
-    """Record the scanner's matching revision ACK for the SHADOW-only surface."""
+    """Record the scanner's matching revision ACK for a valid Owner config."""
     if (
         not config.get("present")
         or not config.get("valid")
         or not config.get("revision")
-        or config.get("requested_mode") != STEWARD_MODE_SHADOW
-        or config.get("mode") != SHADOW_ONLY
+        or (config.get("requested_mode"), config.get("mode")) not in {
+            (STEWARD_MODE_SHADOW, SHADOW_ONLY),
+            (STEWARD_MODE_ACTIVE, RANKING_ACTIVE),
+        }
     ):
+        return False
+    if config.get("requested_mode") == STEWARD_MODE_ACTIVE and not _owner_apply_verified(db_path, config):
         return False
     if ack_matches(_latest_ack(db_path), config):
         return False
@@ -308,19 +383,135 @@ def _env_mode() -> str:
         return SHADOW_ONLY
 
 
+def active_ceiling_allowed() -> bool:
+    """Explicit pre-existing deployment permission ceiling for durable ACTIVE."""
+    return _env_mode() == RANKING_ACTIVE
+
+
+def _real_outcome_qualifies(item: Mapping[str, Any], *, now: datetime) -> bool:
+    if item.get("stream") != "real":
+        return False
+    scope = item.get("scope")
+    if not (
+        isinstance(scope, (list, tuple))
+        and len(scope) == 3
+        and all(isinstance(part, str) and part.strip() for part in scope)
+    ):
+        return False
+    if not isinstance(item.get("candidate_id"), str) or not item["candidate_id"]:
+        return False
+    if item.get("classification") == "EXECUTION_OR_NEWS_DRAG":
+        return False
+    realized_r = item.get("realized_r")
+    if (
+        isinstance(realized_r, bool)
+        or not isinstance(realized_r, (int, float))
+        or not math.isfinite(float(realized_r))
+    ):
+        return False
+    generated_at = item.get("generated_at")
+    known_at = item.get("known_at")
+    if not (isinstance(generated_at, datetime) and isinstance(known_at, datetime)):
+        return False
+    if not (generated_at <= known_at <= now):
+        return False
+    return known_at >= now - EVIDENCE_WINDOW
+
+
+def evaluate_activation_evidence(
+    db_path: Path,
+    *,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Evaluate scoped, matured real broker-reconciled outcomes only.
+
+    Fixture rows, unscoped legacy trade rows and shadow simulations never count.
+    Evidence is always re-read from the journal instead of a file/snapshot.
+    """
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    insufficient = {
+        "state": "INSUFFICIENT_EVIDENCE",
+        "reason": "INSUFFICIENT_SCOPED_REAL_OUTCOMES",
+        "label": "INSUFFICIENT_REAL_OUTCOME_EVIDENCE",
+        "owner_activation_policy": "EXPLICIT_OWNER_DECISION_REQUIRED",
+        "ranking_activation_from_fixture_allowed": False,
+        "real_and_shadow_sources_separated": True,
+        "qualifying_real_outcomes": 0,
+        "required_real_outcomes": MIN_ACTIVATION_REAL_OUTCOMES,
+        "qualifying_scopes": 0,
+        "window_days": EVIDENCE_WINDOW.days,
+    }
+    if not Path(db_path).is_file():
+        return insufficient
+    try:
+        from forex_ai.learning.steward_attribution import read_outcomes
+
+        outcomes = read_outcomes(Path(db_path), now_utc=now)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return {**insufficient, "reason": "STEWARD_EVIDENCE_UNAVAILABLE"}
+    unique: dict[str, Mapping[str, Any]] = {}
+    for item in outcomes:
+        if not isinstance(item, Mapping) or not _real_outcome_qualifies(item, now=now):
+            continue
+        candidate_id = item["candidate_id"]
+        previous = unique.get(candidate_id)
+        if previous is None or item["known_at"] > previous["known_at"]:
+            unique[candidate_id] = item
+    count = len(unique)
+    scopes = {tuple(item["scope"]) for item in unique.values()}
+    if count < MIN_ACTIVATION_REAL_OUTCOMES:
+        return {
+            **insufficient,
+            "qualifying_real_outcomes": count,
+            "qualifying_scopes": len(scopes),
+        }
+    return {
+        "state": "VALID_SCOPED_REAL_EVIDENCE",
+        "reason": "SCOPED_REAL_OUTCOMES_SUFFICIENT",
+        "label": "VALID_SCOPED_REAL_OUTCOME_EVIDENCE",
+        "owner_activation_policy": "EXPLICIT_OWNER_DECISION_REQUIRED",
+        "ranking_activation_from_fixture_allowed": False,
+        "real_and_shadow_sources_separated": True,
+        "qualifying_real_outcomes": count,
+        "required_real_outcomes": MIN_ACTIVATION_REAL_OUTCOMES,
+        "qualifying_scopes": len(scopes),
+        "window_days": EVIDENCE_WINDOW.days,
+    }
+
+
+def _active_runtime_gate_reason(
+    db_path: Path,
+    cfg: Mapping[str, Any],
+    *,
+    now_utc: datetime | None = None,
+) -> str | None:
+    if not active_ceiling_allowed():
+        return "STEWARD_ACTIVE_CEILING_REQUIRED"
+    if not _owner_apply_verified(db_path, cfg):
+        return "STEWARD_ACTIVE_OWNER_APPROVAL_MISSING"
+    if not ack_matches(_latest_ack(Path(db_path)), cfg):
+        return "STEWARD_SCANNER_ACK_REQUIRED"
+    evidence = evaluate_activation_evidence(Path(db_path), now_utc=now_utc)
+    if evidence["state"] != "VALID_SCOPED_REAL_EVIDENCE":
+        return "STEWARD_ACTIVE_EVIDENCE_INSUFFICIENT"
+    return None
+
+
 def resolve_runtime_mode(
     db_path: Path,
     config: Mapping[str, Any] | None = None,
     *,
     config_path: Path | str | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Return configured/effective mode for the Steward timer.
 
-    If a durable Owner config exists it is the sole authority and is
-    SHADOW-only (ACTIVE fails closed). Without a config file the legacy
-    environment mode remains supported and defaults to SHADOW_ONLY.
+    A durable config is the sole authority. SHADOW is fail-safe. ACTIVE is
+    effective only while the pre-existing env ceiling, authenticated Owner
+    apply record, current-revision scanner ACK and scoped real outcome evidence
+    all remain valid; otherwise runtime falls back to SHADOW_ONLY.
     """
-    cfg = config if config is not None else read_steward_config(config_path)
+    cfg = config if config is not None else read_steward_config(config_path, db_path=db_path)
     if cfg.get("present"):
         if not cfg.get("valid"):
             return {
@@ -330,19 +521,28 @@ def resolve_runtime_mode(
                 "config_revision": None,
                 "requested_mode": STEWARD_MODE_SHADOW,
             }
-        if cfg.get("mode") != SHADOW_ONLY or cfg.get("requested_mode") != STEWARD_MODE_SHADOW:
+        if cfg.get("requested_mode") == STEWARD_MODE_SHADOW and cfg.get("mode") == SHADOW_ONLY:
             return {
                 "configured_mode": SHADOW_ONLY,
                 "effective_mode": SHADOW_ONLY,
-                "reason": "STEWARD_ACTIVE_NOT_ALLOWED",
-                "config_revision": cfg.get("revision"),
+                "reason": None,
+                "config_revision": cfg["revision"],
                 "requested_mode": STEWARD_MODE_SHADOW,
+            }
+        if cfg.get("requested_mode") == STEWARD_MODE_ACTIVE and cfg.get("mode") == RANKING_ACTIVE:
+            gate_reason = _active_runtime_gate_reason(db_path, cfg, now_utc=now_utc)
+            return {
+                "configured_mode": RANKING_ACTIVE,
+                "effective_mode": SHADOW_ONLY if gate_reason else RANKING_ACTIVE,
+                "reason": gate_reason,
+                "config_revision": cfg.get("revision"),
+                "requested_mode": STEWARD_MODE_ACTIVE,
             }
         return {
             "configured_mode": SHADOW_ONLY,
             "effective_mode": SHADOW_ONLY,
-            "reason": None,
-            "config_revision": cfg["revision"],
+            "reason": "STEWARD_CONFIG_INVALID",
+            "config_revision": cfg.get("revision"),
             "requested_mode": STEWARD_MODE_SHADOW,
         }
     env = _env_mode()
@@ -392,7 +592,7 @@ def advisory_is_active(
     now_utc: datetime | None = None,
     config_path: Path | str | None = None,
 ) -> bool:
-    """True only for a current, unexpired active advisory allowed by current config."""
+    """True only for a current, unexpired active advisory allowed by all gates."""
     if not isinstance(snapshot, Mapping) or snapshot.get("effective_mode") != RANKING_ACTIVE:
         return False
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
@@ -400,17 +600,20 @@ def advisory_is_active(
     end = _instant(snapshot.get("expires_at_utc"))
     if not (start and end and start <= now < end):
         return False
-    cfg = read_steward_config(config_path)
+    cfg = read_steward_config(config_path, db_path=db_path)
     if cfg.get("present"):
-        if not cfg.get("valid") or cfg.get("requested_mode") != STEWARD_MODE_ACTIVE:
+        if (
+            not cfg.get("valid")
+            or cfg.get("requested_mode") != STEWARD_MODE_ACTIVE
+            or cfg.get("mode") != RANKING_ACTIVE
+        ):
             return False
         if snapshot.get("steward_config_revision") != cfg.get("revision"):
             return False
-        return ack_matches(_latest_ack(Path(db_path)), cfg)
-    # Legacy mode without a durable config keeps prior snapshot-driven behavior
-    # (including explicit CLI opt-in); the fail-safe default still produces
-    # SHADOW_ONLY snapshots unless an operator explicitly opted in.
-    return True
+        return _active_runtime_gate_reason(db_path, cfg, now_utc=now) is None
+    # Legacy no-config consumption still needs the pre-existing explicit env
+    # ceiling; permission is never inferred from an old snapshot alone.
+    return active_ceiling_allowed()
 
 
 def read_steward_history(
@@ -522,10 +725,10 @@ def read_steward_projection(
 ) -> dict[str, Any]:
     """Project requested/applied/scanner-ACK/effective state and read-only history."""
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
-    cfg = read_steward_config(config_path)
+    cfg = read_steward_config(config_path, db_path=Path(db_path))
     ack = _latest_ack(Path(db_path)) if cfg.get("present") and cfg.get("valid") else None
     matched = ack_matches(ack, cfg)
-    runtime = resolve_runtime_mode(Path(db_path), cfg)
+    runtime = resolve_runtime_mode(Path(db_path), cfg, now_utc=now)
     snapshot = _latest_advisory(Path(db_path))
     snapshot_mode = snapshot.get("effective_mode") if snapshot else None
     snapshot_at = snapshot.get("generated_at_utc") if snapshot else None
@@ -604,6 +807,9 @@ def read_steward_projection(
         effective_reason = "STEWARD_CONFIG_SHADOW"
     elif cfg.get("present") and not cfg.get("valid"):
         effective_reason = cfg.get("reason") or "STEWARD_CONFIG_INVALID"
+    elif cfg.get("present") and cfg.get("valid") and cfg.get("requested_mode") == STEWARD_MODE_ACTIVE:
+        # Keep the explicit runtime gate reason (ceiling/ACK/evidence fallback).
+        effective_reason = runtime.get("reason") or "STEWARD_ADVISORY_UNAVAILABLE"
     elif not cfg.get("present") and requested == STEWARD_MODE_SHADOW:
         effective_reason = "STEWARD_FAIL_SAFE_SHADOW"
 
@@ -624,6 +830,17 @@ def read_steward_projection(
         "shadow_outcomes": sum(int(b.get("shadow_count") or 0) for b in buckets),
         "advisory_buckets": len(buckets),
         "sources_separated": True,
+    }
+    evidence_eval = evaluate_activation_evidence(Path(db_path), now_utc=now)
+    evidence = {
+        **evidence_eval,
+        "source_breakdown": source_breakdown,
+        "required_real_comparison": [
+            "same_eligible_candidates",
+            "same_slot_exposure_state",
+            "no_op_vs_admission_change",
+            "matured_net_outcome_by_source",
+        ],
     }
     return {
         "source": "forex_ai_steward_control",
@@ -656,21 +873,7 @@ def read_steward_projection(
             "intervenes_positions": False,
             "intervenes_risk": False,
         },
-        "evidence": {
-            "state": "INSUFFICIENT_EVIDENCE",
-            "reason": "STEWARD_REPLAY_REPORT_UNAVAILABLE",
-            "label": "INSUFFICIENT_REAL_REPLAY_EVIDENCE",
-            "owner_activation_policy": "EXPLICIT_OWNER_DECISION_REQUIRED",
-            "ranking_activation_from_fixture_allowed": False,
-            "real_and_shadow_sources_separated": True,
-            "source_breakdown": source_breakdown,
-            "required_real_comparison": [
-                "same_eligible_candidates",
-                "same_slot_exposure_state",
-                "no_op_vs_admission_change",
-                "matured_net_outcome_by_source",
-            ],
-        },
+        "evidence": evidence,
         "history": history,
     }
 
@@ -730,9 +933,9 @@ def apply_steward_config(
         requested = canonical_public_mode(payload[mode_fields[0]])
     except ValueError:
         raise ControlDenied("INVALID_STEWARD_MODE", 400) from None
-    if requested == STEWARD_MODE_ACTIVE:
-        # New preview/apply surface stays SHADOW-only; legacy env/CLI behavior
-        # without a durable config file is the only preserved ACTIVE path.
+    if requested == STEWARD_MODE_ACTIVE and not active_ceiling_allowed():
+        # Durable ACTIVE is allowed only under the pre-existing explicit
+        # deployment ceiling; never inferred from UI/file/snapshot.
         raise ControlDenied("STEWARD_ACTIVE_NOT_ALLOWED", 400)
     proposed_internal = PUBLIC_TO_INTERNAL[requested]
     revision = payload.get("revision")
@@ -746,7 +949,7 @@ def apply_steward_config(
     target_path = steward_config_path(config_path, strategy_path=active_path)
     lock_path = target_path.with_name(target_path.name + ".control.lock")
     with file_lock(lock_path, exclusive=True, timeout_seconds=10.0):
-        current = read_steward_config(target_path)
+        current = read_steward_config(target_path, db_path=db)
         if current.get("present") and not current.get("valid"):
             raise ControlDenied(current.get("reason") or "STEWARD_CONFIG_INVALID", 409)
         current_revision = current["revision"]
@@ -758,10 +961,16 @@ def apply_steward_config(
             requested_mode=requested,
             internal=proposed_internal,
         )
+        blockers: list[str] = []
+        if proposed_internal == RANKING_ACTIVE:
+            evidence = evaluate_activation_evidence(db)
+            if evidence["state"] != "VALID_SCOPED_REAL_EVIDENCE":
+                blockers.append("STEWARD_ACTIVE_EVIDENCE_INSUFFICIENT")
         plan = {
             "operation": "steward_config",
             "preview": True,
-            "can_apply": True,
+            "can_apply": not blockers,
+            "blockers": blockers,
             "current_revision": current_revision,
             "before_mode": current["requested_mode"],
             "before_internal_mode": current["mode"],
@@ -777,7 +986,7 @@ def apply_steward_config(
                 "intervenes_risk": False,
             },
             "warnings": (
-                ["RANKING_ACTIVE_REQUIRES_SCANNER_ACK"]
+                ["RANKING_ACTIVE_REQUIRES_SCANNER_ACK", "RANKING_ACTIVE_REQUIRES_SCOPED_REAL_EVIDENCE"]
                 if proposed_internal == RANKING_ACTIVE
                 else ["SHADOW_FENCES_EXISTING_ACTIVE_ADVICE"]
             ),
@@ -786,6 +995,8 @@ def apply_steward_config(
             return plan
         if payload.get("preview_fingerprint") != preview_fp:
             raise ControlDenied("STEWARD_PREVIEW_MISMATCH", 409)
+        if blockers:
+            raise ControlDenied(blockers[0], 409)
 
         do_verify_ack = bool(verify_ack if verify_ack is not None else payload.get("verify_ack", True))
         raw_timeout = ack_timeout_seconds if ack_timeout_seconds is not None else payload.get(
@@ -836,7 +1047,7 @@ def apply_steward_config(
             log_audit_event(
                 db,
                 event_type=OWNER_EVENT,
-                source="owner_controls",
+                source=OWNER_SOURCE,
                 entity_id="steward",
                 payload={
                     "before_revision": current_revision,
@@ -845,6 +1056,8 @@ def apply_steward_config(
                     "requested_mode": requested,
                     "internal_mode": proposed_internal,
                     "revision": new_revision,
+                    "updated_at_utc": body["updated_at_utc"],
+                    "previous_revision": body["previous_revision"],
                     "preview_fingerprint": preview_fp,
                     "actor": actor,
                     "scope": plan["scope"],
@@ -862,15 +1075,18 @@ def apply_steward_config(
         ack_ok = False
         ack_details: Any = None
         # SHADOW is fail-safe and fences old ACTIVE advice immediately: apply it
-        # without waiting for a scanner receipt. ACTIVE requires a matching ACK
-        # for the exact new revision before it can ever become effective.
-        if proposed_internal == RANKING_ACTIVE and (
-            do_verify_ack or ack_verifier is not None or timeout_s > 0
-        ):
+        # without waiting for a scanner receipt. ACTIVE always requires a matching
+        # ACK for the exact new revision before it can ever become effective.
+        if proposed_internal == RANKING_ACTIVE:
             if ack_verifier is not None:
                 ack_ok, ack_details = ack_verifier(new_config, target_path)
             else:
                 ack_ok, ack_details = _wait_for_ack(db, new_config, timeout_s=timeout_s, clock=time)
+            if ack_ok and not ack_matches(_latest_ack(db), new_config):
+                ack_ok, ack_details = False, {
+                    "reason": "SCANNER_ACK_NOT_PERSISTED",
+                    "scanner_ack": _latest_ack(db),
+                }
 
         if not ack_ok and proposed_internal == RANKING_ACTIVE:
             # ACTIVE never activates without ACK; restore the predecessor bytes.
@@ -882,7 +1098,7 @@ def apply_steward_config(
                 log_audit_event(
                     db,
                     event_type=OWNER_ROLLBACK_EVENT,
-                    source="owner_controls",
+                    source=OWNER_SOURCE,
                     entity_id="steward",
                     payload={
                         "reason": "SCANNER_ACK_MISMATCH",
