@@ -31,6 +31,8 @@ def decide_manual_close(
         old_volume = Decimal(str(detected["volume"]))
         new_volume = Decimal(str(fresh["volume"]))
         if (str(fresh["symbol"]) != str(detected["symbol"])
+                or fresh.get("identifier") != detected.get("identifier")
+                or fresh.get("price_open") != detected.get("price_open")
                 or int(fresh["type"]) != int(detected["type"])
                 or not old_volume.is_finite() or old_volume <= 0
                 or new_volume != old_volume):

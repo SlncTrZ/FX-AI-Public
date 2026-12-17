@@ -31,7 +31,9 @@ from forex_ai.execution.mt5 import (
     build_smart_trade_request,
     order_check_passed,
 )
-from forex_ai.execution.manual_watchdog_sweep import run_manual_watchdog_sweep
+from forex_ai.execution.manual_watchdog_sweep import load_owned_position_identity
+from forex_ai.execution.manual_mt5_adapter import ManualMT5Adapter
+from forex_ai.execution.manual_protection_manager import protect_positions
 from forex_ai.integration.adapters import candidate_input
 from forex_ai.integration.execution import GuardedExecutionService, ExecutionDisarmed
 from forex_ai.journal.db import initialize, log_audit_event
@@ -106,20 +108,22 @@ def _public_execution_guard_reason(message: str) -> str:
 from forex_ai.runtime.strategy_worker import serial_invocation
 
 def sweep_manual(db_path, client, synced, symbol):
-    broker_state = synced.broker_state
+    """Use the same original-R anchor and dispatch lock as the dedicated watchdog."""
     try:
-        if not any(p.get('symbol') == symbol for p in synced.raw_positions):
+        rows = [p for p in synced.raw_positions if p.get('symbol') == symbol and p.get('sl') and p.get('tp')]
+        if not rows:
             return
-        result = run_manual_watchdog_sweep(
-            db_path=db_path, broker=client, raw_positions=synced.raw_positions,
-            ticks={t.symbol: t for t in broker_state.ticks},
-            contracts={c.symbol: c for c in broker_state.contracts},
-            constants=client.execution_constants(), now_utc=datetime.now(UTC),
-            fxai_magic=_policy().magic, allow_unprotected_close=False,
-            account_fingerprint=broker_state.account.identity_fingerprint, sweep_symbol=symbol,
+        adapter = ManualMT5Adapter(client)
+        fingerprint = adapter.fingerprint()
+        journal_fp = adapter.journal_fingerprint()
+        if journal_fp != synced.broker_state.account.identity_fingerprint:
+            return
+        results = protect_positions(
+            db_path=db_path, broker=adapter, rows=rows, account_fingerprint=fingerprint,
+            owned=lambda: load_owned_position_identity(db_path, account_fingerprint=(journal_fp, fingerprint)),
         )
-        print(json.dumps({'status': 'watchdog_sweep', 'scanned': result.scanned, 'manual': result.manual,
-                          'acted': len(result.acted), 'failed': len(result.failed)}))
+        print(json.dumps({'status': 'watchdog_sweep', 'scanned': len(rows),
+                          'acted': sum(':SENT:' in item for item in results), 'events': len(results)}))
     except Exception as exc:  # noqa: BLE001 - protection failure must not block entry evaluation
         try:
             log_audit_event(db_path, event_type='MANUAL_WATCHDOG_SWEEP_FAILED', source='manual_trade_watchdog',

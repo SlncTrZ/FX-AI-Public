@@ -105,7 +105,7 @@ def process_manual_close_batch(
     owned: Callable[[], tuple[set[int], set[str]]],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> tuple[str, ...]:
-    """T0 first missing SL/TP -> T0+100ms fresh scan -> close ALL now unsafe.
+    """T0 first missing SL/TP -> T0+100ms fresh scan -> protect before fallback close.
 
     The deadline is for the logical GROUP, never reset or delayed by a later
     ticket. A follower appearing only in the deadline readback is included
@@ -182,6 +182,7 @@ def process_manual_close_batch(
                 except (KeyError, TypeError, ValueError, OverflowError):
                     continue
             batch: list[dict[str, Any]] = []
+            eligible: list[dict[str, Any]] = []
             first_by_ticket: dict[int, datetime] = {}
             for ticket, matches in live_by_ticket.items():
                 if len(matches) != 1:
@@ -212,6 +213,17 @@ def process_manual_close_batch(
                 )
                 if recorded is None:
                     results.append(f"BULK:{ticket}:DETECTION_UNVERIFIED")
+                    continue
+                eligible.append(dict(fresh))
+            attach = getattr(broker, "attach_many", None)
+            outcomes = (attach(db_path, eligible, account_fingerprint, owned, clock)
+                        if callable(attach) else [None] * len(eligible))
+            if len(outcomes) != len(eligible):
+                return tuple(results + ["BULK:PROTECTION_UNVERIFIED"])
+            for fresh, result in zip(eligible, outcomes, strict=True):
+                ticket = int(fresh["ticket"])
+                if result is not None:
+                    results.append(f"BULK:{ticket}:{result}")
                     continue
                 claimed = claim_close(
                     db_path, account_fingerprint, ticket, str(fresh["symbol"]),

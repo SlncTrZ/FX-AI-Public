@@ -95,6 +95,11 @@ def process_manual_close(
             )
             if verdict != "CLOSE_ELIGIBLE":
                 return verdict
+            attach = getattr(broker, "attach_missing", None)
+            if callable(attach):
+                result = attach(db_path, fresh, account_fingerprint, owned, clock)
+                if result is not None:
+                    return result
             if not broker.check(fresh):
                 return "PREFLIGHT_REJECTED"
             # Owner protection can change during broker preflight; do not use
@@ -136,7 +141,7 @@ def process_manual_close(
             ack = record_close_ack(db_path, account_fingerprint, ticket, response)
             if ack != "ACK_RECORDED":
                 return "UNKNOWN"
-            # SLA is separate from the full 500 ms grace. Classify the
+            # SLA is separate from the 100 ms grace. Classify the
             # adapter dispatch attempt timestamp, not the broker ACK time.
             # This is not a measurement of MT5's eventual order_send/close.
             if (send_at - first).total_seconds() > CLOSE_DISPATCH_SLA_SECONDS:

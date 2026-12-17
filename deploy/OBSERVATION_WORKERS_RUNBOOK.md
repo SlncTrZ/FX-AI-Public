@@ -16,7 +16,7 @@ Unit files in `deploy/` define the managed Linux `systemd --user` topology:
 | **Pending review** | `forex-ai-review-pending.timer` | The timer and oneshot service ship in `deploy/`; the installer does not enable the timer by default. |
 | **Steward observation** | `forex-ai-steward-agent.timer` → `forex-ai-steward-agent.service` | Enabled on fresh install; every four hours (`00,04,08,12,16,20:15 UTC`). `FOREX_AI_STEWARD_MODE` defaults to `SHADOW_ONLY`. Check systemd directly; the timer is outside the Service Health allowlist. |
 | **Execution and auto-arm timers** | `forex-ai-execute-pending.timer`, `forex-ai-weekend-close.timer`, `forex-ai-auto-live-week.timer` | Trigger oneshot services; disabled and stopped on fresh install. |
-| **Opt-in Protective Watchdog** | `forex-ai-manual-watchdog.service` | Disabled by default on fresh install; when enabled by Owner, automatically closes unprotected manual positions (missing SL/TP) and blocks new entries until flat/protected. |
+| **Opt-in Protective Watchdog** | `forex-ai-manual-watchdog.service` | Disabled by default on fresh install; when enabled by Owner, attempts missing SL/TP after grace, reconciles uncertain modifications and falls back to the existing close path if protection fails. New entries stay blocked until flat/protected. |
 
 > **Caution:** Observation journal writers (`run_observation_worker.py`, `run_missed_quote_worker.py`, `run_observe.py`) are not inert read-only inspectors—they maintain SQLite state, queue cursors, and cashflow-adjusted HWM checkpoints. Never launch `execute-pending` or `reconcile` merely as an observation check.
 

@@ -36,7 +36,7 @@ Inspect `runtime_heartbeats` (`health_state`, `reason`) in `$HOME/.local/share/f
 - **`STALE_TICK:<symbol>` / `TICK_UNAVAILABLE:<symbol>`:**
   - Non-crypto symbols (FX/Metals) during weekend closure (`Fri 17:00 NY -> Sun 17:05 NY`) are treated as `WEEKEND_CLOSED:<symbol>` without degrading system health while preserving `contracts_fingerprint`.
   - Stale ticks during open market hours or on 24/7 crypto symbols (`BTCUSDm`) remain fail-closed `DEGRADED`. Check MT5 terminal connectivity, RPyC bridge (`127.0.0.1:18812`), and broker market watch subscription.
-- **`EXTERNAL_POSITION_UNPROTECTED`:** A manual or external position lacks SL/TP. New entries stay blocked until protected or closed (`forex-ai-manual-watchdog.service` handles automatic protective closure when enabled by Owner).
+- **`EXTERNAL_POSITION_UNPROTECTED`:** A manual or external position lacks SL/TP. New entries stay blocked until protected or closed. When enabled by Owner, `forex-ai-manual-watchdog.service` first tries to attach the missing SL/TP after the 100 ms grace; if it cannot protect the position, it uses the existing close fallback after rechecking, reconciling ambiguous sends before retry with no double dispatch. See [Runtime Policy](RUNTIME_POLICY_CONTRACT.md#protected-manual-position-sl-policy-owner-approval-2026-11-21-f10-manual-only-revision-2026-12-17).
 
 ---
 

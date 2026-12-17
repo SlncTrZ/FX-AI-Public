@@ -67,6 +67,7 @@ class _FakeWatchdogBroker:
 class _FakeSweepBroker:
     def __init__(self) -> None:
         self.closed_requests: list[dict] = []
+        self.modifies: list[dict] = []
 
     def order_check(self, request: dict) -> dict:
         return {"retcode": 0, "comment": "ok"}
@@ -76,6 +77,7 @@ class _FakeSweepBroker:
         return {"retcode": 10009, "deal": 900002}
 
     def update_protection(self, request: dict) -> dict:
+        self.modifies.append(dict(request))
         return {"retcode": 10009}
 
 
@@ -241,6 +243,7 @@ def test_sweep_respects_allow_unprotected_close_flag_for_btc(tmp_path: Path) -> 
     constants = {
         "TRADE_RETCODE_DONE": 10009,
         "TRADE_ACTION_DEAL": 1,
+        "TRADE_ACTION_SLTP": 6,
         "ORDER_TYPE_BUY": 0,
         "ORDER_TYPE_SELL": 1,
         "ORDER_TIME_GTC": 0,
@@ -289,3 +292,66 @@ def test_sweep_respects_allow_unprotected_close_flag_for_btc(tmp_path: Path) -> 
     assert len(broker_close.closed_requests) == 1
     assert broker_close.closed_requests[0]["position"] == 5576529389
     assert len(res_acted.acted) == 1
+
+
+def test_sweep_protected_btc_trails_015r_with_persisted_original_r(tmp_path: Path) -> None:
+    db_path = tmp_path / "sweep_btc_trail.sqlite"
+    initialize(db_path)
+    t0 = datetime(2026, 12, 5, 5, 7, 9, tzinfo=UTC)
+    base = {
+        "ticket": 5576531590,
+        "symbol": "BTCUSDm",
+        "type": 0,
+        "volume": 0.1,
+        "price_open": 58000.0,
+        "price_current": 58080.0,  # +0.8R of original R=100
+        "sl": 57900.0,
+        "tp": 58300.0,
+        "magic": 0,
+        "comment": "",
+    }
+    ticks = {"BTCUSDm": _btc_tick(t0)}
+    contracts = {"BTCUSDm": _btc_contract()}
+    constants = {
+        "TRADE_RETCODE_DONE": 10009,
+        "TRADE_ACTION_DEAL": 1,
+        "TRADE_ACTION_SLTP": 6,
+        "ORDER_TYPE_BUY": 0,
+        "ORDER_TYPE_SELL": 1,
+        "ORDER_TIME_GTC": 0,
+        "ORDER_FILLING_FOK": 0,
+        "ORDER_FILLING_IOC": 1,
+        "ORDER_FILLING_RETURN": 2,
+    }
+
+    broker = _FakeSweepBroker()
+    first = run_manual_watchdog_sweep(
+        db_path=db_path, broker=broker, raw_positions=[dict(base)],
+        ticks=ticks, contracts=contracts, constants=constants,
+        now_utc=t0, fxai_magic=260904, allow_unprotected_close=False,
+    )
+    assert first.acted and first.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    assert broker.modifies[0]["position"] == 5576531590
+    assert broker.modifies[0]["sl"] == 58065.0  # 58080 - 0.15*100
+    assert broker.modifies[0]["tp"] == 58300.0  # TP untouched
+
+    # Broker readback now carries the moved stop; original R must stay 100.
+    moved = {**base, "sl": 58065.0, "price_current": 58120.0}
+    second = run_manual_watchdog_sweep(
+        db_path=db_path, broker=broker, raw_positions=[moved],
+        ticks=ticks, contracts=contracts, constants=constants,
+        now_utc=t0 + timedelta(seconds=15), fxai_magic=260904,
+        allow_unprotected_close=False,
+    )
+    assert second.acted and second.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    assert broker.modifies[1]["sl"] == 58105.0  # 58120 - 15
+
+    pullback = {**moved, "sl": 58105.0, "price_current": 58090.0}
+    third = run_manual_watchdog_sweep(
+        db_path=db_path, broker=broker, raw_positions=[pullback],
+        ticks=ticks, contracts=contracts, constants=constants,
+        now_utc=t0 + timedelta(seconds=30), fxai_magic=260904,
+        allow_unprotected_close=False,
+    )
+    assert len(broker.modifies) == 2  # trailing never loosens on pullback
+    assert third.held and third.held[0].reason == "MANUAL_TRAIL_ALREADY_TIGHT"

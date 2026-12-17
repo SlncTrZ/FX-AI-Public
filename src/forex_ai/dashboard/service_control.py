@@ -43,7 +43,7 @@ MANAGED_UNITS: tuple[ManagedUnitSpec, ...] = (
     ManagedUnitSpec("forex-ai-execute-pending.service", "Execution Runner", "Guarded order execution worker", "timer", timer_unit="forex-ai-execute-pending.timer", impact_note="Khi đang ARM, chạy một lượt hoặc tiếp tục lịch có thể xử lý lệnh đang chờ.", executor_sensitive=True),
     ManagedUnitSpec("forex-ai-macro-pass1.service", "Macro Pass 1", "Webhook news Pass 1 worker", "daemon", impact_note="Tạm dừng chấm tin tức mới."),
     ManagedUnitSpec("forex-ai-missed-quotes.service", "Missed Quotes", "Shadow missed setup replay worker", "daemon", impact_note="Tạm dừng replay tín hiệu shadow."),
-    ManagedUnitSpec("forex-ai-manual-watchdog.service", "Manual Watchdog", "Protective closer for unprotected manual positions", "daemon", impact_note="Tạm dừng tự động đóng lệnh manual thiếu SL/TP."),
+    ManagedUnitSpec("forex-ai-manual-watchdog.service", "Manual Watchdog", "Attach missing SL/TP and trail protected manual positions", "daemon", impact_note="Pauses manual protection attachment and fallback closes."),
     ManagedUnitSpec("forex-ai-d3-observation.service", "D3 Observation", "Candidate/execution advisory queue worker", "daemon", impact_note="Tạm dừng chấm điểm advisory D3."),
     ManagedUnitSpec("forex-ai-research-watch.service", "Research Watch", "Continuous read-only D3 research", "daemon", impact_note="Tạm dừng theo dõi nghiên cứu D3."),
     ManagedUnitSpec("forex-ai-market-intelligence.service", "Market Intelligence", "Closed-H1 regime observer", "timer", timer_unit="forex-ai-market-intelligence.timer", impact_note="Chạy một lượt độc lập hoặc đổi trạng thái lịch."),

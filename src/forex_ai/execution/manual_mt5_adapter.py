@@ -68,6 +68,49 @@ class ManualMT5Adapter:
     def positions(self) -> list[dict[str, Any]]:
         return self.client.positions()
 
+    def attach_missing(self, db_path, position, fingerprint, owned, clock):
+        from forex_ai.execution.manual_initial_protection import attach_missing
+        return attach_missing(self, db_path, position, fingerprint, owned, clock)
+
+    def attach_many(self, db_path, positions, fingerprint, owned, clock):
+        """Use independent sessions for concurrent RPCs, never the parent's connection."""
+        factory = getattr(self, 'bulk_client_factory', None)
+        if len(positions) <= 1 or not callable(factory):
+            return [self.attach_missing(db_path, p, fingerprint, owned, clock) for p in positions]
+
+        def worker(position):
+            child = None
+            try:
+                child = factory()
+                if not child.connect():
+                    return 'PROTECTION_UNVERIFIED'
+                if getattr(self, 'bulk_demo_only', False) and int(child.account_info()['trade_mode']) != 0:
+                    return 'ACCOUNT_DRIFT'
+                make = getattr(self, 'bulk_worker_adapter_factory', None)
+                adapter = make(child) if callable(make) else ManualMT5Adapter(
+                    child, clock=self.clock, binding_path=self.binding_path,
+                )
+                if adapter.fingerprint() != fingerprint:
+                    return 'ACCOUNT_DRIFT'
+                # The owned callback may read the parent session; serialize it.
+                def checked_owned():
+                    with ownership_lock:
+                        return owned()
+                return adapter.attach_missing(db_path, position, fingerprint, checked_owned, clock)
+            except Exception:
+                return 'PROTECTION_UNVERIFIED'
+            finally:
+                if child is not None:
+                    try:
+                        child.close()
+                    except Exception:
+                        pass
+
+        from threading import Lock
+        ownership_lock = Lock()
+        with ThreadPoolExecutor(max_workers=min(8, len(positions)), thread_name_prefix='f10-attach') as pool:
+            return list(pool.map(worker, positions))
+
     def history_deals(self, start_ts: float, end_ts: float) -> list[dict[str, Any]]:
         return self.client.history_deals(start_ts, end_ts)
 
@@ -231,6 +274,9 @@ class ManualMT5Adapter:
                     or Decimal(str(fresh["volume"])) != Decimal(identity[2])
                     or int(fresh["magic"]) != 0
                     or int(fresh["type"]) != int(position["type"])
+                    or fresh.get("identifier") != position.get("identifier")
+                    or fresh.get("price_open") != position.get("price_open")
+                    or sl != float(position["sl"]) or tp != float(position["tp"])
                     or str(fresh.get("comment") or "") != str(position.get("comment") or "")
                     or not isfinite(sl) or not isfinite(tp) or sl < 0 or tp < 0
                     or (sl > 0 and tp > 0)):

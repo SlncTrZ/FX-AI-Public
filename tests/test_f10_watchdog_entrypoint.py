@@ -9,10 +9,24 @@ from forex_ai.execution.manual_runner import run_watchdog
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_new_version_cuts_legacy_close_caller():
-    script = (ROOT / "scripts/execute_pending.py").read_text(encoding="utf-8")
-    assert "allow_unprotected_close=False" in script
-    assert "run_manual_watchdog_sweep" in script  # BE/trailing stays on existing path
+def test_new_version_cuts_legacy_close_caller(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from scripts import execute_pending as worker
+
+    adapter = SimpleNamespace(fingerprint=lambda: 'bound', journal_fingerprint=lambda: 'journal')
+    monkeypatch.setattr(worker, 'ManualMT5Adapter', lambda client: adapter)
+    calls = []
+    monkeypatch.setattr(worker, 'protect_positions', lambda **kw: calls.append(kw) or ())
+    account = SimpleNamespace(identity_fingerprint='journal')
+    protected = dict(symbol='XAUUSD', sl=1, tp=3)
+    synced = SimpleNamespace(broker_state=SimpleNamespace(account=account), raw_positions=[
+        protected, dict(symbol='XAUUSD', sl=0, tp=3), dict(symbol='BTCUSD', sl=1, tp=3)])
+    worker.sweep_manual(tmp_path / 'journal.db', object(), synced, 'XAUUSD')
+    assert len(calls) == 1 and calls[0]['rows'] == [protected]
+    assert calls[0]['broker'] is adapter and calls[0]['account_fingerprint'] == 'bound'
+    account.identity_fingerprint = 'switched'
+    worker.sweep_manual(tmp_path / 'journal.db', object(), synced, 'XAUUSD')
+    assert len(calls) == 1
 
 
 def test_dedicated_entrypoint_manages_its_own_connection(monkeypatch, tmp_path):

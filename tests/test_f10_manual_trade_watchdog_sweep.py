@@ -161,30 +161,99 @@ def test_new_version_old_worker_never_closes_but_preserves_protected_management(
     assert broker.closes == [] and broker.order_checks == []
     assert result.skipped and result.skipped[0].reason == "MANUAL_CLOSE_OWNED_BY_NEW_WORKER"
     protected = _raw(sl=3695, tp=3715, price_current=3702.5)
-    _sweep(db_path, broker, [protected], now=NOW + timedelta(seconds=16),
-           tick_price=3702.5, allow_unprotected_close=False)
+    held = _sweep(db_path, broker, [protected], now=NOW + timedelta(seconds=16),
+                  tick_price=3702.5, allow_unprotected_close=False)
+    assert broker.modifies == []  # +0.5R no longer moves to breakeven
+    assert held.held[0].reason == "MANUAL_BELOW_TRIGGERS"
+    protected = _raw(sl=3695, tp=3715, price_current=3704.0)
+    _sweep(db_path, broker, [protected], now=NOW + timedelta(seconds=17),
+           tick_price=3704.0, allow_unprotected_close=False)
     assert len(broker.modifies) == 1
+    assert broker.modifies[0]["sl"] == pytest.approx(3703.25)
+    assert broker.modifies[0]["tp"] == pytest.approx(3715.0)
 
 
-def test_manual_protected_breakeven_on_first_sweep(db_path):
+def test_manual_protected_half_r_holds_and_eight_r_trails_015r(db_path):
     broker = FakeBroker()
-    raw = _raw(sl=3695.0, tp=3715.0, price_current=3702.5)  # +0.5R
-    result = _sweep(db_path, broker, [raw], now=NOW, tick_price=3702.5)
+    raw = _raw(sl=3695.0, tp=3715.0, price_current=3702.5)
+    held = _sweep(db_path, broker, [raw], now=NOW, tick_price=3702.5)
+    assert broker.closes == [] and broker.modifies == []
+    assert held.held[0].reason == "MANUAL_BELOW_TRIGGERS"
+
+    raw = _raw(sl=3695.0, tp=3715.0, price_current=3704.0)  # +0.8R, R=5
+    result = _sweep(db_path, broker, [raw], now=NOW, tick_price=3704.0)
     assert broker.closes == []
     assert len(broker.modifies) == 1
     req = broker.modifies[0]
-    assert req["position"] == 9001 and req["sl"] == pytest.approx(3700.0)
+    assert req["position"] == 9001 and req["sl"] == pytest.approx(3703.25)
     assert req["tp"] == pytest.approx(3715.0)  # TP untouched
-    assert result.acted[0].reason == "MANUAL_BREAKEVEN"
+    assert result.acted[0].reason == "MANUAL_TRAIL_0_15R"
 
 
 def test_manual_trail_at_eight_r(db_path):
     broker = FakeBroker()
-    raw = _raw(sl=3695.0, tp=3715.0, price_current=3704.0)  # +0.8R, risk 5 -> trail 2
+    raw = _raw(sl=3695.0, tp=3715.0, price_current=3704.0)  # +0.8R, R=5 -> 0.75
     result = _sweep(db_path, broker, [raw], now=NOW, tick_price=3704.0)
     assert len(broker.modifies) == 1
-    assert broker.modifies[0]["sl"] == pytest.approx(3702.0)
-    assert result.acted[0].reason == "MANUAL_TRAIL_2USD"
+    assert broker.modifies[0]["sl"] == pytest.approx(3703.25)
+    assert result.acted[0].reason == "MANUAL_TRAIL_0_15R"
+
+
+def test_sweep_uses_persisted_original_r_after_stop_moved(db_path):
+    broker = FakeBroker()
+    first = _raw(sl=3695.0, tp=3715.0, price_current=3704.0)
+    result = _sweep(db_path, broker, [first], now=NOW, tick_price=3704.0)
+    assert result.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    assert broker.modifies[0]["sl"] == pytest.approx(3703.25)
+    moved = _raw(sl=3703.25, tp=3715.0, price_current=3705.0)
+    second = _sweep(db_path, broker, [moved], now=NOW + timedelta(seconds=15),
+                    tick_price=3705.0)
+    assert second.acted and second.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    assert broker.modifies[1]["sl"] == pytest.approx(3704.25)  # 3705 - 0.15*5
+    pullback = _raw(sl=3704.25, tp=3715.0, price_current=3703.5)
+    third = _sweep(db_path, broker, [pullback], now=NOW + timedelta(seconds=30),
+                   tick_price=3703.5)
+    assert len(broker.modifies) == 2
+    assert third.held and third.held[0].reason == "MANUAL_BELOW_TRIGGERS"
+    with session(db_path) as con:
+        anchor = con.execute(
+            "SELECT initial_sl,initial_r FROM manual_initial_r_v1 WHERE ticket=9001"
+        ).fetchone()
+    assert tuple(anchor) == ("3695.0", "5.0")
+
+
+def test_sweep_already_trailed_stop_without_anchor_fails_closed(db_path):
+    broker = FakeBroker()
+    raw = _raw(sl=3701.0, tp=3715.0, price_current=3720.0)
+    result = _sweep(db_path, broker, [raw], now=NOW, tick_price=3720.0)
+    assert broker.modifies == []
+    assert result.manual == 1
+    assert result.held and result.held[0].reason == "MANUAL_ORIGINAL_R_UNVERIFIED"
+
+
+def test_sweep_aligns_fractional_trail_to_contract_tick_and_sends(db_path):
+    broker = FakeBroker()
+    raw = _raw(sl=3694.9, tp=3715.0, price_current=3704.08)  # R=5.1, offset=0.765
+    result = _sweep(db_path, broker, [raw], now=NOW, tick_price=3704.08)
+    assert result.acted and result.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    assert len(broker.modifies) == 1
+    assert broker.modifies[0]["sl"] == pytest.approx(3703.31)  # floor to 0.01 tick
+    assert broker.modifies[0]["tp"] == pytest.approx(3715.0)
+
+
+def test_sweep_sell_side_trails_015r_of_original_r(db_path):
+    broker = FakeBroker()
+    raw = _raw(type=1, sl=3705.0, tp=3680.0, price_current=3696.0)
+    result = _sweep(db_path, broker, [raw], now=NOW, tick_price=3696.0)
+    assert len(broker.modifies) == 1
+    assert broker.modifies[0]["sl"] == pytest.approx(3696.75)
+    assert broker.modifies[0]["tp"] == pytest.approx(3680.0)
+    assert result.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    moved = _raw(type=1, sl=3696.75, tp=3680.0, price_current=3695.0)
+    second = _sweep(db_path, broker, [moved], now=NOW + timedelta(seconds=15),
+                    tick_price=3695.0)
+    assert second.acted and second.acted[0].reason == "MANUAL_TRAIL_0_15R"
+    assert broker.modifies[1]["sl"] == pytest.approx(3695.75)
 
 
 def test_fxai_position_never_touched(db_path):

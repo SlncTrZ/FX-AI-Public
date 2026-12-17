@@ -31,25 +31,32 @@ rejected for W2: it would need a new long-running service, a second broker
 connection and send-lock coordination with the lifecycle; revisit only if
 the Owner asks for sub-15s enforcement.
 
+V2 (2026-12-17): protected manual positions trail at 0.15R of the immutable
+original R from +0.8R (no +0.5R breakeven); the original R is persisted per
+account/ticket in ``manual_initial_r_v1`` so a moved stop is never mistaken
+for original R. Missing-protection closes remain delegated to the dedicated
+watchdog when ``allow_unprotected_close=False``.
+
 Fail-closed: any broker/DB error aborts the sweep (or skips that ticket)
 with an audit event; nothing is sent on uncertain state. Sends go through
 the same request builders + order_check as the entry path, and CLOSE requests
 carry watchdog magic 0 / comment ``WATCHDOG:close:<ticket>`` so the closing
 deal is attributed manual, never FX-AI.
 
-Updated: 2026-11-21.
+Updated: 2026-12-17 14:21.
 """
 from __future__ import annotations
 
 import json
 import os
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol
 
+from forex_ai.execution.manual_protection_manager import anchor_original_r
 from forex_ai.execution.manual_trade_watchdog import (
     ACTION_CLOSE_MARKET,
     ACTION_HOLD,
@@ -277,7 +284,10 @@ def run_manual_watchdog_sweep(
         ) from exc
 
     scanned = 0
+    manual_count = 0
     skipped: list[SweepTicketOutcome] = []
+    pre_held: list[SweepTicketOutcome] = []
+    pre_state_updates: dict[int, tuple[str, str]] = {}
     manual_positions: list[WatchdogPosition] = []
     by_ticket: dict[int, Mapping[str, Any]] = {}
     seen_tickets: set[int] = set()
@@ -331,24 +341,44 @@ def run_manual_watchdog_sweep(
                     f"MANUAL_WATCHDOG_STATE_UNAVAILABLE:{type(exc).__name__}"
                 ) from exc
         try:
-            manual_positions.append(
-                _raw_to_watchdog(
-                    raw,
-                    first_seen_at_utc=datetime.fromisoformat(first_seen_iso),
-                    strategy_owned=False,
-                    buy_type=position_type_buy,
-                    sell_type=position_type_sell,
-                )
+            position = _raw_to_watchdog(
+                raw,
+                first_seen_at_utc=datetime.fromisoformat(first_seen_iso),
+                strategy_owned=False,
+                buy_type=position_type_buy,
+                sell_type=position_type_sell,
             )
+            if position.stop_loss is not None and position.take_profit is not None:
+                try:
+                    anchored = anchor_original_r(db_path, account_key, raw)
+                except Exception as exc:
+                    raise ManualWatchdogSweepError(
+                        f"MANUAL_WATCHDOG_STATE_UNAVAILABLE:{type(exc).__name__}"
+                    ) from exc
+                if anchored is None:
+                    manual_count += 1
+                    pre_held.append(
+                        SweepTicketOutcome(ticket, "HOLD", "MANUAL_ORIGINAL_R_UNVERIFIED")
+                    )
+                    pre_state_updates[ticket] = ("HOLD", "MANUAL_ORIGINAL_R_UNVERIFIED")
+                    continue
+                position = replace(position, original_r=float(anchored[1]))
+            contract = contracts.get(position.symbol)
+            if contract is not None:
+                step_value = contract.trade_tick_size or contract.point
+                if step_value is not None and float(step_value) > 0:
+                    position = replace(position, price_step=float(step_value))
+            manual_count += 1
+            manual_positions.append(position)
             by_ticket[ticket] = raw
         except (KeyError, TypeError, ValueError):
             skipped.append(SweepTicketOutcome(ticket, "SKIP", "MANUAL_POSITION_UNPARSEABLE"))
 
     planned = collect_watchdog_actions(manual_positions, now_utc=now_utc)
     acted: list[SweepTicketOutcome] = []
-    held: list[SweepTicketOutcome] = []
+    held: list[SweepTicketOutcome] = list(pre_held)
     failed: list[SweepTicketOutcome] = []
-    state_updates: dict[int, tuple[str, str]] = {}
+    state_updates: dict[int, tuple[str, str]] = dict(pre_state_updates)
     for position, action in planned:
         ticket = int(position.ticket)
         raw = by_ticket[ticket]
@@ -444,7 +474,7 @@ def run_manual_watchdog_sweep(
         ) from exc
 
     result = SweepResult(
-        scanned=scanned, manual=len(manual_positions),
+        scanned=scanned, manual=manual_count,
         acted=tuple(acted), held=tuple(held), skipped=tuple(skipped), failed=tuple(failed),
     )
     try:

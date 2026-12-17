@@ -1,18 +1,28 @@
-"""F10 protected manual positions: account-bound original-R BE/XAU trailing.
+"""F10 protected manual positions: account-bound original-R 0.15R trailing.
 
+V2 (2026-12-17): no +0.5R breakeven move; from +0.8R of the immutable original
+R, trail to 0.15R behind the executable side price for supported XAU/BTC
+symbols, both BUY and SELL, using the shared pure helper. TP is never changed
+and SL only ever tightens.
 The existing close watchdog exclusively owns missing SL/TP; this manager only
 modifies already-protected positions. Broker effects are never retried while
-uncertain. BTC uses the explicitly approved USD 50 quote-price trailing offset.
+uncertain.
+Updated: 2026-12-17 14:21.
 """
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal, InvalidOperation
 from math import isfinite
 from pathlib import Path
 from typing import Any, Mapping
 
 from forex_ai.execution.locking import LockAcquisitionError, dispatch_lock_path, file_lock
+from forex_ai.execution.manual_close_claim import close_claim_pending
+from forex_ai.execution.manual_trade_watchdog import (
+    SUPPORTED_MANUAL_SYMBOLS,
+    trailing_stop_target,
+)
 from forex_ai.execution.mt5 import build_protection_request, order_check_passed
 from forex_ai.integration.adapters import (
     broker_position,
@@ -150,43 +160,35 @@ def _target(
     raw: Mapping[str, Any], initial_r: Decimal, executable_price: Decimal,
     price_step: Decimal,
 ) -> tuple[Decimal,str] | None:
-    """+0.5R BE; +0.8R trailing: BTC $50, XAU $1/$2 quote-price units."""
+    """+0.8R original-R trailing at 0.15R offset; TP and tighter-SL guards."""
     if initial_r <= 0 or price_step <= 0:
         return None
     symbol = str(raw["symbol"]).upper()
     side = int(raw["type"])
     # The terminal's exact broker symbols are not fungible with BTCUSDT or
     # synthetic instruments which can share the same first six letters.
-    if symbol not in {"XAUUSD", "XAUUSDM", "XAUUSDC", "BTCUSD", "BTCUSDM", "BTCUSDC"}:
+    if symbol not in SUPPORTED_MANUAL_SYMBOLS:
         return None
     if side not in (0,1):
         return None
     entry = _number(raw["price_open"])
     current_sl = _number(raw["sl"])
-    progress = executable_price-entry if side==0 else entry-executable_price
-    if progress < initial_r*Decimal("0.5"):
-        return None
-
-    target = entry
-    reason = "BREAKEVEN_0_5R"
-    if progress >= initial_r*Decimal("0.8"):
-        if symbol.startswith("BTCUSD"):
-            offset = Decimal("50")
-            reason = "BTC_TRAIL_50USD"
-        else:
-            offset = Decimal("1") if initial_r <= Decimal("4") else Decimal("2")
-            reason = "XAU_TRAIL_1USD" if offset==1 else "XAU_TRAIL_2USD"
-        proposed = executable_price-offset if side==0 else executable_price+offset
-        target = max(entry,proposed) if side==0 else min(entry,proposed)
-    rounding = ROUND_FLOOR if side==0 else ROUND_CEILING
-    target = (target / price_step).to_integral_value(rounding=rounding)*price_step
-    if not _better(side,target,current_sl,price_step):
+    target = trailing_stop_target(
+        symbol=symbol,
+        side=side,
+        entry=entry,
+        original_r=initial_r,
+        executable_price=executable_price,
+        current_sl=current_sl,
+        price_step=price_step,
+    )
+    if target is None:
         return None
     if side==0 and not (target < executable_price < _number(raw["tp"])):
         return None
     if side==1 and not (_number(raw["tp"]) < executable_price < target):
         return None
-    return target,reason
+    return target, "TRAIL_0_15R"
 
 
 def _read_guard(
@@ -262,14 +264,8 @@ def protect_once(
         side=int(side_str)
         if ticket in owned_tickets or (raw.get("comment") and str(raw["comment"]) in owned_comments):
             return "STRATEGY_OWNED"
-        if symbol.upper() not in {
-            "XAUUSD", "XAUUSDM", "XAUUSDC", "BTCUSD", "BTCUSDM", "BTCUSDC",
-        }:
+        if symbol.upper() not in SUPPORTED_MANUAL_SYMBOLS:
             return "UNSUPPORTED_SYMBOL"
-        anchored=anchor_original_r(db_path,account_fingerprint,raw)
-        if anchored is None:
-            return "ORIGINAL_R_UNVERIFIED"
-        _,initial_r=anchored
         with file_lock(dispatch_lock_path(db_path,"controller"),blocking=False):
             if broker.fingerprint() != account_fingerprint:
                 return "ACCOUNT_DRIFT"
@@ -278,6 +274,17 @@ def protect_once(
             if len(matches)!=1 or not _protected(matches[0]) or _identity(matches[0])!=_identity(raw):
                 return "POSITION_CHANGED"
             fresh=matches[0]
+            if fresh.get('comment') != raw.get('comment') or fresh.get('identifier') != raw.get('identifier'):
+                return 'POSITION_CHANGED'
+            if close_claim_pending(db_path, ticket, fresh.get('identifier')):
+                return 'RECONCILE_REQUIRED'
+            from forex_ai.execution.manual_initial_protection import reconcile_initial
+            if not reconcile_initial(db_path, account_fingerprint, fresh):
+                return "RECONCILE_REQUIRED"
+            anchored = anchor_original_r(db_path, account_fingerprint, fresh)
+            if anchored is None:
+                return 'ORIGINAL_R_UNVERIFIED'
+            _, initial_r = anchored
             before=_number(fresh["sl"])
             info=broker.client.symbol_info(symbol)
             if not isinstance(info,dict) or int(info["trade_mode"])==0:
@@ -315,6 +322,8 @@ def protect_once(
             updated=[p for p in again if int(p.get("ticket",0))==ticket] if isinstance(again,list) else []
             if (len(updated)!=1 or not _protected(updated[0])
                     or _identity(updated[0])!=_identity(fresh)
+                    or updated[0].get('identifier') != fresh.get('identifier')
+                    or updated[0].get('comment') != fresh.get('comment')
                     or _number(updated[0]["sl"])!=before
                     or _number(updated[0]["tp"])!=_number(fresh["tp"])):
                 return "POSITION_CHANGED"
