@@ -113,6 +113,11 @@ class CapitalMemory:
             _events=self._events + ((eid, ts, eq, fl),),
         )
 
+    def extends(self, previous: CapitalMemory) -> bool:
+        return (self.account == previous.account and self.currency == previous.currency
+                and self._start == previous._start and self.at >= previous.at
+                and self._events[:len(previous._events)] == previous._events)
+
     def serialize(self) -> dict[str, Any]:
         return {
             "version": self.SCHEMA_VERSION,
