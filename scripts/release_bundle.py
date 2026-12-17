@@ -42,6 +42,7 @@ STOPPABLE_RESEARCH_ONESHOTS = frozenset({
     "forex-ai-steward-agent.service",
 })
 DRAIN_TIMEOUT_SECONDS = 50.0
+JOURNAL_BACKUP_SECONDS = 300.0
 DRAIN_TIMEOUT = "RELEASE_SCHEDULED_WORKERS_DRAIN_TIMEOUT"
 BUSY_SERVICE_STATES = "active,activating,reloading,deactivating"
 DIRECTORIES = ("scripts", "src", "config", "deploy")
@@ -615,11 +616,29 @@ class Runtime:
             backup_dir = self.state / "release-backups"
             backup_dir.mkdir(mode=0o700, exist_ok=True)
             backup = backup_dir / f"journal-{time.time_ns()}.db"
-            with closing(sqlite3.connect(backup)) as target:
-                source.backup(target)
-                if target.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
-                    raise RuntimeError("RELEASE_JOURNAL_BACKUP_INVALID")
-            backup.chmod(0o600)
+            deadline = time.monotonic() + JOURNAL_BACKUP_SECONDS
+
+            def check_budget(*_args):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('RELEASE_JOURNAL_BACKUP_TIMEOUT')
+
+            # Never publish an incomplete copy as a usable rollback backup.
+            partial = backup.with_suffix('.partial')
+            try:
+                with closing(sqlite3.connect(partial)) as target:
+                    source.backup(target, pages=1024, progress=check_budget)
+                    target.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
+                    try:
+                        if target.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                            raise RuntimeError("RELEASE_JOURNAL_BACKUP_INVALID")
+                    except sqlite3.OperationalError:
+                        check_budget()
+                        raise
+                check_budget()
+                partial.chmod(0o600)
+                partial.replace(backup)
+            finally:
+                partial.unlink(missing_ok=True)
 
     def scheduled(self, timers: list[str], *, control=None) -> set[str]:
         if self._os_name == 'nt':
@@ -1475,6 +1494,8 @@ class Runtime:
                     }
                 self.check_journal(paths, old)
                 self.preserve_ui_config(Path(old["core"]), Path(paths["core"]))
+                if lane == 'manual' and os.environ.get('FOREX_AI_REQUIRE_FLAT_UPDATE') == '1':
+                    inventory = self.verify_manual_preflight()
                 switched = True
                 self.stop_services(services)
                 self.verify_oneshots_quiet()

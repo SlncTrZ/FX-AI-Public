@@ -106,6 +106,7 @@ _ACTIVATION_WORKER_CODES = frozenset({
 })
 _ACTIVATION_RECOVERY_CODES = frozenset({"RELEASE_FENCED_ROLLBACK_FAILED", "RELEASE_ROLLED_BACK"})
 _ACTIVATION_EXACT_CODES = frozenset({
+    "RELEASE_JOURNAL_BACKUP_TIMEOUT",
     "RELEASE_FENCED_PRE_SWITCH_RECOVERY_FAILED",
     "SCHEDULED_UPDATE_BROKER_EXPOSURE",
     "SCHEDULED_UPDATE_BROKER_UNVERIFIED",
@@ -394,7 +395,9 @@ def _validate_effective_policies(verified_root: Path, home: Path) -> tuple[Path,
 
 def _run_release_activation(command: list[str], *, cwd: Path, env: dict[str, str]) -> dict[str, int]:
     try:
-        result = subprocess.run(command, cwd=cwd, env=env, check=True, timeout=300, capture_output=True, text=True)
+        # The coordinator owns the durable fence. A parent timeout kills it even
+        # mid-rollback; enforce deadlines on individual operations instead.
+        result = subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
         # release_bundle.py ends stderr with its SystemExit reason. Keep only
         # allowlisted codes, never captured diagnostics or unit/detail suffixes.

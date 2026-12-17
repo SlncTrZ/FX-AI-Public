@@ -73,7 +73,7 @@ const observationAge=(clock:number,v:string|null|undefined)=>{
  return sec<0?"CLOCK SKEW":sec<60?sec+"s AGO":sec<3600?Math.floor(sec/60)+"m AGO":Math.floor(sec/3600)+"h AGO";
 };
 const loopbackOwner=()=>window.location.protocol==="http:"&&["127.0.0.1","localhost","[::1]"].includes(window.location.hostname);
-import {fetchData,isHttpError,operatorRequestError} from "./http";
+import {fetchData,isHttpError,operatorRequestError,refreshQueue} from "./http";
 
 function PriceChart({history,symbol}:{history:Quote[];symbol:string}){
  const points=useMemo(()=>{
@@ -716,20 +716,25 @@ setOrbital(nodes);
  const streamEpoch=useRef<string|null>(null);
  const tickReceipts=useRef<Record<string,number>>({});
  const [tickHistory,setTickHistory]=useState<Record<string,TickHistoryStatus>>({});
- const refresh=useCallback(async()=>{
-  const [s,r,c,ready]=await Promise.allSettled([
-   fetchData<LiveStatus>("/api/status"),
-   fetchData<RegimeResponse>("/api/regimes"),
-   fetchData<{source:string;observations:Alignment[]}>("/api/condition-confluence"),
-   fetchData<any>("/api/execution-readiness"),
+ const activeRefresh=useRef<ReturnType<typeof refreshQueue>|null>(null);
+ const refresh=useCallback(()=>activeRefresh.current?.request(true),[]);
+ useEffect(()=>{
+  const queue=refreshQueue(async (current,signal)=>{
+  const [r,c,s,ready]=await Promise.allSettled([
+   fetchData<RegimeResponse>("/api/regimes",signal),
+   fetchData<{source:string;observations:Alignment[]}>("/api/condition-confluence",signal),
+   fetchData<LiveStatus>("/api/status",signal),fetchData<any>("/api/execution-readiness",signal),
   ]);
+  if(!current())return;
   setReadiness(ready.status==="fulfilled"?ready.value:null);
-   if(s.status==="fulfilled"){setStatus(s.value);setError("")}else{setStatus(null);setError("Không tải được trạng thái hệ thống.")}
+  if(s.status==="fulfilled"){setStatus(s.value);setError("")}else{setStatus(null);setError("Không tải được trạng thái hệ thống.")}
   setRegimes(r.status==="fulfilled"&&r.value?.source==="forex_ai_regime_audit"&&Array.isArray(r.value.regimes)?{state:"ready",rows:r.value.regimes}:{state:"error"});
   setConfluence(c.status==="fulfilled"&&c.value?.source==="forex_ai_condition_confluence"&&Array.isArray(c.value.observations)?{state:"ready",rows:c.value.observations}:{state:"error"});
- },[]);
- useEffect(()=>{void refresh();const poll=setInterval(()=>void refresh(),5000),timer=setInterval(()=>setClock(Date.now()),1000);
-  return()=>{clearInterval(poll);clearInterval(timer)}},[refresh]);
+  });
+  activeRefresh.current=queue;
+  queue.request();
+  const poll=setInterval(()=>queue.request(),5000),timer=setInterval(()=>setClock(Date.now()),1000);
+  return()=>{queue.dispose();activeRefresh.current=null;clearInterval(poll);clearInterval(timer)}},[]);
   const [latency,setLatency]=useState<Record<string,{sourceP50:number;sourceP95:number;transportP95:number;clockSkew:boolean}>>({});
  useEffect(()=>{
   const s=new EventSource("/api/stream/ticks");

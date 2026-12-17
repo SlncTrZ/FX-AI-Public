@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -38,6 +39,9 @@ def _verify_drained_journal(db: Path) -> bool:
             if unresolved != (0,):
                 raise RuntimeError("SCHEDULED_UPDATE_UNRESOLVED_EXECUTION")
             if owner_close_pending(con):
+                raise RuntimeError("SCHEDULED_UPDATE_UNRESOLVED_EXECUTION")
+            if (con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_attach_pending_v1'").fetchone()
+                    and con.execute('SELECT 1 FROM manual_attach_pending_v1 LIMIT 1').fetchone()):
                 raise RuntimeError("SCHEDULED_UPDATE_UNRESOLVED_EXECUTION")
             armed_row = con.execute(
                 "SELECT armed FROM trading_control_state WHERE singleton=1"
@@ -114,6 +118,8 @@ def verify_manual_update_preflight(db: Path) -> dict[str, int]:
             client.close()
     except Exception:  # noqa: BLE001 - transport errors must fail closed
         raise RuntimeError("SCHEDULED_UPDATE_BROKER_UNVERIFIED") from None
+    if os.environ.get('FOREX_AI_REQUIRE_FLAT_UPDATE') == '1' and (positions or pending):
+        raise RuntimeError('SCHEDULED_UPDATE_BROKER_EXPOSURE')
     return {"observed_positions": len(positions), "observed_pending": len(pending)}
 
 

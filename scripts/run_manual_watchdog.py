@@ -35,6 +35,7 @@ def main(*, client_factory: Callable | None = None, stop: Callable[[], bool] | N
         initialize(cfg.db_path)
         attempt = 0
         while not client.connect():
+            client.close()
             if stop_fn():
                 return 4
             sleep_fn(backoff.delay(attempt))

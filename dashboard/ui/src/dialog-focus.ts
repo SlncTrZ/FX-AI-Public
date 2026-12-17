@@ -5,7 +5,7 @@
  * receives focus on open, and the opener is restored on close. Confirmation still happens
  * through a button; this hook never submits anything by itself.
  */
-import {useEffect, useRef} from "react";
+import {useLayoutEffect, useRef} from "react";
 
 const stack: number[] = [];
 let sequence = 0;
@@ -23,7 +23,9 @@ const FOCUSABLE = [
 function focusable(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
-    .filter(element => element.getClientRects().length > 0);
+    .filter(element => element.tabIndex >= 0 && !element.matches(':disabled') &&
+      !element.closest('[inert]') && element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility === 'visible');
 }
 
 export function useDialogFocus<T extends HTMLElement>({
@@ -41,7 +43,8 @@ export function useDialogFocus<T extends HTMLElement>({
   const busyRef = useRef(busy);
   busyRef.current = busy;
 
-  useEffect(() => {
+  // Install the keyboard trap before the first frame can receive Tab.
+  useLayoutEffect(() => {
     if (!open) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;

@@ -121,6 +121,12 @@ active aliases, configuration, journal and worker identities together.
 Do not infer that a second rollback is safe from a successful restart alone.
 Older records without a saved pointer need independent predecessor evidence.
 
+### Flat-account maintenance window
+
+The updater waits for the cutover coordinator to finish recovery. Each journal backup and its SQLite check share a 300-second budget, checked between batches. Blocked OS calls can exceed this budget. If the operation stalls, inspect the maintenance marker and service logs before taking action. Never start a competing update or remove the marker to clear a timeout.
+
+For a supervised manual update that requires a flat account, export `FOREX_AI_REQUIRE_FLAT_UPDATE=1` in the updater process. The manual preflight rejects either positions or pending orders, including at the post-fence check. A pending manual SL/TP attachment in the journal requires reconciliation before updating. Never clear the row or close a position to make the update pass. Verify the broker inventory again after activation. This flag does not cancel broker orders or prevent external manual activity.
+
 ### Linux oneshot drain and restart guard
 
 Cutover and recovery stop managed timers, then check busy `forex-ai-*.service`
@@ -333,6 +339,12 @@ incompatible database schemas; never discard un-reconciled broker intents.
 Verify `systemctl --user list-timers --all forex-ai-steward-agent.timer` and inspect `journalctl --user -u forex-ai-steward-agent.service` for the last run. Expect `00,04,08,12,16,20:15 UTC` (every four hours). Preserve the operator's `FOREX_AI_STEWARD_MODE` (`SHADOW_ONLY` by default) and `FOREX_AI_CALENDAR_BLACKOUT_PRE_MINUTES` / `FOREX_AI_CALENDAR_BLACKOUT_POST_MINUTES` (5 minutes each by default). Install the revised calendar user units without overwriting operator drop-ins; verify startup/15-minute refresh and `/api/economic-calendar` before relying on live entry admission.
 
 Check `candles_latest.json` per symbol: a full snapshot has 50 closed bars on each of M1/M5/M15/M30/H1/H4. For rollover/weekend gaps, compare the previous bar's close with the next open. Use the [triage matrix](TROUBLESHOOTING.md) to distinguish missing data from an expected entry gate or Steward fallback.
+
+### Compare execution evidence after a release
+
+Run `python scripts/forward_evidence.py --help` from the source tree. Supply the independently recorded SHA-256 of the exact input bytes, the 40-character release commit, a pseudonymous account digest, a package pin, and timezone-aware interval bounds. Pipe a JSON array (up to 16 MiB and 10,000 records) to stdin. Each record contains `session` (`ASIA`, `EUROPE` or `US`), `pin` and `chain` (`fxai.execution_chain.v1`; see `tests/test_offline_execution_receipt.py` for a synthetic example).
+
+Review the exporter, session labels and package attribution separately. The report counts coherent single-entry, single-exit bot executions once and sums reconciled net amounts within each session and currency. It lists rejected and excess-risk records separately. A successful process exit means the report was generated; check `accepted`, `verdicts` and `NO_SAMPLE` before interpreting the result. The report cannot authorize activation or verify broker provenance.
 
 ## Required agent handoff
 

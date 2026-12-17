@@ -20,6 +20,7 @@ _MESSAGES = {
     "RELEASE_WORKER_PATH_MISMATCH": "Dịch vụ đang chạy từ sai bản cài.",
     "RELEASE_WORKER_PID_MISSING": "Không tìm thấy tiến trình của dịch vụ đã khởi động.",
     "RELEASE_WORKER_VENV_MISMATCH": "Dịch vụ đang dùng sai môi trường Python.",
+    "RELEASE_JOURNAL_BACKUP_TIMEOUT": "Journal backup exceeded its time limit. Check disk capacity and I/O before retrying.",
     "RELEASE_FENCED_PRE_SWITCH_RECOVERY_FAILED": "Không khôi phục được dịch vụ trước khi chuyển bản. Hệ thống vẫn khóa bảo trì.",
     "RELEASE_FENCED_ROLLBACK_FAILED": "Không thể quay về bản cũ. Hệ thống vẫn khóa bảo trì.",
     "RELEASE_ROLLED_BACK": "Cập nhật không thành công. Đã quay về bản cũ.",

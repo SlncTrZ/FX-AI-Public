@@ -20,7 +20,7 @@ const attemptBrowser=async env=>{
  try{
   if(verifiedRoot)copyFileSync(join(verifiedRoot,"release_bundle.json"),join(dir,"release_bundle.json"));
   fixture=spawn(process.env.PYTHON||"python",["-B","tests/owner_ui_fixture.py",dir],{
-   cwd:root,env:{...process.env,PYTHONPATH:join(root,"src")},stdio:"inherit"});
+   cwd:root,windowsHide:true,env:{...process.env,PYTHONPATH:join(root,"src"),FOREX_FIXTURE_STOP_ON_EOF:"1"},stdio:["pipe","inherit","inherit"]});
   await once(fixture,"spawn");
   const portFile=join(dir,"port");
   for(let i=0;i<160&&!existsSync(portFile)&&fixture.exitCode===null;i++)await sleep(250);
@@ -28,18 +28,20 @@ const attemptBrowser=async env=>{
   const base="http://127.0.0.1:"+readFileSync(portFile,"utf8").trim();
   return await new Promise((ok,fail)=>{
    const child=spawn(process.execPath,[join(import.meta.dirname,"owner-controls-browser.mjs")],{
-    cwd:ui,stdio:"inherit",env:{...process.env,FOREX_UI_FIXTURE_URL:base,...env}});
+    cwd:ui,windowsHide:true,stdio:"inherit",env:{...process.env,FOREX_UI_FIXTURE_URL:base,...env}});
    child.once("error",fail);
    child.once("exit",value=>ok(value??1));
   });
  }finally{
   if(fixture?.pid&&fixture.exitCode===null&&fixture.signalCode===null){
    await new Promise(done=>{
-    fixture.once("exit",done);
-    fixture.kill();
+    const timeout=setTimeout(()=>fixture.kill(),5000);
+    fixture.once("exit",()=>{clearTimeout(timeout);done()});
+    fixture.stdin.end();
    });
   }
-  rmSync(dir,{recursive:true,force:true,maxRetries:3});
+  // Windows may retain SQLite WAL handles briefly after process exit.
+  rmSync(dir,{recursive:true,force:true,maxRetries:process.platform==='win32'?10:3,retryDelay:150});
  }
 };
 const run=async env=>{

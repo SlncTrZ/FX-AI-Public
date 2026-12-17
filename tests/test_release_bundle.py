@@ -468,6 +468,37 @@ def test_manual_cutover_rechecks_binding_and_inventory_after_fence(bare_runtime,
     assert rt.paths() == new and not rt.marker.exists() and rt.timers == [TIMER]
 
 
+def test_backup_deadline_restores_original_runtime_without_partial_backup(bare_runtime, monkeypatch):
+    rt, old, new = bare_runtime
+    monkeypatch.setattr('scripts.release_bundle.JOURNAL_BACKUP_SECONDS', 0)
+    with pytest.raises(RuntimeError, match='RELEASE_JOURNAL_BACKUP_TIMEOUT'):
+        rt.change(new, rollback=False)
+    assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
+    assert not list((rt.state / 'release-backups').glob('journal-*'))
+
+
+def test_flat_cutover_rechecks_after_backup_before_stopping_services(bare_runtime, monkeypatch):
+    rt, old, new = bare_runtime
+    steps = []
+
+    def check():
+        if 'backup' in steps:
+            assert rt.marker.exists() and rt.paths() == old
+            raise RuntimeError('SCHEDULED_UPDATE_BROKER_EXPOSURE')
+        steps.append('check')
+
+    monkeypatch.delenv('FOREX_AI_SCHEDULED_UPDATE', raising=False)
+    monkeypatch.setenv('FOREX_AI_MANUAL_UPDATE', '1')
+    monkeypatch.setenv('FOREX_AI_REQUIRE_FLAT_UPDATE', '1')
+    monkeypatch.setattr(rt, 'verify_manual_preflight', check)
+    monkeypatch.setattr(rt, 'preserve_ui_config', lambda *_: steps.append('backup'))
+    monkeypatch.setattr(rt, 'stop_services', lambda *_: pytest.fail('stopped despite exposure'))
+    with pytest.raises(RuntimeError, match='SCHEDULED_UPDATE_BROKER_EXPOSURE'):
+        rt.change(new, rollback=False)
+    assert steps == ['check', 'check', 'backup']
+    assert rt.paths() == old and not rt.marker.exists() and rt.timers == [TIMER]
+
+
 def test_manual_cutover_rechecks_inventory_after_fence_and_recovers_timer_without_alias_switch(
     bare_runtime, monkeypatch,
 ):

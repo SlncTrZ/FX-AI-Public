@@ -183,8 +183,15 @@ case "${1:-status}" in
       if [ "$container_status" = "running" ]; then
         wine_ver="$(docker exec "$NAME" wine --version 2>/dev/null | head -n 1 || echo unavailable)"
         printf 'wine_version=%s\n' "${wine_ver:-unavailable}"
-        term_count="$(docker exec "$NAME" sh -c 'pgrep -fc terminal64.exe 2>/dev/null || echo unknown' 2>/dev/null | head -n 1 || echo unknown)"
-        printf 'terminal64_procs=%s\n' "${term_count:-unknown}"
+        # Match comm, not command lines (which include the diagnostic itself).
+        term_count="$(docker exec "$NAME" sh -c 'pgrep -xc terminal64.exe || test $? = 1' 2>/dev/null)" || term_count=unknown
+        case "$term_count" in
+          0) term_state=absent ;;
+          1) term_state=single ;;
+          ''|*[!0-9]*) term_state=unknown; term_count=unknown ;;
+          *) term_state=multiple ;;
+        esac
+        printf 'terminal64_procs=%s\nterminal64_state=%s\n' "$term_count" "$term_state"
       else
         printf 'wine_version=not-running\n'
         printf 'terminal64_procs=0\n'

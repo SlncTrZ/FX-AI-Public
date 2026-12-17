@@ -60,7 +60,7 @@ case "$cmd" in
     ;;
   exec)
     case "$*" in
-      *terminal64.exe*) echo "1" ;;
+      *terminal64.exe*) echo "${{FAKE_TERMINALS:-1}}" ;;
       *) echo "{wine_version}" ;;
     esac
     exit 0
@@ -196,3 +196,19 @@ def test_mt5_container_doctor_reports_image_mode_and_wine_version(tmp_path: Path
     assert "status=running" in proc.stdout
     assert "wine_version=wine-11.23 (Staging)" in proc.stdout
     assert "terminal64_procs=1" in proc.stdout
+    assert "terminal64_state=single" in proc.stdout
+
+
+@pytest.mark.parametrize(('count','state'), [('0','absent'),('122','multiple'),('n/a','unknown')])
+def test_doctor_reports_multiple_or_unknown_terminals_without_mutation(tmp_path, count, state):
+    bash = find_posix_bash()
+    if bash is None:
+        pytest.skip('no POSIX bash available')
+    env, log = _setup_fake_linux_env(tmp_path, container_exists=True, container_running=True,
+                                     extra_env={'FAKE_TERMINALS':count})
+    proc = _run_container_script(bash, 'doctor', env)
+    assert proc.returncode == 0
+    assert f'terminal64_state={state}' in proc.stdout
+    calls = log.read_text(encoding='utf-8')
+    assert 'pgrep -xc terminal64.exe' in calls
+    assert not any(line.startswith(('stop ', 'restart ', 'rm ')) for line in calls.splitlines())

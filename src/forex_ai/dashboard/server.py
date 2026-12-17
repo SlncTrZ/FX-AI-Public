@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 from forex_ai import __version__ as PACKAGE_VERSION, release_identity
 from forex_ai.config import load_execution_enabled, load_risk_profile, load_runtime_config
 from forex_ai.dashboard.control import ControlDenied, arm_preflight, change_control
+from forex_ai.dashboard.db_integrity import INTEGRITY_SAMPLER
 from forex_ai.dashboard.error_messages import describe_reasons, with_error_message
 from forex_ai.dashboard.graph import read_execution_graph
 from forex_ai.dashboard.owner_controls import (
@@ -104,7 +105,10 @@ def read_status() -> dict:
     cfg = load_runtime_config()
     control = load_trading_control(cfg.db_path)
     now = datetime.now(UTC)
-    health = assess_runtime_health(cfg.db_path, now_utc=now)
+    health = assess_runtime_health(
+        cfg.db_path, now_utc=now, include_integrity_check=False
+    )
+    integrity = INTEGRITY_SAMPLER.observe(cfg.db_path)
     with _db() as con:
         account = con.execute("SELECT timestamp,balance,equity,margin,free_margin,currency,raw_json FROM accounts ORDER BY snapshot_id DESC LIMIT 1").fetchone()
         stats = con.execute("SELECT COUNT(*) AS n FROM order_intents_v1 WHERE state IN ('UNKNOWN','SEND_STARTED','PARTIALLY_FILLED')").fetchone()
@@ -149,7 +153,7 @@ def read_status() -> dict:
         )
     # Infrastructure/process health and broker-market session health are not
     # the same. A normally closed XAU session does not stop the Command Center.
-    fully_healthy = bool(health.healthy and not scan_failed
+    fully_healthy = bool(health.healthy and integrity.healthy and not scan_failed
                          and live.get("state") == "LIVE")
     enabled = load_execution_enabled()
     return {
@@ -166,11 +170,13 @@ def read_status() -> dict:
                     "execution_enabled": enabled},
         "health": {"healthy": fully_healthy,
                    "reasons": list(health.reasons)
+                              + ([integrity.reason] if integrity.reason else [])
                               + (["CANDIDATE_SCANNER_FAILED"] if scan_failed else [])
                               + (["BROKER_EQUITY_STALE"] if live.get("state") != "LIVE" else []),
                    "market_reasons": ["BROKER_MARKET_SYNC_DEGRADED"] if recent_degraded else [],
                    "heartbeat_state": health.latest_heartbeat_state,
-                   "heartbeat_age_seconds": health.latest_heartbeat_age_seconds, "db_integrity": health.db_integrity,
+                   "heartbeat_age_seconds": health.latest_heartbeat_age_seconds, "db_integrity": integrity.db_integrity,
+                   "db_integrity_state": integrity.state, "db_integrity_age_seconds": integrity.age_seconds,
                    "free_gb": round(health.free_bytes / (1024**3), 2), "unresolved_intents": health.unresolved_execution_intents},
         "metrics": {"uncertain_orders": int(stats["n"]), "external_positions": int(position_count),
                     "audit_24h": int(last_events),

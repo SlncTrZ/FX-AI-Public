@@ -198,8 +198,14 @@ def main():
             return super().do_GET()
 
     http=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    if os.environ.get('FOREX_FIXTURE_STOP_ON_EOF') == '1':
+        def stop_on_eof():
+            sys.stdin.buffer.read(1)
+            http.shutdown()
+        threading.Thread(target=stop_on_eof, daemon=True).start()
     (root/"port").write_text(str(http.server_port))
-    http.serve_forever()
+    with http:
+        http.serve_forever()
 
 if __name__=="__main__":
     main()

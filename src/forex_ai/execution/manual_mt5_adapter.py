@@ -59,11 +59,21 @@ class ManualMT5Adapter:
 
     def reconnect(self) -> bool:
         self._checked = None
+        self._close_client()
+        try:
+            connected = bool(self.client.connect())
+        except Exception:
+            self._close_client()
+            raise
+        if not connected:
+            self._close_client()
+        return connected
+
+    def _close_client(self) -> None:
         try:
             self.client.close()
         except Exception:
             pass
-        return bool(self.client.connect())
 
     def positions(self) -> list[dict[str, Any]]:
         return self.client.positions()

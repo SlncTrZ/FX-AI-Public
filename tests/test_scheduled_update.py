@@ -302,6 +302,8 @@ def test_activation_passes_one_explicit_updater_lane_signal(tmp_path, monkeypatc
     for layout in ("dashboard/ui/dist", "ui/dist"):
         assert (captured["cwd"] / layout / "build-integrity.json").read_text() == stamp
     assert counts == {"observed_positions": 1, "observed_pending": 2}
+    # The child owns the fence and may still be rolling back after five minutes.
+    assert captured.get('timeout') is None
     assert captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == scheduled
     assert captured["env"]["FOREX_AI_MANUAL_UPDATE"] == manual_flag
     assert not (captured["env"]["FOREX_AI_SCHEDULED_UPDATE"] == "1"

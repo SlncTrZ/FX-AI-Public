@@ -1,6 +1,6 @@
 """Steward Owner control, scanner ACK and read-only advisory history.
 
-Wing: learning | Topic: steward_config | Updated: 2026-12-16 23:06
+Wing: learning | Topic: steward_config | Updated: 2026-12-17 21:43
 
 The Owner control is a durable, CAS-fenced JSON revision next to the runtime
 strategy configuration. ``SHADOW`` is the fail-safe default. Opt-in ``ACTIVE``
@@ -313,18 +313,7 @@ def _parse_json_object(raw: Any) -> dict[str, Any]:
         return {}
 
 
-def _latest_ack(db_path: Path) -> dict[str, Any] | None:
-    if not Path(db_path).is_file():
-        return None
-    try:
-        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
-            row = con.execute(
-                "SELECT timestamp_utc, payload_json FROM audit_events "
-                "WHERE event_type=? AND source=? ORDER BY id DESC LIMIT 1",
-                (ACK_EVENT, SCANNER_SOURCE),
-            ).fetchone()
-    except sqlite3.Error:
-        return None
+def _ack_from_row(row: Any) -> dict[str, Any] | None:
     if row is None:
         return None
     payload = _parse_json_object(row[1])
@@ -339,6 +328,21 @@ def _latest_ack(db_path: Path) -> dict[str, Any] | None:
     }
 
 
+def _latest_ack(db_path: Path) -> dict[str, Any] | None:
+    if not Path(db_path).is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+            row = con.execute(
+                "SELECT timestamp_utc, payload_json FROM audit_events "
+                "WHERE event_type=? AND source=? ORDER BY id DESC LIMIT 1",
+                (ACK_EVENT, SCANNER_SOURCE),
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return _ack_from_row(row)
+
+
 def ack_matches(ack: Mapping[str, Any] | None, config: Mapping[str, Any]) -> bool:
     if not isinstance(ack, Mapping) or not config.get("present") or not config.get("valid"):
         return False
@@ -349,13 +353,97 @@ def ack_matches(ack: Mapping[str, Any] | None, config: Mapping[str, Any]) -> boo
     )
 
 
+def _apply_payload_matches(payload: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    return (
+        payload.get("revision") == cfg.get("revision")
+        and payload.get("requested_mode") == cfg.get("requested_mode")
+        and payload.get("internal_mode") == cfg.get("mode")
+        and payload.get("previous_revision") == cfg.get("previous_revision")
+        and payload.get("actor") == cfg.get("actor")
+        and payload.get("updated_at_utc") == cfg.get("updated_at_utc")
+    )
+
+
+def _rollback_restores_current(
+    con: sqlite3.Connection,
+    latest_row_id: int,
+    rollback_payload: Mapping[str, Any],
+    cfg: Mapping[str, Any],
+) -> bool:
+    """Verify a real ACTIVE-apply rollback restored this exact SHADOW config.
+
+    The latest Owner event must be the SCANNER_ACK_MISMATCH rollback whose
+    rejected revision is a distinct, newer ACTIVE Owner apply (previous
+    revision is this config, same actor, written after the original apply).
+    SHADOW is restored only; ACTIVE never authorizes via rollback.
+    """
+    revision = cfg.get("revision")
+    if (
+        cfg.get("requested_mode") != STEWARD_MODE_SHADOW
+        or cfg.get("mode") != SHADOW_ONLY
+        or rollback_payload.get("reason") != "SCANNER_ACK_MISMATCH"
+        or rollback_payload.get("restored_revision") != revision
+        or rollback_payload.get("actor") != cfg.get("actor")
+    ):
+        return False
+    rejected = rollback_payload.get("rejected_revision")
+    if not isinstance(rejected, str) or not rejected or rejected == revision:
+        return False
+    apply_row = con.execute(
+        "SELECT id, payload_json FROM audit_events WHERE event_type=? AND source=? "
+        "AND entity_id='steward' AND json_extract(payload_json,'$.revision')=? "
+        "ORDER BY id DESC LIMIT 1",
+        (OWNER_EVENT, OWNER_SOURCE, revision),
+    ).fetchone()
+    if apply_row is None or not _apply_payload_matches(
+        _parse_json_object(apply_row[1]), cfg,
+    ):
+        return False
+    rejected_row = con.execute(
+        "SELECT id, payload_json, event_type FROM audit_events WHERE event_type IN (?,?) AND source=? "
+        "AND entity_id='steward' AND id < ? "
+        "ORDER BY id DESC LIMIT 1",
+        (OWNER_EVENT, OWNER_ROLLBACK_EVENT, OWNER_SOURCE, latest_row_id),
+    ).fetchone()
+    if rejected_row is None or rejected_row[2] != OWNER_EVENT:
+        return False
+    rejected_payload = _parse_json_object(rejected_row[1])
+    return bool(
+        rejected_payload.get('revision') == rejected
+        and rejected_payload.get("requested_mode") == STEWARD_MODE_ACTIVE
+        and rejected_payload.get("internal_mode") == RANKING_ACTIVE
+        and rejected_payload.get("previous_revision") == revision
+        and rejected_payload.get("actor") == cfg.get("actor")
+        and apply_row[0] < rejected_row[0] < latest_row_id
+    )
+
+
+def _owner_event_matches_current(con: sqlite3.Connection, cfg: Mapping[str, Any]) -> bool:
+    """True only when the latest Owner event is the exact apply for cfg.
+
+    A real ACTIVE-apply rollback (SCANNER_ACK_MISMATCH) also authorizes the
+    restored SHADOW config it re-applied, never ACTIVE or an unrelated config.
+    """
+    row = con.execute(
+        "SELECT id, event_type, payload_json FROM audit_events "
+        "WHERE event_type IN (?,?) AND source=? AND entity_id='steward' ORDER BY id DESC LIMIT 1",
+        (OWNER_EVENT, OWNER_ROLLBACK_EVENT, OWNER_SOURCE),
+    ).fetchone()
+    if row is None:
+        return False
+    payload = _parse_json_object(row[2])
+    if row[1] == OWNER_EVENT:
+        return _apply_payload_matches(payload, cfg)
+    return _rollback_restores_current(con, int(row[0]), payload, cfg)
+
+
 def record_steward_config_applied(
     db_path: Path,
     config: Mapping[str, Any],
     *,
     now_utc: datetime | None = None,
 ) -> bool:
-    """Record the scanner's matching revision ACK for a valid Owner config."""
+    """Atomically validate the current Owner apply and record this revision ACK."""
     if (
         not config.get("present")
         or not config.get("valid")
@@ -365,10 +453,6 @@ def record_steward_config_applied(
             (STEWARD_MODE_ACTIVE, RANKING_ACTIVE),
         }
     ):
-        return False
-    if config.get("requested_mode") == STEWARD_MODE_ACTIVE and not _owner_apply_verified(db_path, config):
-        return False
-    if ack_matches(_latest_ack(db_path), config):
         return False
     payload = {
         "revision": config["revision"],
@@ -380,15 +464,36 @@ def record_steward_config_applied(
         "intervenes_positions": False,
         "intervenes_risk": False,
     }
-    from forex_ai.journal.db import log_audit_event
+    from forex_ai.journal.db import utc_now_parts, write_session
 
-    log_audit_event(
-        Path(db_path),
-        event_type=ACK_EVENT,
-        source=SCANNER_SOURCE,
-        entity_id=config["revision"],
-        payload=payload,
-    )
+    # The common case needs no write lock. This read can only suppress a
+    # redundant ACK; every insertion still revalidates inside the transaction.
+    if ack_matches(_latest_ack(db_path), config):
+        return False
+    with write_session(Path(db_path)) as con:
+        # BEGIN IMMEDIATE serializes validation and INSERT with Owner
+        # apply/revoke and rejects stale SHADOW or ACTIVE receipts.
+        if not _owner_event_matches_current(con, config):
+            return False
+        latest = con.execute(
+            "SELECT timestamp_utc, payload_json FROM audit_events "
+            "WHERE event_type=? AND source=? ORDER BY id DESC LIMIT 1",
+            (ACK_EVENT, SCANNER_SOURCE),
+        ).fetchone()
+        if ack_matches(_ack_from_row(latest), config):
+            return False
+        timestamp_utc, epoch_ms = utc_now_parts()
+        con.execute(
+            "INSERT INTO audit_events("
+            "timestamp_utc,epoch_ms,correlation_id,event_type,source,symbol,"
+            "entity_id,market_time_msc,payload_json"
+            ") VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                timestamp_utc, epoch_ms, None, ACK_EVENT, SCANNER_SOURCE, None,
+                config["revision"], None,
+                json.dumps(payload, ensure_ascii=False, default=str),
+            ),
+        )
     return True
 
 
