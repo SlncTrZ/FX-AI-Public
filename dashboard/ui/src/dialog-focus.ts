@@ -60,7 +60,9 @@ export function useDialogFocus<T extends HTMLElement>({
     };
     // Chromium may dispatch blur after the disabled attribute mutation.
     // Let a normal transfer between controls finish before checking focus.
-    const onFocusOut = () => queueMicrotask(restoreLostFocus);
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget === null) queueMicrotask(restoreLostFocus);
+    };
     dialog?.addEventListener('focusout', onFocusOut);
     const observer = new MutationObserver(restoreLostFocus);
     if (dialog) observer.observe(dialog, {
