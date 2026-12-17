@@ -30,11 +30,12 @@ test('equity modal dismisses only backdrop clicks, traps focus and restores its 
   await page.keyboard.press('Shift+Tab');
   assert.equal(await dialog.evaluate(e=>e.contains(document.activeElement)),true);
   // A data refresh can disable the focused control between key presses.
-  await dialog.evaluate(e=>{
+  await dialog.evaluate(async e=>{
    const button=e.querySelector('button:not(:disabled)');
    button.focus();button.disabled=true;
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   });
-  assert.equal(await dialog.evaluate(e=>e.contains(document.activeElement)),true);
+  assert.equal(await dialog.evaluate(e=>e.contains(document.activeElement)&&!document.activeElement.matches(':disabled')),true);
   await page.keyboard.press('Escape');
   assert.equal(await dialog.count(),0);
   assert.equal(await opener.evaluate(e=>e===document.activeElement),true);

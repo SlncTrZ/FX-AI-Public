@@ -54,10 +54,15 @@ export function useDialogFocus<T extends HTMLElement>({
 
     // An asynchronous refresh can disable or remove the focused button.
     // Restore focus only when the browser dropped it back to the document.
-    const observer = new MutationObserver(() => {
+    const restoreLostFocus = () => {
       if (stack.at(-1) !== id || !dialog?.isConnected || document.activeElement !== document.body) return;
       (focusable(dialog)[0] ?? dialog).focus();
-    });
+    };
+    // Chromium may dispatch blur after the disabled attribute mutation.
+    // Let a normal transfer between controls finish before checking focus.
+    const onFocusOut = () => queueMicrotask(restoreLostFocus);
+    dialog?.addEventListener('focusout', onFocusOut);
+    const observer = new MutationObserver(restoreLostFocus);
     if (dialog) observer.observe(dialog, {
       subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'],
     });
@@ -93,6 +98,7 @@ export function useDialogFocus<T extends HTMLElement>({
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
       observer.disconnect();
+      dialog?.removeEventListener('focusout', onFocusOut);
       document.removeEventListener("keydown", onKeyDown, true);
       const index = stack.lastIndexOf(id);
       if (index >= 0) stack.splice(index, 1);
