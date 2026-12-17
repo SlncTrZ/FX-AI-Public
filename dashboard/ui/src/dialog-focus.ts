@@ -52,6 +52,16 @@ export function useDialogFocus<T extends HTMLElement>({
     stack.push(id);
     (focusable(dialog)[0] ?? dialog)?.focus();
 
+    // An asynchronous refresh can disable or remove the focused button.
+    // Restore focus only when the browser dropped it back to the document.
+    const observer = new MutationObserver(() => {
+      if (stack.at(-1) !== id || !dialog?.isConnected || document.activeElement !== document.body) return;
+      (focusable(dialog)[0] ?? dialog).focus();
+    });
+    if (dialog) observer.observe(dialog, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'],
+    });
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (stack[stack.length - 1] !== id) return;
       if (event.key === "Escape") {
@@ -70,7 +80,7 @@ export function useDialogFocus<T extends HTMLElement>({
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement as HTMLElement | null;
-      const inside = Boolean(dialogRef.current?.contains(active));
+      const inside = active !== null && items.includes(active);
       if (event.shiftKey && (!inside || active === first)) {
         event.preventDefault();
         last.focus();
@@ -82,6 +92,7 @@ export function useDialogFocus<T extends HTMLElement>({
 
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
+      observer.disconnect();
       document.removeEventListener("keydown", onKeyDown, true);
       const index = stack.lastIndexOf(id);
       if (index >= 0) stack.splice(index, 1);
