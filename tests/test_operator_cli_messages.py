@@ -96,6 +96,10 @@ def test_update_main_invalid_argument_keeps_exit_two_without_echoing_input(monke
         ["RELEASE_ROLLED_BACK", "RELEASE_WORKER_DID_NOT_STOP"],
     ),
     (
+        "diagnostic: FIXTURE_SECRET\nRELEASE_JOURNAL_BACKUP_TIMEOUT\n",
+        "RELEASE_JOURNAL_BACKUP_TIMEOUT", ["RELEASE_JOURNAL_BACKUP_TIMEOUT"],
+    ),
+    (
         "RELEASE_FENCED_PRE_SWITCH_RECOVERY_FAILED\n",
         "RELEASE_FENCED_PRE_SWITCH_RECOVERY_FAILED", ["RELEASE_FENCED_PRE_SWITCH_RECOVERY_FAILED"],
     ),
@@ -118,7 +122,8 @@ def test_update_main_keeps_allowlisted_activation_codes_without_replaying_subpro
 ):
     def fail(command, **kwargs):
         assert kwargs["check"] and kwargs["capture_output"] and kwargs["text"]
-        assert kwargs["timeout"] == 300
+        # Backup has its own deadline. Do not kill a coordinator mid-recovery.
+        assert kwargs.get("timeout") is None
         raise subprocess.CalledProcessError(1, command, output="FIXTURE_SECRET", stderr=stderr)
 
     monkeypatch.setattr(update.subprocess, "run", fail)
