@@ -290,6 +290,10 @@ class GuardedExecutionService:
         self._audit_execution_stage(current, 'owner', 'passed')
         candidate_expiry = self._candidate_expiry(current.candidate_id)
         if candidate_expiry <= current_time():
+            self._audit_fresh_observation(current, "fresh", "blocked", "CANDIDATE_EXPIRED", {
+                "scope": "RISK_ENGINE_AND_INTENT_ONLY",
+                "fresh_risk_evidence": {"schema": "fxai.fresh-risk.v1", "evaluation": "NOT_EVALUATED"},
+            })
             return self._reject_before_send(current, "CANDIDATE_EXPIRED")
         if self.require_safety_gate:
             # Required once per genuine new-entry attempt. No AI can enlarge
@@ -331,16 +335,26 @@ class GuardedExecutionService:
         try:
             fresh_result = fresh_revalidate(current)
         except Exception as exc:
-            self._audit_execution_stage(current, 'fresh', 'unknown', reason=f"FRESH_REVALIDATION_EXCEPTION:{type(exc).__name__}")
+            self._audit_execution_stage(
+                current, "fresh", "unknown", reason=f"FRESH_REVALIDATION_EXCEPTION:{type(exc).__name__}",
+                details={"fresh_risk_evidence": {"schema": "fxai.fresh-risk.v1", "evaluation": "NOT_AVAILABLE"}},
+            )
             return self._reject_before_send(current, f"FRESH_REVALIDATION_EXCEPTION:{type(exc).__name__}")
         now_after_refresh = current_time()
+        fresh_details = {
+            "scope": "RISK_ENGINE_AND_INTENT_ONLY",
+            "reason_codes": getattr(fresh_result, "reason_codes", ()),
+            "fresh_risk_evidence": getattr(fresh_result, "fresh_risk_evidence", None)
+            or {"schema": "fxai.fresh-risk.v1", "evaluation": "NOT_AVAILABLE"},
+        }
         if candidate_expiry <= now_after_refresh:
+            self._audit_fresh_observation(current, "fresh", "blocked", "CANDIDATE_EXPIRED", fresh_details)
             return self._reject_before_send(current, "CANDIDATE_EXPIRED")
         mismatch = self._fresh_risk_mismatch(current, fresh_result, now_utc=now_after_refresh, is_market=is_market_request)
         if mismatch is not None:
-            self._audit_execution_stage(current, 'fresh', 'blocked', reason=mismatch, details={"reason_codes": getattr(fresh_result, "reason_codes", ())})
+            self._audit_execution_stage(current, 'fresh', 'blocked', reason=mismatch, details=fresh_details)
             return self._reject_before_send(current, mismatch)
-        self._audit_execution_stage(current, 'fresh', 'passed')
+        self._audit_execution_stage(current, 'fresh', 'passed', details=fresh_details)
 
         # Approval-time originals for the lifecycle R anchor. repository.save
         # cannot persist OrderIntent.original_* (no columns), so the DB re-read
@@ -486,9 +500,10 @@ class GuardedExecutionService:
                 return self._reject_before_send(current, str(exc))
             dispatch_at = current_time()
             if candidate_expiry <= dispatch_at:
+                self._audit_fresh_observation(current, "fresh", "blocked", "CANDIDATE_EXPIRED", fresh_details)
                 return self._reject_before_send(current, "CANDIDATE_EXPIRED")
             if fresh_result.expires_at_utc <= dispatch_at:
-                self._audit_execution_stage(current, 'fresh', 'blocked', reason="FRESH_RISK_EXPIRED", details={"reason_codes": getattr(fresh_result, "reason_codes", ())})
+                self._audit_execution_stage(current, 'fresh', 'blocked', reason="FRESH_RISK_EXPIRED", details=fresh_details)
                 return self._reject_before_send(current, "FRESH_RISK_EXPIRED")
             # R4: Acquire DB CAS claim FIRST (so a duplicate loser never promotes or releases the winner's reservation),
             # then promote any active PENDING reservation to INFLIGHT before send.
@@ -505,15 +520,22 @@ class GuardedExecutionService:
                 # every later entry. The claim owner completes the dispatch.
                 stored = self.repository.get(intent_id)
                 return stored if stored is not None else current
+            evidence = None
+            promotion_entered = False
             try:
                 evidence = fresh_capacity() if fresh_capacity is not None else None
                 if fresh_capacity is not None and evidence is None:
                     raise ValueError("CAPACITY_EVIDENCE_UNAVAILABLE")
                 if evidence is not None and evidence.profile_fingerprint != fresh_result.risk_profile_fingerprint:
                     raise ValueError("CAPACITY_RISK_PROFILE_MISMATCH")
+                promotion_entered = True
                 self._promote_reservation_inflight(current.candidate_id, dispatch_at,
                     fresh_result=fresh_result,capacity_evidence=evidence)
             except ValueError as exc:
+                self._audit_reservation_observation(
+                    current, fresh_result, evidence, dispatch_at, promotion_entered=promotion_entered,
+                    failure=exc,
+                )
                 from forex_ai.execution.claims import load_claim_by_candidate, release_unsent_claim, ClaimConflictError
                 _res, acct_fp = self._find_active_reservation(current.candidate_id)
                 if acct_fp is not None:
@@ -524,6 +546,7 @@ class GuardedExecutionService:
                         except ClaimConflictError:
                             pass
                 return self._reject_before_send(current, str(exc))
+            self._audit_reservation_observation(current, fresh_result, evidence, dispatch_at, promotion_entered=True)
             try:
                 if is_market_request:
                     refreshed = replace(current.anchor_original_r(),
@@ -657,6 +680,67 @@ class GuardedExecutionService:
                     except Exception as _notify_err:
                         logger.debug("Failed to spool order entry alert: %s", _notify_err)
             return sent
+
+    def _audit_fresh_observation(
+        self, intent: OrderIntent, stage: str, status: str, reason: str | None, details: dict,
+    ) -> None:
+        # These additive diagnostics may not change existing execution outcomes.
+        try:
+            self._audit_execution_stage(intent, stage, status, reason=reason, details=details)
+        except Exception:
+            logger.warning("Unable to persist additive Fresh audit stage: %s", stage)
+
+    def _audit_reservation_observation(
+        self, intent: OrderIntent, fresh_result: BrokerRiskResult, evidence: Any,
+        dispatch_at: datetime, *, promotion_entered: bool, failure: ValueError | None = None,
+    ) -> None:
+        # Do not record account identifiers or arbitrary callback/exception text.
+        stable_reasons = {
+            "CAPACITY_EVIDENCE_UNAVAILABLE", "CAPACITY_RISK_PROFILE_MISMATCH",
+            "CAPACITY_ACCOUNT_MISMATCH", "CAPACITY_EVIDENCE_STALE", "CAPACITY_EVIDENCE_INVALID",
+            "CAPACITY_LEDGER_INVALID", "BROKER_EXPOSURE_DUPLICATE", "BROKER_EXPOSURE_UNPRICED",
+            "BROKER_PENDING_IDENTITY_UNAVAILABLE", "UNQUANTIFIED_ACTIVE_EXPOSURE",
+            "RESERVATION_REQUIRED", "RESERVATION_NOT_DISPATCHABLE",
+            "RESERVATION_ACCOUNT_MISMATCH", "RESERVATION_ACCOUNT_IDENTITY_AMBIGUOUS", "RESERVATION_LEASE_EXPIRED",
+            "FRESH_RESERVATION_ENVELOPE_INCOMPLETE", "FRESH_RESERVATION_VOLUME_CHANGED",
+            "FRESH_RESERVATION_RISK_EXCEEDED", "FRESH_RESERVATION_MARGIN_EXCEEDED", "PER_TRADE_RISK_LIMIT",
+            "STRATEGY_ORDER_QUOTA_EXCEEDED", "STRATEGY_RISK_QUOTA_EXCEEDED", "MAX_ACTIVE_ORDERS",
+            "CORRELATED_ORDER_LIMIT", "MARGIN_RESERVE_LIMIT", "BASKET_NOT_FOUND", "BASKET_FENCED",
+            "BASKET_ORDER_LIMIT", "BASKET_RISK_LIMIT", "BROKER_EXPOSURE_LINK_AMBIGUOUS",
+            "BROKER_EXPOSURE_LINK_MISMATCH",
+        }
+        reason = None
+        try:
+            raw = failure.args[0] if failure is not None and len(failure.args) == 1 else None
+            if failure is not None:
+                reason = raw if isinstance(raw, str) and raw in stable_reasons else "RESERVATION_REASON_UNAVAILABLE"
+            trial = fresh_result.projected_loss_account_currency
+            cap = getattr(evidence, "hard_trade_budget", None)
+            valid_trial = isinstance(trial, Decimal) and trial.is_finite() and trial >= 0
+            valid_cap = isinstance(cap, Decimal) and cap.is_finite() and cap >= 0
+            currency = getattr(evidence, "currency", None)
+            valid_currency = (
+                isinstance(currency, str) and currency.isascii() and currency.isalpha() and 3 <= len(currency) <= 8
+            )
+            actual_cap_veto = promotion_entered and reason == "PER_TRADE_RISK_LIMIT"
+            details = {
+                "scope": "RESERVATION_PROMOTION_ONLY",
+                "dispatch_at_utc": dispatch_at.isoformat(),
+                "promotion_entered": promotion_entered,
+                "capacity_evidence_present": evidence is not None,
+                "fresh_projected_loss": str(trial) if valid_trial else None,
+                # This is the capacity snapshot's cap, not the risk-engine sizing cap.
+                "supplied_capacity_hard_trade_budget": str(cap) if valid_cap else None,
+                "supplied_capacity_currency": currency if valid_currency else None,
+                "capacity_hard_cap_excess": (
+                    str(trial - cap) if actual_cap_veto and valid_trial and valid_cap and trial > cap else None
+                ),
+            }
+            self._audit_fresh_observation(
+                intent, "fresh_reservation", "passed" if failure is None else "blocked", reason, details,
+            )
+        except Exception:
+            logger.warning("Unable to build additive Fresh reservation audit")
 
     def _audit_execution_stage(self, intent: OrderIntent, stage: str, status: str, *, reason: str | None = None, details: dict | None = None) -> None:
         payload: dict[str, Any] = {'candidate_id': intent.candidate_id, 'stage': stage, 'status': status}

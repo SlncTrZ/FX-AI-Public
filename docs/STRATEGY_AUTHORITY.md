@@ -56,6 +56,24 @@ Existing source modes `risk_budget`, `tiered_compound`, `fixed_lot` are compatib
 
 SuperNova compatibility: legacy `xau_sl_usd`/`xau_tp_usd` and `btc_sl_usd`/`btc_tp_usd` describe symbol-price offsets, not account-money targets. With 15 closed M15 bars, gold TP distance scales with ATR(14) times the preset reward ratio, bounded between the SL distance and twice the nominal TP and rounded down to ticks. Without enough history, the nominal distance applies. At SL 3 / TP 6, SELL XAUUSD 3799.165 uses 3802.165 / 3793.165 in USD and USC accounts alike. `account_units_per_usd` is legacy compatibility, not geometry authority.
 
+### Fresh-risk audit evidence
+
+`EXECUTION_STAGE_DECISION` with stage `fresh` describes pricing and intent
+revalidation only. It distinguishes a priced decision from invalid or missing
+repricing evidence; a pass is not a reservation or a broker send. Pricing amounts
+use native account currency and distinguish the selected capital basis, quoted
+prices, fixed lot, estimated fees, and the actual hard-cap check after any
+applicable headroom. Multiple equally tight cap inputs are recorded as ties.
+An omitted amount is unknown, not zero. Historical receipts are not backfilled.
+
+Stage `fresh_reservation` records the subsequent reservation-promotion result
+only. Its supplied current-capacity ceiling is separate from the engine's sizing
+ceiling; an excess is present only when the atomic per-trade capacity check
+actually rejects. Identity, stale capacity, and other failures do not imply
+a cap breach. A reservation pass still is not authorization to bypass any
+remaining check or evidence of SEND. Financial diagnostics are for the existing
+journal and never include raw account identities or callback error text.
+
 ## Account-native exposure and known-unsent allocation
 
 Use one account budget for broker positions and durable reservations. Current source combines priced positions/pending orders with PENDING, INFLIGHT and OPEN ledger rows within the existing SQLite transaction. Link only unique persisted account-scoped ticket + exact broker symbol + side evidence; retain max(reserved risk, observed linked loss sum), count extra broker entities, and charge unmatched manual/external/UNKNOWN exposure. Unknown correlation is conservative; missing/unpriced exposure is unavailable, not zero. Broker-held and unresolved journal margin may still be conservatively overcounted. Never release uncertain capacity without positive evidence.

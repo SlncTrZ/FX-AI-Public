@@ -7,7 +7,7 @@ installed on the documented production host as a sealed release bundle (see
 its separate Windows CI failed; v0.2.4
 adds mandatory Windows regression before GitHub Release publication.
 Any further rollout or activation is a separate Owner-approved operation.
-Current source metadata is `v0.3.26`; see [version control](VERSION_CONTROL.md)
+Current source metadata is `v0.3.27`; see [version control](VERSION_CONTROL.md)
 for release identity and [installation](INSTALLATION.md) for installer
 capabilities (`quick-install` and runtime-venv MT5 readiness probe).
 

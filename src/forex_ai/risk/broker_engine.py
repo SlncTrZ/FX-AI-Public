@@ -198,6 +198,13 @@ class BrokerRiskResult:
     # Scanner-assigned admission rank; null for approvals from earlier releases.
     composite_score: float | None = None
     timeframe_priority: int = 0
+    fresh_risk_evidence: dict[str, Any] | None = None
+
+
+def _audit_amount(value: Decimal | None, *, positive: bool = False) -> str | None:
+    if value is None or not value.is_finite() or value < 0 or (positive and value == 0):
+        return None
+    return str(value)
 
 
 ProfitCalculator = Callable[[str, str, Decimal, Decimal, Decimal], Decimal]
@@ -414,6 +421,22 @@ class BrokerAwareRiskEngine:
         ask = D(str(tick.ask))
         point = D(str(contract.point))
         price_step = D(str(contract.trade_tick_size or contract.point))
+        fresh_audit: dict[str, Any] | None = None
+        if approved_volume is not None:
+            fresh_audit = {
+                "schema": "fxai.fresh-risk.v1",
+                "evaluation": "NOT_EVALUATED",
+                "evaluated_at_utc": now_utc.isoformat(),
+                "tick_captured_at_utc": tick.captured_at_utc.isoformat(),
+                "broker_tick_epoch_ms": tick.time_msc,
+                "account_equity": _audit_amount(equity),
+                "account_currency": account.currency,
+                "quote_bid": _audit_amount(bid, positive=True),
+                "quote_ask": _audit_amount(ask, positive=True),
+                "entry_price_source": "FROZEN_LIMIT" if approved_limit_entry is not None else "FRESH_MARKET",
+                "approved_lots": _audit_amount(approved_volume, positive=True),
+            }
+
 
         if not p.enabled:
             reasons.append("RISK_PROFILE_DISABLED")
@@ -451,6 +474,7 @@ class BrokerAwareRiskEngine:
                 risk_budget=None,
                 nominal_risk_pct=None,
                 level=None,
+                fresh_risk_evidence=fresh_audit,
             )
 
         # STRATEGY_AUTHORITY: a TRADE-bound candidate must arrive with the
@@ -487,6 +511,7 @@ class BrokerAwareRiskEngine:
                 risk_budget=None,
                 nominal_risk_pct=None,
                 level=None,
+                fresh_risk_evidence=fresh_audit,
             )
 
         if context.expected_slippage_points < 0:
@@ -684,6 +709,7 @@ class BrokerAwareRiskEngine:
             nominal_risk_pct = effective_risk_pct = p.max_risk_per_trade_pct
 
         basis_equity = equity
+        cb_val = "equity"
         de_risk_applied = False
         de_risk_reason: str | None = None
         if effective_capital_policy is not None:
@@ -735,16 +761,18 @@ class BrokerAwareRiskEngine:
             None if strategy_risk_pct is not None else p.max_risk_per_trade_amount,
         )
         # The nominal sizing target is distinct from the configured hard per-trade ceiling.
-        hard_trade_caps = []
+        hard_trade_caps: dict[str, Decimal] = {}
         if p.max_risk_per_trade_pct is not None:
-            hard_trade_caps.append(self._pct_amount(equity, p.max_risk_per_trade_pct))
+            hard_trade_caps["ACCOUNT_EQUITY_PERCENT"] = self._pct_amount(equity, p.max_risk_per_trade_pct)
         if p.max_risk_per_trade_amount is not None:
-            hard_trade_caps.append(p.max_risk_per_trade_amount)
+            hard_trade_caps["ACCOUNT_ABSOLUTE"] = p.max_risk_per_trade_amount
         if effective_capital_policy is not None:
             instance_cap = getattr(getattr(effective_capital_policy, "caps", None), "max_risk_per_trade_pct", None)
             if instance_cap is not None:
-                hard_trade_caps.append(self._pct_amount(basis_equity, instance_cap))
-        hard_trade_budget = min(hard_trade_caps) if hard_trade_caps else None
+                hard_trade_caps["EFFECTIVE_INSTANCE_PERCENT"] = self._pct_amount(basis_equity, instance_cap)
+        hard_trade_budget = min(hard_trade_caps.values()) if hard_trade_caps else None
+        raw_hard_trade_budget = hard_trade_budget
+        raw_nominal_sizing_budget = per_trade_budget
         owner_sizing_budget = bool(getattr(effective_capital_policy, "owner_sizing_budget", False))
         if owner_sizing_budget and hard_trade_budget is not None:
             # Leave headroom for model error without rounding money to a currency-specific grid.
@@ -809,6 +837,8 @@ class BrokerAwareRiskEngine:
             reasons.append("DRAWDOWN_LIMIT")
 
         minimum_lot_applied = False
+        fresh_loss: Decimal | None = None
+        fresh_fee: Decimal | None = None
         eff_vol = None
         if effective_capital_policy is not None and eff_sizing_mode == "fixed_lot":
             eff_vol = getattr(effective_capital_policy, "fixed_volume", None)
@@ -845,6 +875,9 @@ class BrokerAwareRiskEngine:
                 volume = prop_vol
                 projected_loss = abs(pnl) + p.conservative_fee_per_lot * prop_vol
                 effective_loss_for_caps = projected_loss
+                if repricing:
+                    fresh_loss = projected_loss
+                    fresh_fee = p.conservative_fee_per_lot * prop_vol
                 if prices.changed and (not repricing or eff_sizing_mode == "fixed_lot"
                                        or candidate.sizing_mode == "fixed_lot"):
                     # Fixed-lot strategy owns its volume: allow tiny
@@ -968,12 +1001,15 @@ class BrokerAwareRiskEngine:
                         else strategy_owned and candidate.sizing_mode == "fixed_lot")
         # At pre-send the nominal target cannot resize an approved order. A
         # newly active de-risk rule can still veto it; all hard caps bind below.
-        if repricing and not is_fixed_lot and sizing_budget <= 0:
+        zero_sizing_veto = repricing and not is_fixed_lot and sizing_budget <= 0
+        if zero_sizing_veto:
             reasons.append("PER_TRADE_RISK_LIMIT")
-        if (effective_loss_for_caps > sizing_budget and not is_fixed_lot
-                and not minimum_lot_applied and (not repricing or de_risk_applied)):
+        sizing_veto = (effective_loss_for_caps > sizing_budget and not is_fixed_lot
+                       and not minimum_lot_applied and (not repricing or de_risk_applied))
+        if sizing_veto:
             reasons.append("PER_TRADE_RISK_LIMIT")
-        if hard_trade_budget is not None and effective_loss_for_caps > hard_trade_budget:
+        hard_cap_veto = hard_trade_budget is not None and effective_loss_for_caps > hard_trade_budget
+        if hard_cap_veto:
             if minimum_lot_applied:
                 reasons.append("MIN_VOLUME_EXCEEDS_RISK")
             reasons.append("PER_TRADE_RISK_LIMIT")
@@ -1000,6 +1036,47 @@ class BrokerAwareRiskEngine:
                 risk_dec_fp = None
         if candidate.config_revision is not None and risk_dec_fp is None:
             reasons.append("RISK_DECISION_IDENTITY_UNAVAILABLE")
+
+        if fresh_audit is not None:
+            audit_components = {
+                key: _audit_amount(value) for key, value in hard_trade_caps.items()
+            }
+            triggers: list[str] = []
+            if zero_sizing_veto:
+                triggers.append("NONPOSITIVE_FRESH_SIZING_BUDGET")
+            if sizing_veto and de_risk_applied:
+                triggers.append("ACTIVE_DERISK_SIZING_BUDGET")
+            if hard_cap_veto:
+                triggers.append("HARD_PER_TRADE_CEILING")
+            priced_loss = _audit_amount(fresh_loss)
+            fresh_audit.update({
+                "evaluation": "PRICED" if priced_loss is not None else "UNPRICEABLE",
+                "capital_basis_amount": _audit_amount(basis_equity),
+                "capital_basis": cb_val if cb_val in {"equity", "balance", "allocated"} else "unknown",
+                "fixed_lot": is_fixed_lot,
+                "risk_entry": _audit_amount(executable, positive=True),
+                "stop_loss": _audit_amount(stop_loss, positive=True),
+                "fresh_projected_loss": priced_loss,
+                "fresh_fee": _audit_amount(fresh_fee),
+                "nominal_sizing_budget": _audit_amount(raw_nominal_sizing_budget) if not is_fixed_lot else None,
+                "effective_sizing_budget": _audit_amount(sizing_budget) if not is_fixed_lot else None,
+                "hard_cap_before_buffer": _audit_amount(raw_hard_trade_budget),
+                "hard_cap_after_buffer": _audit_amount(hard_trade_budget),
+                "hard_cap_components": audit_components,
+                "tightest_hard_cap_components": [
+                    key for key, amount in audit_components.items()
+                    if amount is not None and hard_trade_caps[key] == raw_hard_trade_budget
+                ],
+                "headroom_factor": str(OWNER_SIZING_BUDGET_FACTOR) if owner_sizing_budget
+                and hard_trade_budget is not None else None,
+                "active_derisk": de_risk_applied,
+                "risk_veto_triggers": triggers,
+                "hard_cap_excess": _audit_amount(fresh_loss - hard_trade_budget)
+                if priced_loss is not None and fresh_loss is not None and hard_trade_budget is not None
+                and hard_cap_veto else None,
+                "active_derisk_sizing_excess": _audit_amount(fresh_loss - sizing_budget)
+                if priced_loss is not None and fresh_loss is not None and sizing_veto and de_risk_applied else None,
+            })
 
         unique = tuple(dict.fromkeys(reasons))
         approved = not unique
@@ -1032,6 +1109,7 @@ class BrokerAwareRiskEngine:
             price_normalization=alignment_evidence,
             minimum_lot_applied=minimum_lot_applied,
             approved_volume_repriced=repricing,
+            fresh_risk_evidence=fresh_audit,
             instance_open_risk_budget=instance_open_risk_budget,
             instance_order_limit=instance_order_limit,
             lifetime_hwm_status=context.lifetime_hwm_status,

@@ -464,7 +464,7 @@ class MT5RetcodeClassifier:
         """
         self.constants = {key: int(value) for key, value in constants.items()}
         self._unknown = {
-            self.constants.get("TRADE_RETCODE_TIMEOUT", 10024),
+            self.constants.get("TRADE_RETCODE_TIMEOUT", 10012),
             self.constants.get("TRADE_RETCODE_CONNECTION", 10031),
             self.constants.get("TRADE_RETCODE_LOCKED", 10028),
             self.constants.get("TRADE_RETCODE_ERROR", 10011),
@@ -478,7 +478,7 @@ class MT5RetcodeClassifier:
             self.constants.get("TRADE_RETCODE_REQUOTE", 10004),
             self.constants.get("TRADE_RETCODE_PRICE_CHANGED", 10020),
             self.constants.get("TRADE_RETCODE_PRICE_OFF", 10021),
-            self.constants.get("TRADE_RETCODE_TOO_MANY_REQUESTS", 10029),
+            self.constants.get("TRADE_RETCODE_TOO_MANY_REQUESTS", 10024),
         }
 
     def classify(self, response: dict[str, Any] | None) -> SendOutcome:

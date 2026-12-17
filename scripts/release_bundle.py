@@ -375,6 +375,10 @@ class WindowsReleaseControl:
         return {}
 
 
+class ReleaseFenceConflict(RuntimeError):
+    """Never roll back using stale ownership of the outer cutover marker."""
+
+
 class Runtime:
     def __init__(self, home: Path, root: Path, venv: Path, db: Path, *,
                  os_name: str | None = None, control=None):
@@ -569,6 +573,7 @@ class Runtime:
                     active=active, prior_root=prior_root, target_root=target_root,
                     migration_map=upgrade_map, db_path=self.db,
                     drain_receipts=drain_receipts, apply=apply_now,
+                    before_write=lambda hashes: self._snapshot_strategy_config(rollback_record, hashes),
                 )
 
             result = _plan(apply_now=False)
@@ -920,18 +925,53 @@ class Runtime:
                     time.sleep(0.5)
         return bundle
 
-    def finish_fenced_entry(self, record: dict, paths: dict) -> None:
-        """Lift the persistent entry fence only after bundle and workers verify.
+    def _entry_fence_bytes(self, record: dict) -> bytes:
+        from forex_ai.strategy.package_release import _strict_json
 
-        If entry cannot restart, reestablish the durable fence for rollback.
-        """
-        if not self.marker.is_file():
-            raise RuntimeError("RELEASE_CUTOVER_FENCE_REQUIRED")
-        self.marker.unlink()
-        self.lift_entry_fence()
-        if ENTRY not in record["services"]:
-            return
         try:
+            if self.marker.is_symlink() or not self.marker.is_file():
+                raise ReleaseFenceConflict("RELEASE_CUTOVER_FENCE_CONFLICT")
+            raw = self.marker.read_bytes()
+            if json.dumps(_strict_json(raw), sort_keys=True) != json.dumps(record, sort_keys=True):
+                raise ReleaseFenceConflict("RELEASE_CUTOVER_FENCE_CONFLICT")
+            return raw
+        except (OSError, ValueError, TypeError) as exc:
+            raise ReleaseFenceConflict("RELEASE_CUTOVER_FENCE_CONFLICT") from exc
+
+    def _rearm_entry_fence(self, record: dict, raw: bytes) -> None:
+        # Under release.lock, never replace another recovery record. O_EXCL
+        # establishes the presence fence even if persisting its body fails.
+        from forex_ai.strategy.config_transaction import _sync_directory
+
+        try:
+            fd = os.open(self.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            self._entry_fence_bytes(record)
+            return
+        except OSError as exc:
+            raise ReleaseFenceConflict("RELEASE_CUTOVER_FENCE_REARM_FAILED") from exc
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            _sync_directory(self.marker.parent)
+        except OSError as exc:
+            raise ReleaseFenceConflict("RELEASE_CUTOVER_FENCE_REARM_FAILED") from exc
+
+    def finish_fenced_entry(self, record: dict, paths: dict) -> None:
+        """Keep the original marker through task lift; restore it on caught failure.
+
+        The POSIX condition requires absence to restart persistent ENTRY. An
+        uncatchable kill after unlink is not recovered by this exception guard.
+        """
+        raw = self._entry_fence_bytes(record)
+        try:
+            self.lift_entry_fence()
+            self._entry_fence_bytes(record)
+            self.marker.unlink()
+            if ENTRY not in record["services"]:
+                return
             self.restart([ENTRY])
             if self._os_name != 'nt':
                 if self.ctl("show", "-p", "ActiveState", "--value", ENTRY) != "active":
@@ -948,8 +988,8 @@ class Runtime:
                                    and Path(arg).resolve().is_relative_to(root)
                                    for arg in argv)):
                     raise RuntimeError("RELEASE_ENTRY_RUNTIME_MISMATCH")
-        except Exception:
-            atomic_json(self.marker, record)
+        except BaseException:
+            self._rearm_entry_fence(record, raw)
             raise
 
     @staticmethod
@@ -986,61 +1026,119 @@ class Runtime:
             old_root, new_root = Path(prior["core"]), Path(paths["core"])
             if set(_protocol_catalog(old_root)) - set(_protocol_catalog(new_root)):
                 raise RuntimeError("PACKAGE_ROLLBACK_REMOVAL_REVIEW_REQUIRED")
-            if apply:
-                if record is None or not self.marker.is_file():
-                    raise RuntimeError("RELEASE_CUTOVER_FENCE_REQUIRED")
-                self._snapshot_strategy_config(record)
-            return plan_installed_upgrade(active=active, prior_root=old_root, target_root=new_root,
-                                          migration_map=self.installed_upgrade_map(old_root, new_root),
-                                          db_path=self.db, apply=apply)
+            return plan_installed_upgrade(
+                active=active, prior_root=old_root, target_root=new_root,
+                migration_map=self.installed_upgrade_map(old_root, new_root),
+                db_path=self.db, apply=apply,
+                before_write=lambda hashes: self._snapshot_strategy_config(record, hashes),
+            )
 
-    def _snapshot_strategy_config(self, record: dict) -> None:
-        """Preserve the pre-upgrade config bytes inside the durable cutover record."""
+    def _snapshot_strategy_config(self, record: dict | None, hashes: dict | None = None) -> str:
+        """Caller owns strategy lock. Bind both exact writes to the durable cutover."""
+        from forex_ai.strategy.config_transaction import _sync_directory
+
+        if (record is None or self.marker.is_symlink() or not self.marker.is_file()
+                or record.get("package_upgrade_backup")
+                or json.loads(self.marker.read_text()) != record):
+            raise RuntimeError("RELEASE_CUTOVER_FENCE_REQUIRED")
         config_dir = self.home / ".config" / "forex-ai"
-        candidates = (("strategy.yaml", config_dir / "strategy.yaml"),
-                      ("strategy.last-good.yaml", config_dir / "strategy.last-good.yaml"))
-        if not candidates[0][1].is_file():
-            return
+        current = self._strategy_config_hashes(config_dir / "strategy.yaml")
+        names = {name for name, digest in current.items() if digest is not None}
+        if "strategy.yaml" not in names or (hashes is not None and set(hashes) != names):
+            raise RuntimeError("PACKAGE_UPGRADE_CONFIG_CHANGED")
         target = (self.state / "package-upgrade-backup"
                   / f"{Path(record['new']['core']).name}-{time.time_ns()}")
-        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target.mkdir(parents=True, exist_ok=False, mode=0o700)
         saved: dict = {}
-        for name, path in candidates:
-            if not path.is_file():
-                continue
-            data = path.read_bytes()
+        for name in sorted(names):
+            data = (config_dir / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != current[name]:
+                raise RuntimeError("PACKAGE_UPGRADE_CONFIG_CHANGED")
             destination = target / name
-            destination.write_bytes(data)
-            saved[name] = {"path": str(destination), "sha256": hashlib.sha256(data).hexdigest()}
-        record["package_upgrade_backup"] = saved
-        self.marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_json(self.marker, record)
+            with destination.open("xb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            saved[name] = {"path": str(destination), "sha256": current[name]}
+        _sync_directory(target)
+        _sync_directory(target.parent)
+        nonce = secrets.token_hex(32)
+        pending = dict(record, package_upgrade_backup=saved)
+        if hashes is not None:
+            pending["package_upgrade_targets"] = {"revision": nonce, "sha256": hashes}
+        atomic_json(self.marker, pending)
+        record.update(pending)
+        return nonce
 
     def _restore_strategy_config(self, record: dict) -> None:
-        """Recovery restores predecessor config bytes; never leave a mixed release/config."""
-        saved = record.get("package_upgrade_backup") or {}
-        if not saved:
+        """Verify the entire pair before writing or lifting any release-owned barrier."""
+        from forex_ai.dashboard.strategy_controls import _atomic_write, strategy_mode_lock
+        from forex_ai.strategy.config_transaction import _clear, marker_path
+
+        saved = record.get("package_upgrade_backup")
+        targets = record.get("package_upgrade_targets")
+        if saved is None and targets is None:
             return
-        from forex_ai.dashboard.strategy_controls import (
-            _atomic_write,
-            strategy_mode_lock,
-        )
-        from forex_ai.strategy.config_transaction import assert_transaction_complete
+        if self.marker.is_symlink() or not self.marker.is_file():
+            raise RuntimeError("RELEASE_CUTOVER_FENCE_REQUIRED")
+        disk = json.loads(self.marker.read_text())
+        if any(disk.get(k) != record.get(k) for k in
+               ("old", "new", "package_upgrade_backup", "package_upgrade_targets")):
+            raise RuntimeError("PACKAGE_UPGRADE_RECEIPT_MISMATCH")
+        names = {"strategy.yaml", "strategy.last-good.yaml"}
+        if not saved or "strategy.yaml" not in saved or set(saved) - names:
+            raise RuntimeError("PACKAGE_UPGRADE_BACKUP_CORRUPT")
+        hashes = targets["sha256"] if targets is not None else {}
+        if targets is not None and (set(hashes) != set(saved) or any(
+                not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+                for value in (targets["revision"], *hashes.values()))):
+            raise RuntimeError("PACKAGE_UPGRADE_RECEIPT_MISMATCH")
 
         config_dir = self.home / ".config" / "forex-ai"
         with strategy_mode_lock(config_dir / "strategy.yaml", exclusive=True):
             restore = {}
-            for name in ("strategy.yaml", "strategy.last-good.yaml"):
-                entry = saved.get(name)
-                if not entry:
+            barriers = {}
+            for name in sorted(names):
+                path = config_dir / name
+                marker = marker_path(path)
+                if path.is_symlink() or marker.is_symlink():
+                    raise RuntimeError("PACKAGE_UPGRADE_CONFIG_CHANGED")
+                if name not in saved:
+                    if path.exists() or marker.exists():
+                        raise RuntimeError("PACKAGE_UPGRADE_CONFIG_CHANGED")
                     continue
-                data = Path(entry["path"]).read_bytes()
+                entry = saved[name]
+                source = Path(entry["path"])
+                if (source.is_symlink() or source.parent.is_symlink() or source.name != name
+                        or source.parent.parent != self.state / "package-upgrade-backup"):
+                    raise RuntimeError("PACKAGE_UPGRADE_BACKUP_CORRUPT")
+                data = source.read_bytes()
                 if hashlib.sha256(data).hexdigest() != entry["sha256"]:
                     raise RuntimeError("PACKAGE_UPGRADE_BACKUP_CORRUPT")
-                restore[config_dir / name] = data
+                if targets is not None and hashlib.sha256(path.read_bytes()).hexdigest() not in (
+                        entry["sha256"], hashes[name]):
+                    raise RuntimeError("PACKAGE_UPGRADE_CONFIG_CHANGED")
+                if marker.exists():
+                    if targets is None or not marker.is_file():
+                        raise RuntimeError("PACKAGE_UPGRADE_FOREIGN_BARRIER")
+                    expected = {"schema_version": 1, "before_sha256": entry["sha256"],
+                                "after_sha256": hashes[name], "revision": targets["revision"]}
+                    payload = marker.read_bytes()
+                    # The config writer emits one canonical representation.
+                    # Reject ambiguous duplicate JSON keys and bool/int coercion.
+                    if payload != (json.dumps(expected, sort_keys=True) + "\n").encode():
+                        raise RuntimeError("PACKAGE_UPGRADE_FOREIGN_BARRIER")
+                    barriers[marker] = payload
+                restore[path] = data
             for path, data in restore.items():
-                _atomic_write(path, data)
-                assert_transaction_complete(path)
+                if path.read_bytes() != data:
+                    _atomic_write(path, data)
+            if any(path.read_bytes() != data for path, data in restore.items()):
+                raise RuntimeError("PACKAGE_UPGRADE_RESTORE_MISMATCH")
+            for marker, payload in barriers.items():
+                if marker.is_symlink() or marker.read_bytes() != payload:
+                    raise RuntimeError("PACKAGE_UPGRADE_FOREIGN_BARRIER")
+                _clear(marker)
 
     @staticmethod
     def _target_units(record: dict) -> tuple[list[str], list[str]]:
@@ -1274,7 +1372,7 @@ class Runtime:
                 if not resume:
                     raise RuntimeError("RELEASE_RECOVERY_REQUIRED")
                 paths, old = record["new"], record["old"]
-                if record.get("package_rollback") is not None:
+                if record.get("package_rollback") is not None or record.get("package_upgrade_backup") is not None:
                     raise RuntimeError("RELEASE_PACKAGE_ROLLBACK_RECOVERY_REQUIRED")
             else:
                 if resume:
@@ -1363,12 +1461,10 @@ class Runtime:
                     inventory = self.verify_manual_preflight()
                 # Owner writes are fenced by the durable cutover marker; wait
                 # for any previously in-flight CAS and recheck actual refs.
-                if persist_reverse and rollback_receipt is None and not record.get("package_upgrade_backup"):
-                    self._snapshot_strategy_config(record)
-                # Pinned rollback snapshots only after its locked config CAS.
+                # Both directions snapshot only under the locked config CAS.
                 applied = self.check_package_configs(
                     paths, old, apply=not rollback or rollback_receipt is not None,
-                    rollback_receipt=rollback_receipt, rollback_record=record if rollback_receipt is not None else None,
+                    rollback_receipt=rollback_receipt, rollback_record=record,
                 )
                 previous: dict[str, Any] = dict(old)
                 if applied and (applied.get("upgraded") or record.get("package_upgrade_backup")):
@@ -1393,6 +1489,10 @@ class Runtime:
                 atomic_json(self.previous, previous)
                 self.finish_fenced_entry(record, paths)
                 return receipt
+            except ReleaseFenceConflict:
+                # The durable record is missing, malformed or owned by another
+                # attempt. Do not move aliases or overwrite it using stale state.
+                raise
             except Exception as error:
                 if not switched:
                     # Config can have changed even when no aliases switched. For a

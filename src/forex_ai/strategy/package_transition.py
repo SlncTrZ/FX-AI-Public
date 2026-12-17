@@ -8,7 +8,7 @@ This is not a positive broker drain receipt.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 import hashlib
 import re
 
@@ -322,7 +322,8 @@ def plan_installed_upgrade(*, active: Path, prior_root: Path, target_root: Path,
                            migration_map: Mapping[str, str] | None = None,
                            db_path: Path | None = None,
                            drain_receipts: Mapping[str, str] | None = None,
-                           apply: bool = False) -> dict:
+                           apply: bool = False,
+                           before_write: Callable[[dict[str, str]], str] | None = None) -> dict:
     """Explicit, drain-gated upgrade of package pins already installed on a host.
 
     Ordinary cutover stays preserve-and-add-only. This path is entered only when
@@ -336,7 +337,14 @@ def plan_installed_upgrade(*, active: Path, prior_root: Path, target_root: Path,
     ``drain_receipts`` exists for tests and for a caller that already holds a
     verified receipt; the release bundle never supplies it.
     """
-    from forex_ai.strategy.config_transaction import durable_config_update
+    from forex_ai.strategy.config_transaction import (
+        assert_transaction_complete, durable_config_update, marker_path,
+    )
+
+    for path in (active, active.with_name("strategy.last-good.yaml")):
+        if path.is_symlink() or marker_path(path).is_symlink():
+            raise PackageReleaseError("PACKAGE_TRANSITION_UNSAFE_PATH")
+        assert_transaction_complete(path)
 
     old = _protocol_catalog(prior_root)
     new = _protocol_catalog(target_root)
@@ -388,12 +396,15 @@ def plan_installed_upgrade(*, active: Path, prior_root: Path, target_root: Path,
                 or successor.decision_timeframe != old[sid].decision_timeframe):
             raise PackageReleaseError("PACKAGE_TRANSITION_SCOPE_MISMATCH")
 
-    status, reasons, _ = _drain_status(affected_saved, db_path, drain_receipts)
-    if affected_saved and status != "DRAINED":
+    if any(affected_saved.get(key, sid) != sid for key, sid in affected_backup.items()):
+        raise PackageReleaseError("PACKAGE_TRANSITION_INSTANCE_CONFLICT")
+    affected = {**affected_backup, **affected_saved}
+    status, reasons, _ = _drain_status(affected, db_path, drain_receipts)
+    if status != "DRAINED":
         raise PackageReleaseError(
-            "PACKAGE_TRANSITION_DRAIN_REQUIRED:" + ",".join((*reasons, *sorted(set(affected_saved.values())))))
+            "PACKAGE_TRANSITION_DRAIN_REQUIRED:" + ",".join((*reasons, *sorted(set(affected.values())))))
 
-    forced = sorted(affected_saved)
+    forced = sorted(affected)
     plan = {
         "state": "EXPLICIT_INSTALLED_UPGRADE",
         "changed": True,
@@ -422,13 +433,14 @@ def plan_installed_upgrade(*, active: Path, prior_root: Path, target_root: Path,
     _references(saved, new)
     if last_good is not None:
         _references(last_good, new)
-    for path, raw in ((backup_path, last_good), (active, saved)):
-        if raw is None:
-            continue
-        encoded = _yaml_dump(raw)
-        # Barrier revision only guards crash recovery (sha is authoritative); do
-        # not compile against the running release's registry before cutover.
-        revision = hashlib.sha256(encoded).hexdigest()
+    # Seal the exact pair before either rename. The cutover nonce distinguishes
+    # a release-owned barrier from an independent owner/audit transaction.
+    writes = {path: _yaml_dump(raw) for path, raw in ((backup_path, last_good), (active, saved))
+              if raw is not None}
+    hashes = {path.name: hashlib.sha256(data).hexdigest() for path, data in writes.items()}
+    nonce = before_write(hashes) if before_write is not None else None
+    for path, encoded in writes.items():
+        revision = nonce if nonce is not None else hashes[path.name]
         with durable_config_update(path, encoded, revision=revision):
             _atomic_write(path, encoded)
 

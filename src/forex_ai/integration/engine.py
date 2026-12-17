@@ -526,6 +526,7 @@ class DecisionOrchestrator:
         confluence_for: Callable[[StrategyResult, RegimeDecision], ConfluenceDecision] | None = None,
         priority_adjustment_for: Callable[[StrategyBinding, StrategyResult, ConfluenceDecision | None], Decimal] | None = None,
         shadow_directive_for: Callable[[StrategyBinding], str | None] | None = None,
+        steward_generation_check: Callable[[], bool] | None = None,
     ) -> tuple[IntegratedDecision, ...]:
         now = now_utc.astimezone(timezone.utc)
         if not (market.symbol == contract.symbol == tick.symbol):
@@ -614,6 +615,7 @@ class DecisionOrchestrator:
             portfolio_candidate: PortfolioCandidate
 
         proposals: list[_AdmissionProposal] = []
+        staged_scores: dict[int, tuple[Decimal, Decimal]] = {}
         base_risk_context = risk_context
 
         from forex_ai.strategy.certificates import entry_certificate_status
@@ -625,8 +627,6 @@ class DecisionOrchestrator:
                 if certificate_reason:
                     binding = replace(binding, run_mode=RunMode.SHADOW)
             steward_reason = shadow_directive_for(binding) if shadow_directive_for and binding.can_trade else None
-            if steward_reason is not None:
-                binding = replace(binding, run_mode=RunMode.SHADOW)
             instance_id = binding.config.resolved_instance_id
             cfg_fp = binding.config.fingerprint
             canonical_sid = binding.config.version.strategy_id
@@ -850,6 +850,14 @@ class DecisionOrchestrator:
                 candidate, evaluation_window="initial",
                 policy_hash=profile.fingerprint, now_utc=now,
             )
+            # Preserve the original TRADE binding through evaluation. The
+            # scan record below is the first durable run-mode commitment.
+            # Never reopen a SHADOW receipt after this boundary.
+            if (steward_reason is not None and steward_generation_check is not None
+                    and not steward_generation_check()):
+                steward_reason = None
+            if steward_reason is not None:
+                binding = replace(binding, run_mode=RunMode.SHADOW)
             persist_scan_record(
                 self.db_path,
                 scan_id=scan_id,
@@ -996,6 +1004,7 @@ class DecisionOrchestrator:
                 # RiskReservationStore schema DDL on every scanner tick.
                 with session(self.db_path) as con:
                     held = None
+                    terminal_intent = None
                     if con.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' "
                         "AND name='risk_reservations_v1'"
@@ -1059,25 +1068,32 @@ class DecisionOrchestrator:
                         and prior_admission is not None
                         and int(prior_admission["admissible"]) == 1
                         and prior_admission["run_mode"] == "trade"):
+                    if terminal_intent is not None:
+                        reason = "TERMINAL_INTENT_ALREADY_RECORDED"
+                        event_type = "TERMINAL_INTENT_RESCAN_SKIPPED"
+                        binding = {"intent_id": terminal_intent["intent_id"], "intent_state": terminal_intent["state"]}
+                    else:
+                        reason = "ACTIVE_RESERVATION_ALREADY_HELD"
+                        event_type = "ACTIVE_RESERVATION_RESCAN_SKIPPED"
+                        binding = {"reservation_id": held["reservation_id"], "reservation_state": held["state"]}
                     decisions_by_idx[idx] = IntegratedDecision(
                         strategy_result=strategy_result,
                         advisory=None,
                         risk_result=None,
-                        blocked_reasons=("ACTIVE_RESERVATION_ALREADY_HELD",),
+                        blocked_reasons=(reason,),
                         instance_id=instance_id,
                         strategy_id=canonical_sid,
                         config_fingerprint=cfg_fp,
                     )
                     log_audit_event(
                         self.db_path,
-                        event_type="ACTIVE_RESERVATION_RESCAN_SKIPPED",
+                        event_type=event_type,
                         source="decision_engine",
                         symbol=candidate.symbol,
                         entity_id=candidate.candidate_id,
                         payload={
-                            "reason": "ACTIVE_RESERVATION_ALREADY_HELD",
-                            "reservation_id": held["reservation_id"],
-                            "reservation_state": held["state"],
+                            "reason": reason,
+                            **binding,
                             "duplicate_execution_authority": False,
                             "prior_admission_preserved": True,
                         },
@@ -1187,14 +1203,13 @@ class DecisionOrchestrator:
                 adjustment = priority_adjustment_for(binding, strategy_result, confluence)
                 if isinstance(adjustment, Decimal) and adjustment.is_finite():
                     delta = max(-MAX_STEWARD_DELTA, min(MAX_STEWARD_DELTA, adjustment))
-                    if delta < 0:
-                        log_audit_event(self.db_path, event_type="STEWARD_INTERVENTION", source="decision_orchestrator",
-                                        symbol=canonical_symbol, entity_id=candidate.candidate_id,
-                                        payload={"priority_delta": str(delta), "scope": [account.identity_fingerprint, instance_id, cfg_fp]})
             confluence_score = None if confluence is None or confluence.reason_code in {
                 "CONFLUENCE_D3_UNAVAILABLE", "CONFLUENCE_INVALID_EVIDENCE",
             } else confluence.score
-            cand_score = composite_score(strategy_result.evidence.values.get("score"), confluence_score, delta)
+            quality = strategy_result.evidence.values.get("score")
+            cand_score = composite_score(quality, confluence_score, Decimal(0))
+            if delta:
+                staged_scores[idx] = (composite_score(quality, confluence_score, delta), delta)
             p_cand = PortfolioCandidate(
                 candidate_id=candidate.candidate_id,
                 symbol=risk_result.normalized_symbol,
@@ -1230,18 +1245,6 @@ class DecisionOrchestrator:
         # Phase 2: Deterministic Permutation-Invariant Portfolio Arbitration + Atomic SQLite Reservations
         self.last_arbitration_result: PortfolioArbitrationResult | None = None
         if proposals:
-            # Count strategy types, not repeated signals or instances of one type.
-            supporters: dict[str, set[str]] = {}
-            for prop in proposals:
-                cand = prop.portfolio_candidate
-                if cand.expires_at_utc is None or cand.expires_at_utc > now:
-                    supporters.setdefault(cand.side, set()).add(cand.strategy_id)
-            proposals = [
-                replace(prop, portfolio_candidate=replace(
-                    prop.portfolio_candidate, score=prop.portfolio_candidate.score + AGREEMENT_BONUS,
-                )) if len(supporters.get(prop.portfolio_candidate.side, ())) >= 2 else prop
-                for prop in proposals
-            ]
             equity_val = Decimal(str(account.equity))
             effective_eq = equity_val if (equity_val.is_finite() and equity_val > 0) else Decimal("1")
             limits = profile.portfolio_risk_limits(effective_eq)
@@ -1352,6 +1355,31 @@ class DecisionOrchestrator:
                 )
 
             arbiter = PortfolioArbiter(arb_policy)
+            # Confluence may have outlived the Owner revision. Commit the
+            # entire score vector once, or use every original neutral score.
+            if staged_scores and (steward_generation_check is None or steward_generation_check()):
+                for pos, prop in enumerate(proposals):
+                    if prop.index not in staged_scores:
+                        continue
+                    score, delta = staged_scores[prop.index]
+                    proposals[pos] = replace(prop, portfolio_candidate=replace(prop.portfolio_candidate, score=score))
+                    if delta < 0:
+                        log_audit_event(self.db_path, event_type="STEWARD_INTERVENTION", source="decision_orchestrator",
+                                        symbol=canonical_symbol, entity_id=prop.portfolio_candidate.candidate_id,
+                                        payload={"priority_delta": str(delta), "scope": [account.identity_fingerprint,
+                                                 prop.instance_id, prop.cfg_fp]})
+            # Count strategy types, not repeated signals or instances of one type.
+            supporters: dict[str, set[str]] = {}
+            for prop in proposals:
+                cand = prop.portfolio_candidate
+                if cand.expires_at_utc is None or cand.expires_at_utc > now:
+                    supporters.setdefault(cand.side, set()).add(cand.strategy_id)
+            proposals = [
+                replace(prop, portfolio_candidate=replace(
+                    prop.portfolio_candidate, score=prop.portfolio_candidate.score + AGREEMENT_BONUS,
+                )) if len(supporters.get(prop.portfolio_candidate.side, ())) >= 2 else prop
+                for prop in proposals
+            ]
             candidates = [replace(c, score=arbitration_score(c.score, c.decision_timeframe))
                           for c in (p.portfolio_candidate for p in proposals)]
             arb_result = arbiter.arbitrate(candidates, existing_exposures=existing_exposures, now_utc=now)

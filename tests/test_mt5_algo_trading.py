@@ -567,3 +567,27 @@ def test_concurrent_toggle_is_rejected_explicitly():
         assert exc.value.status == 409
     finally:
         algo_trading._TOGGLE_LOCK.release()
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("connected", False, "MT5_ALGO_TRADING_TERMINAL_DISCONNECTED"),
+    ("connected", None, "MT5_TERMINAL_INFO_UNAVAILABLE"),
+    ("tradeapi_disabled", None, "MT5_TERMINAL_INFO_UNAVAILABLE"),
+    ("tradeapi_disabled", True, "MT5_ALGO_TRADING_API_DISABLED"),
+])
+def test_enable_cannot_report_success_on_invalid_terminal_readback(field, value, reason):
+    client = _FakeKvmClient()
+    calls = []
+
+    def toggle():
+        calls.append(True)
+        client.terminal.update(trade_allowed=True, **{field: value})
+
+    for _ in range(2):  # first readback, then already-ON idempotent request
+        with pytest.raises(algo_trading.AlgoTradingError, match=reason):
+            algo_trading.toggle_algo_trading(client, True, toggle_fn=toggle)
+        assert calls == [True]
+
+    assert algo_trading.toggle_algo_trading(
+        client, False, toggle_fn=lambda: client.terminal.update(trade_allowed=False),
+    ) == (False, True)

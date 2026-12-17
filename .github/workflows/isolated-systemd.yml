@@ -44,6 +44,6 @@ jobs:
           systemctl --user show-environment >/dev/null
       - name: Run 3-case isolated real-systemd fault-injection gate
         run: python -B -m pytest -v -p no:cacheprovider --tb=short tests/isolated_systemd_gate.py
-      - name: Cleanup isolated transient units
+      - name: Cleanup isolated fixture units
         if: always()
-        run: python -B tests/isolated_systemd_gate.py --cleanup-prefix "$FX_AI_SYSTEMD_GATE_PREFIX"
+        run: PYTHONPATH=src python -B tests/isolated_systemd_gate.py --cleanup-prefix "$FX_AI_SYSTEMD_GATE_PREFIX"

@@ -458,7 +458,9 @@ def test_set_mt5_algo_trading_from_owner():
             self.allowed = initial
 
         def terminal_info(self):
-            return None if self.allowed is None else SimpleNamespace(trade_allowed=self.allowed)
+            return None if self.allowed is None else SimpleNamespace(
+                trade_allowed=self.allowed, tradeapi_disabled=False, connected=True,
+            )
 
         def close(self):
             pass

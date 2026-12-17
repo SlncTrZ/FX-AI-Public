@@ -3,7 +3,7 @@
 Executed explicitly by .github/workflows/isolated-systemd.yml on a disposable
 GitHub-hosted ubuntu-24.04 runner. There is no skip or fake systemd branch:
 missing user systemd, foreign forex-ai units, unexpected systemctl arguments,
-or missing worker processes fail hard. Every transient unit is unique and
+or missing worker processes fail hard. Every fixture unit is unique and
 guarded against the repository's real service/timer names. No host unit files,
 linger, privileges, secrets, broker, or external network are used.
 
@@ -81,7 +81,7 @@ class IsolatedRuntime(Runtime):
     All cutover/recovery logic (change, recover, drain, switch, verify,
     sync_systemd_units, finish_fenced_entry) is inherited from production.
     Only systemctl calls are guarded so this test can never mutate or even
-    query a real service name outside its unique transient unit set.
+    query a real service name outside its unique fixture unit set.
     """
 
     def __init__(self, home: Path, root: Path, venv: Path, db: Path, *,
@@ -411,7 +411,7 @@ def _stage_release(base: Path, tag: str, *, entry_executable: bool = True) -> di
     (package / "example.py").write_text(tag, encoding="utf-8")
     (root / "scripts/isolated_gate_worker.py").write_text(_WORKER_SOURCE, encoding="utf-8")
     (root / "config/README.txt").write_text("isolated fixture config\n", encoding="utf-8")
-    (root / "deploy/README.txt").write_text("transient units only; no host unit files\n", encoding="utf-8")
+    (root / "deploy/README.txt").write_text("runtime fixture units only; no production unit files\n", encoding="utf-8")
     sha = hashlib.sha1(tag.encode("utf-8")).hexdigest()
     release_id = f"{tag}:{sha}"
     (root / "release_manifest.json").write_text(json.dumps({
@@ -434,7 +434,7 @@ def _stage_release(base: Path, tag: str, *, entry_executable: bool = True) -> di
 
 
 class GateEnvironment:
-    """Per-case disposable HOME, journal, releases and real transient units."""
+    """Per-case disposable HOME, journal, releases and real runtime-scoped units."""
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
                  with_predecessor: bool, break_new_entry_exec: bool = False):
@@ -507,6 +507,7 @@ class GateEnvironment:
         self.port = _free_loopback_port()
         self.initial_pids: dict[str, int] = {}
         self._started_units: list[str] = []
+        self._fixture_unit_files: list[Path] = []
         self._closed = False
 
     def _child_env(self) -> dict[str, str]:
@@ -519,8 +520,8 @@ class GateEnvironment:
         return env
 
     def _preflight(self) -> None:
-        if not shutil.which("systemctl") or not shutil.which("systemd-run"):
-            raise GateError("SYSTEMCTL_OR_SYSTEMD_RUN_UNAVAILABLE")
+        if not shutil.which("systemctl"):
+            raise GateError("SYSTEMCTL_UNAVAILABLE")
         avail = _systemctl(self.systemd_env, "show-environment", check=False)
         if avail.returncode != 0:
             raise GateError("SYSTEMD_USER_BUS_UNAVAILABLE:" + avail.stderr.strip())
@@ -546,17 +547,23 @@ class GateEnvironment:
             "entry-python" if role == "entry" else "python"
         )
         script = self.runtime.links["core"] / "scripts/isolated_gate_worker.py"
-        command = [
-            "systemd-run", "--user", f"--unit={unit}",
-            "--description=FX-AI isolated systemd gate worker",
-            "--service-type=simple", "--property=TimeoutStopSec=5s",
-            "--property=Restart=no", f"--working-directory={self.runtime.links['core']}",
-            "--quiet",
-        ]
+        # A stopped transient unit can be garbage-collected. Keep genuine
+        # Type/ExecStart definitions reloadable across drain, crash and restart.
+        def quote(value: str) -> str:
+            return json.dumps(value.replace("%", "%%"), ensure_ascii=False)
+
+        unit_dir = Path(self.systemd_env["XDG_RUNTIME_DIR"]) / "systemd" / "user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        definition = unit_dir / unit
+        unit_lines = ["# FX_AI_SYSTEMD_GATE_FIXTURE", "[Unit]", "Description=FX-AI isolated systemd gate worker"]
         if role == "entry":
-            command.append(
-                f"--property={_ENTRY_CONDITION}=!{self.runtime.marker}"
-            )
+            unit_lines.append(f"{_ENTRY_CONDITION}=!{str(self.runtime.marker).replace(chr(37), chr(37) * 2)}")
+        # systemd's single-path directive does not unquote a JSON string.
+        working_directory = str(self.runtime.links["core"]).replace("%", "%%")
+        unit_lines.extend([
+            "[Service]", "Type=simple", "TimeoutStopSec=5s", "Restart=no",
+            f"WorkingDirectory={working_directory}",
+        ])
         unit_env = {
             "HOME": str(self.home),
             "FOREX_AI_DASHBOARD_SOCKET": str(self.socket_path),
@@ -564,19 +571,18 @@ class GateEnvironment:
             "PYTHONPATH": "",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        for key, value in unit_env.items():
-            command.append(f"--setenv={key}={value}")
-        command.extend([
+        unit_lines.extend(f"Environment={quote(f'{key}={value}')}" for key, value in unit_env.items())
+        argv = [
             str(executable), str(script), "--mode", role, "--db", str(self.db),
             "--socket", str(self.socket_path), "--port", str(self.port),
-        ])
-        proc = subprocess.run(
-            command, env=self.systemd_env, text=True, capture_output=True,
-            timeout=30, check=False,
-        )
-        if proc.returncode != 0:
-            raise GateError(f"SYSTEMD_RUN_FAILED:{unit}:{proc.stderr.strip()}")
+        ]
+        unit_lines.append("ExecStart=:" + " ".join(quote(arg) for arg in argv))
+        with definition.open("x", encoding="utf-8") as stream:
+            self._fixture_unit_files.append(definition)
+            stream.write("\n".join(unit_lines) + "\n")
+        _systemctl(self.systemd_env, "daemon-reload")
         self._started_units.append(unit)
+        _systemctl(self.systemd_env, "start", unit)
 
     def wait_active(self, role: str, timeout: float = 20.0) -> int:
         unit = self.units[role]
@@ -747,6 +753,13 @@ class GateEnvironment:
                                     f"CLEANUP_UNIT_STILL_ACTIVE:{unit}:{show.stdout.strip()}"
                                 )
         finally:
+            for fixture in self._fixture_unit_files:
+                fixture.unlink(missing_ok=True)
+            if self._fixture_unit_files:
+                reload = _systemctl(self.systemd_env, "daemon-reload", check=False, timeout=15)
+                if reload.returncode != 0:
+                    errors.append("CLEANUP_DAEMON_RELOAD_FAILED:" + reload.stderr.strip())
+            self._fixture_unit_files.clear()
             self._started_units.clear()
         if errors:
             raise GateError("; ".join(errors))
@@ -784,6 +797,17 @@ def cleanup_stale_prefix(base_prefix: str) -> list[str]:
             unit = parts[0]
             validate_cleanup_listed_unit(unit, base_prefix=base_prefix)
             units.append(unit)
+    fixture_paths: dict[str, Path] = {}
+    unit_dir = Path(env["XDG_RUNTIME_DIR"]) / "systemd" / "user"
+    for path in unit_dir.glob(f"{base_prefix}-*.service"):
+        validate_cleanup_listed_unit(path.name, base_prefix=base_prefix)
+        if path.is_symlink() or not path.is_file():
+            raise GateError(f"CLEANUP_UNEXPECTED_FIXTURE_PATH:{path.name}")
+        with path.open(encoding="utf-8") as stream:
+            if stream.readline().strip() != "# FX_AI_SYSTEMD_GATE_FIXTURE":
+                raise GateError(f"CLEANUP_UNKNOWN_FIXTURE_OWNER:{path.name}")
+        fixture_paths[path.name] = path
+    units = sorted(set(units) | fixture_paths.keys())
     if not units:
         return []
     _systemctl(env, "stop", *units, check=False, timeout=30)
@@ -796,6 +820,10 @@ def cleanup_stale_prefix(base_prefix: str) -> list[str]:
             "active", "activating", "reloading", "deactivating"
         }:
             raise GateError(f"CLEANUP_UNIT_STILL_ACTIVE:{unit}:{show.stdout.strip()}")
+    for path in fixture_paths.values():
+        path.unlink()
+    if fixture_paths:
+        _systemctl(env, "daemon-reload", timeout=30)
     return units
 
 

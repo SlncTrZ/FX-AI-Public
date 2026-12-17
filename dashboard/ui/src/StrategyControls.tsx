@@ -1,3 +1,4 @@
+import {useDialogFocus} from "./dialog-focus";
 import {deriveInstanceTruth,formatAckStatusLabel,shouldAcceptPolledState,groupPackageCatalog} from "./instance-truth";
 import {configuredSymbols, strategyScope, strategyDisplayName, TITLES} from "./strategy-presentation";
 export {TITLES} from "./strategy-presentation";
@@ -186,6 +187,20 @@ type StewardPreview={preview:true;can_apply:boolean;blockers?:string[];current_r
 function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
  const [projection,setProjection]=useState<StewardProjection|null>(null);
  const [page,setPage]=useState(1);
+ const [historyOpen,setHistoryOpen]=useState(false);
+ const historyVisible=Boolean(owner&&projection&&historyOpen);
+ const historyDialog=useDialogFocus<HTMLDialogElement>({open:historyVisible,onClose:()=>setHistoryOpen(false)});
+ const historyOpener=useRef<HTMLButtonElement>(null);
+ useEffect(()=>{
+  const dialog=historyDialog.current;
+  if(!dialog)return;
+  if(historyVisible&&!dialog.open){
+   dialog.showModal();
+   dialog.querySelector("button")?.focus();
+  }else if(!historyVisible&&dialog.open){
+   dialog.close();
+  }
+ },[historyDialog,historyVisible]);
  const [mode,setMode]=useState<"SHADOW"|"ACTIVE">("SHADOW");
  const [preview,setPreview]=useState<StewardPreview|null>(null);
  const [busy,setBusy]=useState(false);
@@ -271,8 +286,16 @@ function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
    </div>}
    {message&&<p role="status">{message}</p>}
    {error&&<OwnerErrorNotice error={error.cause} fallback={error.fallback}/>}
-   <div className="lc-steward-history" aria-label="L?ch s? khuy?n ngh? Steward">
-    <strong>L?CH S? KHUY?N NGH? (??c-only) ? {history.total} m?c</strong>
+   <button type="button" ref={historyOpener} aria-haspopup="dialog" aria-controls="steward-history-dialog"
+    onClick={()=>setHistoryOpen(true)}>View Steward history</button>
+   <dialog ref={historyDialog} id="steward-history-dialog" className="lc-steward-history"
+    aria-labelledby="steward-history-title" onCancel={event=>{event.preventDefault();setHistoryOpen(false)}}
+    onClose={event=>{if(!event.currentTarget.open)historyOpener.current?.focus()}}>
+    <header className="lc-steward-history-header">
+     <h2 id="steward-history-title">Steward history</h2>
+     <button type="button" onClick={()=>setHistoryOpen(false)}>Close history</button>
+    </header>
+    <p>Read-only · {history.total} entries</p>
     {history.items.length===0?<p>Ch?a c? khuy?n ngh? Steward.</p>:
      <table>
       <thead><tr><th>UTC</th><th>Strategy</th><th>Regime / Session</th><th>Evidence</th><th>Recommendation / Reason</th><th>Admission change</th></tr></thead>
@@ -290,7 +313,7 @@ function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
      <span>Trang {history.page}/{Math.max(1,history.pages)}</span>
      <button type="button" disabled={busy||history.page>=history.pages} onClick={()=>setPage(history.page+1)}>Trang sau</button>
     </div>
-   </div>
+   </dialog>
   </div>
  </section>;
 }
@@ -435,12 +458,12 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
      </div></div>
     {open&&<div className="lc-strategy-detail" id={"strategy-detail-"+s.id}>
      <p>{strategyName} · MODE: {truth.effectiveMode}</p>
-      <p>INSTANCE PnL: {instanceStats?(instanceStats.net_pnl!=null&&ranking?.currency?instanceStats.net_pnl.toFixed(2)+" "+ranking.currency:instanceStats.shadow_net_unavailable?"UNAVAILABLE":"NO CLOSED OUTCOMES"):"UNAVAILABLE"}
+      <p>INSTANCE SHADOW PnL: {instanceStats?(instanceStats.net_pnl!=null&&ranking?.currency?instanceStats.net_pnl.toFixed(2)+" "+ranking.currency:instanceStats.shadow_net_unavailable?"UNAVAILABLE":"NO CLOSED OUTCOMES"):"UNAVAILABLE"}
       {" · WR: "}{instanceStats?.shadow_wr!=null?instanceStats.shadow_wr.toFixed(1)+"%":"N/A"}
        {" · Entries: "}{instanceStats?(instanceStats.shadow_signals??instanceStats.shadow_orders??"N/A"):"UNAVAILABLE"}{instanceStats&&" (simulated)"}</p>
       {!!instanceStats?.shadow_net_unavailable&&<p>{instanceStats.shadow_net_unavailable} kết quả Shadow chưa đủ bằng chứng PnL ròng.</p>}
       {!!instanceStats&&!!(instanceStats.shadow_tp||instanceStats.shadow_sl||instanceStats.shadow_be||instanceStats.shadow_time||instanceStats.shadow_gap||instanceStats.shadow_expired||instanceStats.shadow_pin_changed)&&
-       <p>OUTCOMES · TP {instanceStats.shadow_tp??0} · SL {instanceStats.shadow_sl??0} · BE {instanceStats.shadow_be??0} · TIME {instanceStats.shadow_time??0} · GAP {instanceStats.shadow_gap??0} · EXPIRED {instanceStats.shadow_expired??0}{instanceStats.shadow_pin_changed?` · PIN_CHANGED ${instanceStats.shadow_pin_changed}`:""} · WR chỉ tính TP/(TP+SL+GAP)</p>}
+       <p>SHADOW OUTCOMES · TP {instanceStats.shadow_tp??0} · SL {instanceStats.shadow_sl??0} · BE {instanceStats.shadow_be??0} · TIME {instanceStats.shadow_time??0} · GAP {instanceStats.shadow_gap??0} · EXPIRED {instanceStats.shadow_expired??0}{instanceStats.shadow_pin_changed?` · PIN_CHANGED ${instanceStats.shadow_pin_changed}`:""} · WR counts TP/(TP+SL+GAP)</p>}
      {owner&&<OperatingProfileEditor strategy={s} state={state!} owner={owner} onSaved={refresh}/>}
      <div className="lc-strategy-profile-block">
        <p>Hồ sơ vốn · {(s.capital_profile?.taxonomy||"original").toUpperCase()} · {PROFILE_STATES.get(s.capital_profile?.status??"UNAVAILABLE")}{s.capital_profile?.sizing_mode?" · SIZING: "+s.capital_profile.sizing_mode.toUpperCase():""}{s.capital_profile?.risk_per_trade_pct!=null?" · Rủi ro: "+s.capital_profile.risk_per_trade_pct+"%":""}</p>

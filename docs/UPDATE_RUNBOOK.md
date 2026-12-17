@@ -23,11 +23,24 @@ A release whose reviewed package bytes changed for a package that is already ins
 - A **positive drain** is mandatory: zero nonterminal/UNKNOWN intents, unresolved claims, active reservations, unresolved mutations and open shadow trades for the affected instances, plus a fresh (≤30 s) verified broker capture showing zero positions and zero pending orders. Missing or stale capture is `PACKAGE_TRANSITION_DRAIN_REQUIRED`, not a pass.
 - Every affected active and inactive instance returns to `shadow`; Owner re-enables `trade` explicitly after review. Retired pins whose package changed stay blocked.
 - The rewrite of `strategy.yaml` and `strategy.last-good.yaml` happens only after the durable cutover fence and drain, is guarded by the strategy control lock and the config transaction barrier, and records `RELEASE_PACKAGE_UPGRADE` in the journal. The exact predecessor bytes are preserved in the cutover record; recovery restores them before validating the predecessor, so an old release is never paired with new pins.
+- After an interruption with a package snapshot, use fenced **rollback**, not resume. Under the strategy lock the cutover record binds exact predecessor and successor hashes to a unique transaction revision. Recovery verifies both backups, current bytes and any pending sidecar before writing either file. It removes only matching release-owned barriers after both predecessor files verify. A foreign barrier, altered config, corrupted backup or legacy interrupted write without this proof requires operator review. Never delete a sidecar manually. Verify fresh catalog-bound predecessor worker ACKs separately before enabling entries; byte recovery alone is not an ACK.
 - Explicit rollback after a successful pin upgrade requires the matching pair of verified bundles, unchanged active/last-good config hashes and a new positive drain. It rewrites the affected pins/presets to match the predecessor and keeps the affected instances in SHADOW; it does not restore old TRADE modes. If config changed after cutover, the matching receipt is missing, or drain cannot be proven, stop and review; do not force the rollback.
 
 ### Offline durable archive staging (operator-only, not activation)
 
-When a sealed target removes predecessor pins and the retired active/last-good
+**Mixed removal and pin changes:** inspect `inventory(...)` first. The
+`changes` list shows both fingerprints, instrument/timeframe compatibility and
+the affected active/last-good instances. For an **in-memory rehearsal only**,
+pass `upgrade_pins={strategy_id: (old_hash, new_hash), ...}` for every changed
+pin to `rehearse_archive`, separately from the exact retired `pins` map.
+The same two ACKs and a positive drain covering both groups are mandatory.
+Rewritten instances use the target preset in SHADOW and retain any explicit
+operating profile. Review effective sizing and limits, not just the saved
+profile. This is not a target worker ACK, an activation path or authorization
+to stage mixed bytes. Both durable archive staging and installed upgrade still
+reject mixed transitions. Do not split the transition to bypass either gate.
+
+When a sealed target **only** removes predecessor pins and the retired active/last-good
 pair has already passed the offline preflight (`rehearse_archive`: trusted
 predecessor, identical retired pair, both catalog-bound worker ACKs and a
 positive drain receipt), use `forex_ai.strategy.archive_transaction` on an

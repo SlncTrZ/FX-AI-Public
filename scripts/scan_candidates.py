@@ -29,7 +29,7 @@ from forex_ai.integration.engine import (
 )
 from forex_ai.journal.db import initialize, log_audit_event, session
 from forex_ai.learning.steward_agent import eligible_configs, load_active_steward_advisory, scan_hooks
-from forex_ai.learning.steward_config import read_steward_config, record_steward_config_applied
+from forex_ai.learning.steward_config import read_steward_config, record_steward_config_applied, steward_generation_current
 from forex_ai.market.context_config import load_market_context_snapshot
 from forex_ai.mt5.client import MT5Client
 from forex_ai.risk.account_guard import AccountBindingError, assert_account_matches
@@ -174,6 +174,10 @@ def _scan_symbol(*, client: MT5Client, cfg, outcome, base_symbol: str, orchestra
         regime_decision=regime,
         priority_adjustment_for=priority_hook,
         shadow_directive_for=shadow_hook,
+        steward_generation_check=(
+            (lambda: steward_generation_current(cfg.db_path, snapshot, now_utc=datetime.now(UTC)))
+            if snapshot and (priority_hook or shadow_hook) else None
+        ),
         confluence_for=lambda result, decision: assess_confluence(
             result, decision, db_path=cfg.db_path, provider=d3, market=market,
         ),

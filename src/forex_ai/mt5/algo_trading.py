@@ -55,11 +55,10 @@ class TerminalState:
     company: str
 
     def target_matches(self, other: TerminalState) -> bool:
-        if self.path and other.path and self.path != other.path:
+        if self.path and self.path != other.path:
             return False
         return not (
             self.build is not None
-            and other.build is not None
             and self.build != other.build
         )
 
@@ -454,7 +453,9 @@ def _run(payload, api=None):
             return "STATE_CHANGED"
         if payload.get("desired") is True and getattr(terminal, "tradeapi_disabled", None) is not False:
             return "TRADEAPI_DISABLED"
-        if getattr(terminal, "connected", None) is False:
+        if getattr(terminal, "connected", None) is False or (
+                payload.get("desired") is True and getattr(terminal, "connected", None) is not True
+        ):
             return "TERMINAL_DISCONNECTED"
         session = [
             str(getattr(account, "login", "") or ""),
@@ -676,6 +677,15 @@ def _toggle_mt5_docker(container: str) -> None:
     raise AlgoTradingError(reason, status)
 
 
+def _require_enable_evidence(state: TerminalState) -> None:
+    if state.tradeapi_disabled is True:
+        raise AlgoTradingError("MT5_ALGO_TRADING_API_DISABLED", 409)
+    if state.connected is False:
+        raise AlgoTradingError("MT5_ALGO_TRADING_TERMINAL_DISCONNECTED", 503)
+    if state.connected is not True or state.tradeapi_disabled is not False:
+        raise AlgoTradingError("MT5_TERMINAL_INFO_UNAVAILABLE", 503)
+
+
 def _toggle_algo_trading_locked(
     conn: Any,
     desired: bool,
@@ -691,12 +701,10 @@ def _toggle_algo_trading_locked(
     if before is None or before.trade_allowed is None:
         raise AlgoTradingError("MT5_TERMINAL_INFO_UNAVAILABLE", 503)
     current = before.trade_allowed
+    if desired:
+        _require_enable_evidence(before)
     if current == desired:
         return current, False
-    if desired is True and before.tradeapi_disabled is True:
-        raise AlgoTradingError("MT5_ALGO_TRADING_API_DISABLED", 409)
-    if desired is True and before.connected is False:
-        raise AlgoTradingError("MT5_ALGO_TRADING_TERMINAL_DISCONNECTED", 503)
 
     kind: str | None = None
     target: Win32Target | None = None
@@ -746,6 +754,8 @@ def _toggle_algo_trading_locked(
                 if session_after != session_before:
                     raise AlgoTradingError("MT5_ALGO_TRADING_SESSION_CHANGED", 409)
             if state.trade_allowed == desired:
+                if desired:
+                    _require_enable_evidence(state)
                 return state.trade_allowed, True
         if attempt + 1 < attempts:
             sleep(max(0.0, readback_interval))

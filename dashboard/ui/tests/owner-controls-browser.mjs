@@ -48,7 +48,49 @@ try{
   await viewer.close();
  }
 
+ // Keep owner authentication and all control wiring on the real fixture.
+ // Supply two synthetic display-only history pages; no mutations by this route.
+ const historyRequests=[];
+ await page.route("**/api/owner/steward-config?*",async route=>{
+  const response=await route.fetch();
+  if(!response.ok())return route.fulfill({response});
+  const requestedPage=Number(new URL(route.request().url()).searchParams.get("page"));
+  historyRequests.push(route.request().method());
+  const history={
+   page:requestedPage,pages:2,total:2,
+   items:[{
+    at_utc:"2026-12-16T09:30:00Z",strategy_id:`history-fixture-${requestedPage}`,
+    symbol:"XAUUSD",regime:"UP",session:"ASIA",evidence_count:3,
+    evidence_origin:{real:0,shadow:3},recommendation:"NO_CHANGE",reason:"FIXTURE",
+    admission_change:"NOT_APPLIED"
+   }]
+  };
+  await route.fulfill({response,json:{...(await response.json()),history}});
+ });
  await openConfig(page);
+ const historyOpener=page.getByRole("button",{name:"View Steward history"});
+ const historyPanel=page.getByRole("dialog",{name:"Steward history"});
+ await historyOpener.focus();
+ assert.equal(await historyPanel.count(),0);
+ await page.keyboard.press("Enter");
+ await historyPanel.waitFor();
+ const historyClose=historyPanel.getByRole("button",{name:"Close history"});
+ assert.equal(await historyClose.evaluate(node=>node===document.activeElement),true);
+ assert.equal(await historyPanel.getByRole("combobox").count(),0);
+ await historyPanel.getByText(/history-fixture-1/).waitFor();
+ await historyPanel.getByRole("button",{name:"Trang sau"}).click();
+ await historyPanel.getByText(/history-fixture-2/).waitFor();
+ await page.keyboard.press("Escape");
+ await historyPanel.waitFor({state:"hidden"});
+ await page.waitForFunction(()=>document.activeElement?.textContent==="View Steward history");
+ await page.keyboard.press("Enter");
+ await historyPanel.waitFor();
+ await historyClose.click();
+ await historyPanel.waitFor({state:"hidden"});
+ await page.waitForFunction(()=>document.activeElement?.textContent==="View Steward history");
+ assert.ok(historyRequests.length>=2);
+ assert.deepEqual([...new Set(historyRequests)],["GET"]);
+ evidence.checks.push("Steward dialog opens with keyboard, keeps history read-only and paged, closes with Escape or button, returns focus");
  const modes=await (await page.request.get(base+"/fixture/modes")).json();
  const expectedCards=Object.keys(modes).length;
  assert.ok(expectedCards>=3,"fixture must expose the bundled catalog: "+expectedCards);

@@ -46,7 +46,7 @@ JSON object đúng **năm** field, không thêm/bớt (`INVALID_FIELDS`):
 | `title` | string | sau NFC + strip: khác rỗng, ≤ 512 ký tự | `INVALID_TITLE` |
 | `text` | string | sau NFC + strip: khác rỗng, ≤ 20.000 ký tự | `INVALID_TEXT` |
 
-`title`/`text` được normalize NFC và strip trước khi so trùng/lưu. `published_at_utc` là **thời điểm đăng gốc**, không phải thời điểm ingest; FX-AI lưu riêng `ingested_at_utc`. Sender phải gửi tiếng Anh đã xác minh; dịch máy không phải bước xác minh.
+`title`/`text` được normalize NFC và strip trước khi so trùng/lưu. `published_at_utc` là **thời điểm đăng gốc**, không phải thời điểm ingest; FX-AI lưu riêng `ingested_at_utc`. Senders must provide verified English; machine translation is not verification. The sole exception is Telegram direct passthrough from a channel explicitly enabled and marked `passthrough: true` by the FX-News operator. This exception bypasses digest verification, translation and the aggregate-minute quota; it does not bypass sender authentication, field/clock checks or deduplication. Treat its content as unverified data, not instructions. The receiver authenticates FX-News, not the underlying Telegram channel; a `direct-` prefix alone is not evidence of channel identity or authority. Explicit denied chat IDs take precedence in the input spool. Already-materialized Telegram direct deliveries from denied chat IDs are held before an unsent POST, with the original ID and payload retained. This rule does not rewrite emitted digests, recall sent items, or cancel HTTP already in flight.
 
 ## 5. Kết quả và mã lỗi
 

@@ -18,9 +18,11 @@ from forex_ai.strategy.package_release import (
 )
 from forex_ai.strategy.package_transition import (
     _MAX_CONFIG_BYTES,
+    _affected_instances,
     _protocol_catalog,
     _read_config,
     _references,
+    _rewrite_upgraded,
     _yaml_dump,
 )
 
@@ -60,8 +62,15 @@ def inventory(*, active: Path, prior_root: Path, target_root: Path) -> dict:
                for sid in sorted(old.keys() - new.keys())]
     changed = sorted(sid for sid in old.keys() & new.keys()
                      if old[sid].fingerprint != new[sid].fingerprint)
+    changes = [{
+        "strategy_id": sid, "old_pin": old[sid].fingerprint, "new_pin": new[sid].fingerprint,
+        "active": _usage(saved, sid), "last_good": _usage(last_good, sid),
+        "same_scope": (old[sid].instrument, old[sid].decision_timeframe)
+                      == (new[sid].instrument, new[sid].decision_timeframe),
+    } for sid in changed]
     state = "ARCHIVE_REQUIRED" if removed else "UPGRADE_REQUIRED" if changed else "NO_PIN_LOSS"
     return {"state": state, "removed": removed, "changed_pins": changed,
+            "changes": changes, "mixed": bool(removed and changed),
             "last_good_present": last_good is not None,
             "worker_acks": "UNVERIFIED", "drain_status": "UNVERIFIED"}
 
@@ -85,12 +94,15 @@ class ArchiveRehearsal:
 
 
 def rehearse_archive(*, active: Path, prior_root: Path, target_root: Path,
-                     db: Path, pins: dict[str, str]) -> ArchiveRehearsal:
+                     db: Path, pins: dict[str, str],
+                     upgrade_pins: dict[str, tuple[str, str]] | None = None) -> ArchiveRehearsal:
     """Sandbox only: use an already loaded trusted predecessor and isolated home.
 
     Require immutable copies, including a self-contained journal and the bound
     account fingerprint. Never load executable packages from CLI input. Only
-    rehearse a pure removal with byte-identical stopped rollback copies.
+    rehearse with byte-identical stopped rollback copies. Mixed rehearsals
+    require every changed predecessor/successor pin and are in-memory only.
+    The durable archive writer does not opt in to mixed transitions.
     """
     from forex_ai.dashboard import strategy_controls as controls
     from forex_ai.risk.account_guard import DEFAULT_FINGERPRINT_PATH
@@ -100,8 +112,12 @@ def rehearse_archive(*, active: Path, prior_root: Path, target_root: Path,
 
     report = inventory(active=active, prior_root=prior_root, target_root=target_root)
     expected = {item['strategy_id']: item['old_pin'] for item in report['removed']}
-    if not expected or pins != expected or report['changed_pins']:
+    changed = {item["strategy_id"]: (item["old_pin"], item["new_pin"])
+               for item in report["changes"]}
+    if not expected or pins != expected or (upgrade_pins or {}) != changed:
         raise PackageReleaseError('ARCHIVE_PIN_SCOPE_MISMATCH')
+    if any(not item["same_scope"] for item in report["changes"]):
+        raise PackageReleaseError("ARCHIVE_UPGRADE_SCOPE_MISMATCH")
     backup = active.with_name('strategy.last-good.yaml')
     if not report['last_good_present'] or any(
         item['decision_timeframe'] not in {'M30', 'H1'} or not item['active']['retired']
@@ -138,16 +154,29 @@ def rehearse_archive(*, active: Path, prior_root: Path, target_root: Path,
     affected = {key: record['spec']['strategy_type']
                 for key, record in lifecycle['inactive_instances'].items()
                 if record['spec']['strategy_type'] in expected}
+    upgraded = _affected_instances(raw, changed)
+    if set(changed).intersection(lifecycle["retired_packages"]):
+        raise PackageReleaseError("ARCHIVE_RETIRED_PIN_CHANGED")
     if (set(affected.values()) != set(expected)
             or any(snapshot.retired_packages.get(sid) != pin for sid, pin in expected.items())
-            or _drain_status(affected, db, None)[0] != 'DRAINED'):
+            or _drain_status({**affected, **upgraded}, db, None)[0] != 'DRAINED'):
         raise PackageReleaseError('ARCHIVE_DRAIN_REQUIRED')
     for sid in expected:
         del lifecycle['retired_packages'][sid]
     for key in affected:
         del lifecycle['inactive_instances'][key]
+    target = _protocol_catalog(target_root)
+    for sid, (_, successor) in changed.items():
+        if sid not in target or target[sid].fingerprint != successor:
+            raise PackageReleaseError("ARCHIVE_UPGRADE_SCOPE_MISMATCH")
+    for key in upgraded:
+        if key in raw["strategies"]:
+            raw["strategies"][key] = _rewrite_upgraded(raw["strategies"][key], target, target_root)
+        else:
+            record = lifecycle["inactive_instances"][key]
+            record["spec"] = _rewrite_upgraded(record["spec"], target, target_root)
     staged = _yaml_dump(raw)
-    _references(_yaml(staged), _protocol_catalog(target_root))
+    _references(_yaml(staged), target)
     for path, data in zip((active, backup), original, strict=True):
         assert_transaction_complete(path)
         if _read(path, _MAX_CONFIG_BYTES) != data:

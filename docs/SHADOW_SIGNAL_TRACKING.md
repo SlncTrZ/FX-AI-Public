@@ -14,6 +14,8 @@ Neither component authorizes ARM, DISARM or broker order sending.
 
 ### Package-owned virtual exits
 
+The Long Breakout breakeven and VWAP Pullback Partial TIME60 planners produce simulated outcomes only. The VolSqueeze ATR trailing helper is experimental and not wired to either Shadow or broker execution. Shadow PnL and exit counts are separate from broker-realized PnL. Broker SL/TP and the separate manual-position protection path are unaffected.
+
 The verified plugin may expose `plan_position_exit`. The quote worker binds it to the candidate's original package pin, version, configuration fingerprint, instrument and timeframe. A missing or replaced pin makes that simulation unavailable. Unmanaged historical candidates are not retrofitted. The stored original stop remains the denominator for R even after protection moves.
 
 - Long Breakout proposes the simulated fill price as the new stop once executable profit reaches half the original stop distance. The stop can only tighten. A gap or costs can still produce a net loss.

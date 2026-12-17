@@ -75,7 +75,8 @@ def test_cold_streak_survives_snapshot_refresh_and_recovers_from_new_scoped_shad
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_steward_changes_contested_slot(tmp_path, reverse):
+@pytest.mark.parametrize("generation", ["current", "revoked", "cold_revoked", "cold_current"])
+def test_steward_changes_contested_slot(tmp_path, reverse, generation):
     from tests import test_audit_remediation_20261110 as fixture
     from tests.execution_fixture import certified_test_config
 
@@ -137,6 +138,29 @@ def test_steward_changes_contested_slot(tmp_path, reverse):
         level_reference_equity=equity,
         proposed_correlation_group="METALS_USD",
     )
+    checks = []
+    evaluated = []
+    original_eval = engine._evaluate_strategy
+
+    def record_eval(binding, *args):
+        evaluated.append((binding.config.resolved_instance_id, binding.can_trade))
+        return original_eval(binding, *args)
+
+    engine._evaluate_strategy = record_eval
+
+    def fence():
+        if generation.startswith("cold"):
+            assert ("supertrend_stochastic", True) in evaluated
+        else:
+            assert len(evaluated) == 2
+        checks.append(generation)
+        return generation in ("current", "cold_current")
+
+    if generation.startswith("cold"):
+        priority = None
+        def shadow(binding):
+            return "COLD_STREAK" if binding.config.resolved_instance_id == "supertrend_stochastic" else None
+
     decisions = engine.scan(
         fixture._market("XAUUSDm"),
         account=fixture._account(),
@@ -149,10 +173,17 @@ def test_steward_changes_contested_slot(tmp_path, reverse):
         now_utc=fixture.NOW,
         priority_adjustment_for=priority,
         shadow_directive_for=shadow,
+        steward_generation_check=fence,
     )
     assert [
         d.instance_id for d in decisions if d.risk_result and d.risk_result.approved
-    ] == ["supertrend_volume"]
+    ] == (["supertrend_volume"] if generation in ("current", "cold_current") else ["supertrend_stochastic"])
+    assert checks == [generation]
+    if generation.endswith("revoked"):
+        with session(db) as con:
+            assert not con.execute(
+                "SELECT 1 FROM audit_events WHERE event_type='STEWARD_INTERVENTION'"
+            ).fetchone()
 
 
 @pytest.mark.parametrize("count,quota", [(3, 0), (4, 1), (8, 2)])

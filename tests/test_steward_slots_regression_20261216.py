@@ -475,8 +475,15 @@ def test_authorized_synthetic_active_requires_ack_fresh_snapshot_and_fences_on_g
         "intervenes_risk": False,
     }
 
+    def current():
+        return sc.steward_generation_current(
+            db, active_snapshot, now_utc=base + timedelta(minutes=2), config_path=config
+        )
+
+    assert current()
     # A late/out-of-order ACK for another revision fences the active snapshot.
     _seed_ack(db, "stale-other-revision", requested_mode="ACTIVE", mode="RANKING_ACTIVE")
+    assert not current()
     assert load_active_steward_advisory(
         db, base + timedelta(minutes=3), config_path=config
     ) is None
@@ -921,3 +928,97 @@ def test_portfolio_arbiter_rejects_capacity_contention_across_timeframes(timefra
     assert by_id[f"{timeframe}-loser"].admitted is False
     assert "MAX_ACTIVE_ORDERS" in by_id[f"{timeframe}-loser"].reason_codes
     assert result.total_admitted_risk == D("10")
+
+
+def test_missing_previous_owner_config_never_reenables_legacy_advice(runtime, monkeypatch):
+    db, active, config = runtime
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    snapshot = {
+        "effective_mode": "RANKING_ACTIVE",
+        "generated_at_utc": NOW.isoformat(),
+        "expires_at_utc": (NOW + timedelta(minutes=10)).isoformat(),
+    }
+    assert sc.advisory_is_active(db, snapshot, now_utc=NOW, config_path=config)
+    _apply_shadow(db, active, config, sc.DEFAULT_REVISION)
+    assert not sc.advisory_is_active(db, snapshot, now_utc=NOW, config_path=config)
+    config.unlink()
+    assert not sc.advisory_is_active(db, snapshot, now_utc=NOW, config_path=config)
+    status = sc.resolve_runtime_mode(db, config_path=config, now_utc=NOW)
+    assert status["effective_mode"] == "SHADOW_ONLY"
+    assert status["reason"] == "STEWARD_CONFIG_MISSING_AFTER_OWNER_APPLY"
+
+
+def test_unknown_owner_history_cannot_authorize_legacy_active(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    db = tmp_path / "unreadable.db"
+    db.write_bytes(b"not a SQLite journal")
+    status = sc.resolve_runtime_mode(db, config_path=tmp_path / "absent.json")
+    assert status["effective_mode"] == "SHADOW_ONLY"
+    assert status["reason"] == "STEWARD_OWNER_HISTORY_UNAVAILABLE"
+
+def test_generation_fence_legacy_expiry_supersession_and_owner_shadow(runtime, monkeypatch):
+    db, active, config = runtime
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    snapshot = _seed_advisory(db, generated=NOW, effective="RANKING_ACTIVE",
+                              configured="RANKING_ACTIVE", revision=None)
+
+    def current(now=NOW):
+        return sc.steward_generation_current(db, snapshot, now_utc=now, config_path=config)
+
+    assert current()
+    assert not current(NOW + timedelta(hours=6))
+    monkeypatch.delenv("FOREX_AI_STEWARD_MODE")
+    assert not current()
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    _apply_shadow(db, active, config, sc.DEFAULT_REVISION)
+    assert not current()
+
+
+def test_generation_fence_db_only_rollback_and_new_snapshot(runtime, monkeypatch):
+    db, active, config = runtime
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    base = datetime.now(UTC).replace(microsecond=0)
+    _seed_real_outcomes(db, count=5, now=base)
+    plan = _preview_active(db, active, config, sc.DEFAULT_REVISION)
+    revision = sc.apply_steward_config(
+        {"operation": "steward_config", "preview": False, "mode": "ACTIVE",
+         "revision": sc.DEFAULT_REVISION, "preview_fingerprint": plan["preview_fingerprint"]},
+        db_path=db, active_path=active, config_path=config, verify_ack=True,
+        ack_verifier=_active_ack_verifier(db),
+    )["applied_revision"]
+    snapshot = _seed_advisory(db, generated=base, effective="RANKING_ACTIVE",
+                              configured="RANKING_ACTIVE", revision=revision)
+
+    def current():
+        return sc.steward_generation_current(db, snapshot, now_utc=base + timedelta(minutes=2),
+                                             config_path=config)
+
+    assert current()
+    newer = _seed_advisory(db, generated=base + timedelta(minutes=1), effective="RANKING_ACTIVE",
+                           configured="RANKING_ACTIVE", revision=revision)
+    assert not current()
+    snapshot = newer
+    assert current()
+    log_audit_event(db, event_type=sc.OWNER_ROLLBACK_EVENT, source=sc.OWNER_SOURCE,
+                    entity_id="steward", payload={"rejected_revision": revision})
+    assert not current()
+
+
+def test_generation_fence_owner_change_between_snapshots(runtime, monkeypatch):
+    db, active, config = runtime
+    monkeypatch.setenv("FOREX_AI_STEWARD_MODE", "RANKING_ACTIVE")
+    snapshot = _seed_advisory(db, generated=NOW, effective="RANKING_ACTIVE",
+                              configured="RANKING_ACTIVE", revision=None)
+    original = sc.read_steward_config
+    checks = []
+
+    def read_with_race(*args, **kwargs):
+        if kwargs.get("latest_only"):
+            checks.append(1)
+            if len(checks) == 2:
+                _apply_shadow(db, active, config, sc.DEFAULT_REVISION)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sc, "read_steward_config", read_with_race)
+    assert not sc.steward_generation_current(db, snapshot, now_utc=NOW, config_path=config)
+    assert len(checks) == 2

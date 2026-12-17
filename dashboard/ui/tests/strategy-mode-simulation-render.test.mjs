@@ -23,7 +23,7 @@ test('strategy modes remain distinct from simulation statistics and broker permi
   page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))mutations++});
   const strategy={id:'range_liquidity_trap',desired_mode:'trade',saved_mode:'trade',applied_mode:'trade',effective_mode:'trade',trade_allowed:true,parameters:{},parameters_fingerprint:'fixture-fingerprint',symbols:['EURUSD'],decision_timeframe:'M5'};
   let state={source:'active_strategy_config',observed_at:new Date().toISOString(),revision:'fixture-1',applied:true,compatible:true,armed:false,entries_allowed_by_control:true,strategies:[strategy]};
-  let ranking={source:'forex_ai_strategy_ranking',currency:'USD',status:'RANKED',history_scope:'WINDOW',window_seconds:86400,session_started_at:null,strategies:[{strategy_id:strategy.id,rank:1,net_pnl:12.5,shadow_wr:62.5,shadow_orders:8,shadow_signals:11}],instances:[{instance_id:strategy.id,strategy_id:strategy.id,rank:1,net_pnl:9,closed:2,wins:1,losses:1,pending:0,excluded:0,shadow_orders:3,shadow_wr:50,shadow_closed:2,shadow_signals:4}]};
+  let ranking={source:'forex_ai_strategy_ranking',currency:'USD',status:'RANKED',history_scope:'WINDOW',window_seconds:86400,session_started_at:null,strategies:[{strategy_id:strategy.id,rank:1,net_pnl:12.5,shadow_wr:62.5,shadow_orders:8,shadow_signals:11}],instances:[{instance_id:strategy.id,strategy_id:strategy.id,rank:1,net_pnl:9,closed:2,wins:1,losses:1,pending:0,excluded:0,shadow_orders:3,shadow_wr:50,shadow_closed:2,shadow_signals:4,shadow_be:1,shadow_time:2}]};
   await page.route('**/api/**',route=>{
    const url=new URL(route.request().url());
    if(url.pathname==='/api/strategies')return route.fulfill({json:state});
@@ -44,7 +44,9 @@ test('strategy modes remain distinct from simulation statistics and broker permi
   const details=page.locator('.lc-strategy-detail');
   assert.equal(await details.locator('.lc-certification-block').count(),1);
   assert.equal(await details.locator('.lc-certification-block strong').innerText(),'CERTIFICATION · EURUSD');
-  assert.match(await details.textContent(),/INSTANCE PnL: 9\.00 USD · WR: 50\.0% · Entries: 4 \(simulated\)/);
+  assert.match(await details.textContent(),/INSTANCE SHADOW PnL: 9\.00 USD · WR: 50\.0% · Entries: 4 \(simulated\)/);
+  assert.match(await details.textContent(),/SHADOW OUTCOMES · TP 0 · SL 0 · BE 1 · TIME 2/);
+  assert.doesNotMatch(await details.textContent(),/REALIZED|BROKER PnL/);
   assert.match(await details.textContent(),/SAVE OPERATING PROFILE/);
   assert.match(await details.textContent(),/STATUS · NOT PROVIDED/);
   assert.doesNotMatch(await details.textContent(),/Stage 4|PF: N\/A/);

@@ -14,7 +14,10 @@ from forex_ai.strategy.package_release import PACKAGE_ROOT, PackageReleaseError
 
 @pytest.fixture(params=['M30', 'H1'])
 def snapshot(tmp_path, request):
-    tf = request.param
+    return _snapshot(tmp_path, request.param, mixed=False)[:3]
+
+
+def _snapshot(tmp_path, tf, *, mixed):
     prior, target = tmp_path / 'prior', tmp_path / 'target'
     rel, _ = package(prior / PACKAGE_ROOT, tf + '_Example')
     folder = prior / PACKAGE_ROOT / rel
@@ -26,7 +29,21 @@ def snapshot(tmp_path, request):
     data['files']['config.yaml'] = sha256(preset.read_bytes()).hexdigest()
     manifest.write_text(yaml.safe_dump(data))
     pin = sha256(manifest.read_bytes()).hexdigest()
+    changed = []
     for root, pins in ((prior, {rel: pin}), (target, {})):
+        if mixed:
+            path, digest = package(root / PACKAGE_ROOT, 'M15_Retained', sid='retained_package')
+            if root == target:
+                package_dir = root / PACKAGE_ROOT / path
+                config = package_dir / 'config.yaml'
+                config.write_bytes(config.read_bytes().replace(b'risk: 2.0', b'risk: 1.5'))
+                new_manifest = package_dir / 'manifest.yaml'
+                values = yaml.safe_load(new_manifest.read_bytes())
+                values['files']['config.yaml'] = sha256(config.read_bytes()).hexdigest()
+                new_manifest.write_text(yaml.safe_dump(values))
+                digest = sha256(new_manifest.read_bytes()).hexdigest()
+            pins[path] = digest
+            changed.append(digest)
         (root / 'deploy').mkdir(parents=True, exist_ok=True)
         (root / transition.RUNTIME_PROTOCOL).write_text(json.dumps(transition.PROTOCOL))
         sealed_release(root, pins)
@@ -38,7 +55,15 @@ def snapshot(tmp_path, request):
         'retired_packages': {'example_package': pin}}}))
     backup = tmp_path / 'strategy.last-good.yaml'
     backup.write_text(yaml.safe_dump({'schema_version': 4, 'strategies': {'older': spec}}))
-    return {'active': active, 'prior_root': prior, 'target_root': target}, backup, pin
+    if mixed:
+        raw = yaml.safe_load(active.read_bytes())
+        retained = {**spec, 'strategy_type': 'retained_package', 'package_fingerprint': changed[0],
+                    'parameters': {'decision_timeframe': 'M15', 'risk': 2.0}}
+        raw['strategies']['kept'] = retained
+        raw['lifecycle']['inactive_instances']['paused'] = {'state': 'PAUSED', 'spec': dict(retained)}
+        # No YAML aliases in installed configs.
+        active.write_text(yaml.safe_dump(json.loads(json.dumps(raw))))
+    return {'active': active, 'prior_root': prior, 'target_root': target}, backup, pin, changed
 
 
 def test_inventory_preserves_stale_rollback_and_blocks_cutover(snapshot, capsys):
@@ -100,7 +125,9 @@ def test_cli_distinguishes_unchanged_catalog_from_invalid_snapshot(snapshot, cap
     assert json.loads(output)['state'] == 'INVALID_SNAPSHOT'
 
 
-def test_isolated_roundtrip(snapshot, tmp_path, monkeypatch):
+@pytest.mark.parametrize("tf", ["M30", "H1"])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_isolated_roundtrip(tmp_path, monkeypatch, mixed, tf):
     from forex_ai.dashboard import strategy_controls as controls
     from forex_ai.journal.db import initialize, session
     from forex_ai.mt5.contracts import canonical_fingerprint
@@ -109,7 +136,7 @@ def test_isolated_roundtrip(snapshot, tmp_path, monkeypatch):
     from forex_ai.strategy.archive_preflight import rehearse_archive
     from forex_ai.strategy.v3 import registry
 
-    args, backup, pin = snapshot
+    args, backup, pin, changed = _snapshot(tmp_path, tf, mixed=mixed)
     active = args['active']
     monkeypatch.setattr(config, 'PROJECT_ROOT', args['prior_root'])
     isolated = registry.StrategyRegistry()
@@ -121,9 +148,19 @@ def test_isolated_roundtrip(snapshot, tmp_path, monkeypatch):
     inputs = {**args, 'db': db, 'pins': {'example_package': pin}}
     with pytest.raises(PackageReleaseError, match='PIN_SCOPE_MISMATCH'):
         rehearse_archive(**{**inputs, 'pins': {'example_package': '0' * 64}})
-    with pytest.raises(PackageReleaseError, match='RETIREMENT_REQUIRED'):
+    with pytest.raises(PackageReleaseError, match='PIN_SCOPE_MISMATCH' if mixed else 'RETIREMENT_REQUIRED'):
         rehearse_archive(**inputs)
     original = active.read_bytes()
+    if mixed:
+        from forex_ai.strategy.archive_preflight import inventory
+        report = inventory(**args)
+        assert report["mixed"] and report["changed_pins"] == ["retained_package"]
+        change, = report["changes"]
+        assert (change["old_pin"], change["new_pin"]) == tuple(changed)
+        assert change["active"]["instances"] == {"kept": "ACTIVE", "paused": "PAUSED"}
+        with pytest.raises(PackageReleaseError, match="PIN_SCOPE_MISMATCH"):
+            rehearse_archive(**inputs, upgrade_pins={"retained_package": tuple(reversed(changed))})
+        inputs["upgrade_pins"] = {"retained_package": tuple(changed)}
     backup.write_bytes(original)
     controls.record_strategy_applied(db, snap, worker=controls.WORKERS[0])
     with pytest.raises(PackageReleaseError, match='ACK_REQUIRED'):
@@ -162,6 +199,19 @@ def test_isolated_roundtrip(snapshot, tmp_path, monkeypatch):
         rehearse_archive(**inputs)
     with session(db) as con:
         con.execute("UPDATE shadow_trades_v3 SET status='CLOSED' WHERE candidate_id='sample'")
+    if mixed:
+        from forex_ai.strategy.archive_transaction import stage_archive
+        # No implicit opt-in, even with both ACKs, an exact retire pair and a positive drain.
+        with pytest.raises(PackageReleaseError, match="PIN_SCOPE_MISMATCH"):
+            stage_archive(**{k: v for k, v in inputs.items() if k != "upgrade_pins"},
+                          stage_dir=tmp_path / "no-mixed-stage")
+        with session(db) as con:
+            con.execute("UPDATE shadow_trades_v3 SET instance_id='kept', strategy_id='retained_package', "
+                        "status='OPEN' WHERE candidate_id='sample'")
+        with pytest.raises(PackageReleaseError, match="DRAIN_REQUIRED"):
+            rehearse_archive(**inputs)
+        with session(db) as con:
+            con.execute("UPDATE shadow_trades_v3 SET status='CLOSED' WHERE candidate_id='sample'")
     result = rehearse_archive(**inputs)
     staged = tmp_path / 'staged'
     staged.mkdir()
@@ -169,6 +219,14 @@ def test_isolated_roundtrip(snapshot, tmp_path, monkeypatch):
         (staged / path.name).write_bytes(encoded)
         assert path.read_bytes() == original
         assert b'example_package' not in encoded
+        if mixed:
+            source = yaml.safe_load(encoded)
+            paused = source['lifecycle']['inactive_instances']['paused']
+            assert paused['state'] == 'PAUSED'
+            for item in (source['strategies']['kept'], paused['spec']):
+                assert item['package_fingerprint'] == changed[1]
+                assert item['run_mode'] == 'shadow'
+                assert item['parameters']['risk'] == 1.5
     target = args['target_root']
     transition.check_package_release_transition(active=staged / active.name, prior_root=target, target_root=target)
     with pytest.raises(PackageReleaseError, match='STAGE_CHANGED'):
@@ -179,5 +237,5 @@ def test_isolated_roundtrip(snapshot, tmp_path, monkeypatch):
         copy = staged / path.name
         copy.write_bytes(encoded)
         restarted = config.load_strategy_snapshot(copy, allow_last_good=False)
-        assert restarted.fingerprint == snap.fingerprint and not restarted.strategies
+        assert restarted.fingerprint == snap.fingerprint and bool(restarted.strategies) == mixed
     isolated.clear()

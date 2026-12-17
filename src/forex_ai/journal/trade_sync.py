@@ -80,6 +80,41 @@ def _initial_risks(con):
     return amounts
 
 
+def _position_source(deals, existing, *, reversal):
+    """Magic is a routing hint, not proof of the human or broker action reason."""
+    magics = {deal["magic"] for deal in deals}
+    if reversal or {0, 260904} <= magics:
+        observed = "mixed"
+    elif magics == {260904}:
+        observed = "system"
+    elif magics == {0}:
+        observed = "manual"
+    else:
+        # A missing magic or another EA is not evidence of manual execution.
+        observed = "unknown"
+    if existing is not None:
+        prior = existing["source_mode"]
+        # A late fee, corrected deal or reopened position cannot promote an
+        # operator/external/unresolved attribution to bot performance.
+        if prior not in ("system", "manual") or (prior == "manual" and observed == "system"):
+            return prior
+    return observed
+
+
+def _audit_source_correction(con, existing, source_mode, pos_id, evidence_hash):
+    """Use the same SQLite transaction so a failed receipt rolls the update back."""
+    if existing is None or existing["source_mode"] == source_mode:
+        return
+    now = datetime.now(timezone.utc)
+    payload = {"previous": existing["source_mode"], "current": source_mode,
+               "deals_sha256": evidence_hash, "basis": "ALL_DEAL_MAGIC_AND_REVERSAL"}
+    con.execute(
+        """INSERT INTO audit_events(timestamp_utc,epoch_ms,event_type,source,entity_id,payload_json)
+           VALUES(?,?,'TRADE_SOURCE_CORRECTED','trade_sync',?,?)""",
+        (now.isoformat(), int(now.timestamp() * 1000), str(pos_id), json.dumps(payload, sort_keys=True)),
+    )
+
+
 def sync_trades_from_deals(db_path) -> int:
     """Aggregate entry and exit deals into completed trades.
 
@@ -107,7 +142,7 @@ def sync_trades_from_deals(db_path) -> int:
         for pos_id, symbol in closed_pos_rows:
             # Check if trade already exists
             existing = con.execute(
-                "SELECT id,payload_json FROM trades WHERE mt5_position_id=?", (pos_id,)
+                "SELECT id,source_mode,payload_json FROM trades WHERE mt5_position_id=?", (pos_id,)
             ).fetchone()
 
             # Fetch all deals for this position sorted by time
@@ -139,13 +174,18 @@ def sync_trades_from_deals(db_path) -> int:
                         (json.dumps(previous), pos_id),
                     )
                 continue
+            has_reversal = any(d["entry"] == 2 for d in deals)
+            source_mode = _position_source(deals, existing, reversal=has_reversal)
             if previous.get("deals_sha256") == evidence_hash and previous.get("position_lifecycle") == "CLOSED":
                 # Deal bytes alone cannot prove that the previously attributed risk is
                 # still unique: reconciliation can attach another intent after settlement.
-                amount = risks.get(pos_id) if not any(d["entry"] == 2 for d in deals) else None
+                amount = risks.get(pos_id) if not has_reversal else None
                 status = "LINKED" if amount is not None else "UNAVAILABLE"
                 stale_amount = "initial_risk_amount" in previous if amount is None else previous.get("initial_risk_amount") != amount
-                if stale_amount or previous.get("risk_evidence_status") != status:
+                # Legacy rows used entry magic alone. Recheck even if deal
+                # bytes did not change, without rebooking settled economics.
+                if (source_mode != existing["source_mode"] or stale_amount
+                        or previous.get("risk_evidence_status") != status):
                     # Advance only the evidence clock; leave raw deal P&L and close_time intact.
                     previous.setdefault("deals_known_at_utc", previous.get("outcome_known_at_utc"))
                     previous.update(
@@ -156,9 +196,15 @@ def sync_trades_from_deals(db_path) -> int:
                         previous.pop("initial_risk_amount", None)
                     else:
                         previous["initial_risk_amount"] = amount
-                    con.execute("UPDATE trades SET payload_json=? WHERE id=?",
-                                (json.dumps(previous, ensure_ascii=False), existing["id"]))
-                    synced += 1
+                    updated = con.execute(
+                        """UPDATE trades SET payload_json=?,source_mode=?
+                           WHERE id=? AND source_mode IS ? AND payload_json=?""",
+                        (json.dumps(previous, ensure_ascii=False), source_mode, existing["id"],
+                         existing["source_mode"], existing["payload_json"]),
+                    )
+                    if updated.rowcount:
+                        _audit_source_correction(con, existing, source_mode, pos_id, evidence_hash)
+                        synced += 1
                 continue
 
             entries, exits, _ = lifecycle
@@ -176,16 +222,6 @@ def sync_trades_from_deals(db_path) -> int:
             net_pnl = gross_pnl + commission + swap
 
             magic = first_entry["magic"]
-            has_reversal = any(d["entry"] == 2 for d in deals)
-            # Attribute the whole position from every deal, not just the first
-            # entry: a manual partial close/exit on a system position (or an
-            # automated exit on a manual entry) makes the outcome mixed.
-            origins = {"system" if d["magic"] == 260904 else "manual" for d in deals}
-            if has_reversal or len(origins) > 1:
-                source_mode = "mixed"
-            else:
-                source_mode = next(iter(origins))
-
             payload = {
                 "deals_sha256": evidence_hash,
                 "outcome_known_at_utc": (
@@ -204,7 +240,7 @@ def sync_trades_from_deals(db_path) -> int:
             if amount is not None:
                 payload["initial_risk_amount"] = amount
                 payload["risk_evidence_status"] = "LINKED"
-            con.execute(
+            updated = con.execute(
                 """INSERT INTO trades(
                     symbol, source_mode, open_time, close_time, entry_price, exit_price,
                     volume, gross_pnl, commission, swap, net_pnl, mt5_position_id, payload_json
@@ -214,7 +250,8 @@ def sync_trades_from_deals(db_path) -> int:
                     entry_price=excluded.entry_price,exit_price=excluded.exit_price,
                     volume=excluded.volume,gross_pnl=excluded.gross_pnl,
                     commission=excluded.commission,swap=excluded.swap,net_pnl=excluded.net_pnl,
-                    payload_json=excluded.payload_json""",
+                    payload_json=excluded.payload_json
+                WHERE trades.id=? AND trades.source_mode IS ? AND trades.payload_json=?""",
                 (
                     symbol,
                     source_mode,
@@ -229,8 +266,13 @@ def sync_trades_from_deals(db_path) -> int:
                     float(net_pnl),
                     pos_id,
                     json.dumps(payload, ensure_ascii=False),
+                    existing["id"] if existing is not None else None,
+                    existing["source_mode"] if existing is not None else None,
+                    existing["payload_json"] if existing is not None else None,
                 ),
             )
-            synced += 1
+            if updated.rowcount:
+                _audit_source_correction(con, existing, source_mode, pos_id, evidence_hash)
+                synced += 1
 
     return synced

@@ -135,14 +135,15 @@ def _preview_fingerprint(
     ).hexdigest()
 
 
-def _latest_owner_events(db_path: Path | str | None) -> list[tuple[str, dict[str, Any]]]:
+def _latest_owner_events(db_path: Path | str | None, *, latest_only: bool = False) -> list[tuple[str, dict[str, Any]]]:
     if db_path is None or not Path(db_path).is_file():
         return []
     try:
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
             rows = con.execute(
                 "SELECT event_type, payload_json FROM audit_events "
-                "WHERE event_type IN (?,?) AND source=? AND entity_id='steward' ORDER BY id",
+                "WHERE event_type IN (?,?) AND source=? AND entity_id='steward' ORDER BY id"
+                + (" DESC LIMIT 1" if latest_only else ""),
                 (OWNER_EVENT, OWNER_ROLLBACK_EVENT, OWNER_SOURCE),
             ).fetchall()
     except sqlite3.Error:
@@ -150,7 +151,7 @@ def _latest_owner_events(db_path: Path | str | None) -> list[tuple[str, dict[str
     return [(row[0], _parse_json_object(row[1])) for row in rows]
 
 
-def _owner_apply_verified(db_path: Path | str | None, cfg: Mapping[str, Any]) -> bool:
+def _owner_apply_verified(db_path: Path | str | None, cfg: Mapping[str, Any], *, latest_only: bool = False) -> bool:
     """Verify a durable ACTIVE config revision was written by authenticated Owner apply."""
     revision = cfg.get("revision")
     requested = cfg.get("requested_mode")
@@ -167,7 +168,7 @@ def _owner_apply_verified(db_path: Path | str | None, cfg: Mapping[str, Any]) ->
     )):
         return False
     approved = False
-    for event_type, payload in _latest_owner_events(db_path):
+    for event_type, payload in _latest_owner_events(db_path, latest_only=latest_only):
         if event_type == OWNER_ROLLBACK_EVENT:
             if payload.get("rejected_revision") == revision:
                 approved = False
@@ -189,6 +190,7 @@ def read_steward_config(
     *,
     db_path: Path | str | None = None,
     strategy_path: Path | str | None = None,
+    latest_only: bool = False,
 ) -> dict[str, Any]:
     """Read and validate the durable config. Invalid content fails closed to SHADOW."""
     target = steward_config_path(path, strategy_path=strategy_path)
@@ -207,6 +209,21 @@ def read_steward_config(
     if target.is_symlink() or (target.exists() and not target.is_file()):
         return {**base, "present": True, "valid": False, "reason": "STEWARD_CONFIG_INVALID"}
     if not target.exists():
+        # Once a verified Owner CAS has been journaled, loss of its config
+        # cannot silently restore environment authority. A missing/unreadable
+        # journal is not evidence that this deployment was never provisioned.
+        if db_path is not None:
+            try:
+                with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as con:
+                    provisioned = con.execute(
+                        "SELECT 1 FROM audit_events WHERE event_type IN (?,?) "
+                        "AND source=? AND entity_id='steward' LIMIT 1",
+                        (OWNER_EVENT, OWNER_ROLLBACK_EVENT, OWNER_SOURCE),
+                    ).fetchone()
+            except (sqlite3.Error, OSError):
+                return {**base, "present": True, "valid": False, "reason": "STEWARD_OWNER_HISTORY_UNAVAILABLE"}
+            if provisioned and not target.exists():
+                return {**base, "present": True, "valid": False, "reason": "STEWARD_CONFIG_MISSING_AFTER_OWNER_APPLY"}
         return base
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
@@ -253,7 +270,7 @@ def read_steward_config(
         "owner_verified": False,
     }
     if requested == STEWARD_MODE_ACTIVE:
-        if not _owner_apply_verified(db_path, parsed):
+        if not _owner_apply_verified(db_path, parsed, latest_only=latest_only):
             return {
                 **base,
                 "present": True,
@@ -613,7 +630,71 @@ def advisory_is_active(
         return _active_runtime_gate_reason(db_path, cfg, now_utc=now) is None
     # Legacy no-config consumption still needs the pre-existing explicit env
     # ceiling; permission is never inferred from an old snapshot alone.
-    return active_ceiling_allowed()
+    return snapshot.get("steward_config_revision") is None and active_ceiling_allowed()
+
+
+def steward_generation_current(
+    db_path: Path,
+    snapshot: Mapping[str, Any],
+    *,
+    now_utc: datetime,
+    config_path: Path | str | None = None,
+) -> bool:
+    """Revalidate an already admitted snapshot, never grant initial authority.
+
+    Require the latest authenticated Owner event itself (including DB-only
+    revocation), exact scanner ACK and an unexpired, unsuperseded snapshot.
+    No outcome replay or unbounded Owner history per candidate.
+    """
+    if not active_ceiling_allowed() or snapshot.get("effective_mode") != RANKING_ACTIVE:
+        return False
+    start = _instant(snapshot.get("generated_at_utc"))
+    end = _instant(snapshot.get("expires_at_utc"))
+    if not (start and end and start <= now_utc < end):
+        return False
+    try:
+        cfg = read_steward_config(config_path, db_path=db_path, latest_only=True)
+        if not cfg.get("valid"):
+            return False
+        revision = snapshot.get("steward_config_revision")
+        if cfg.get("present"):
+            if not (cfg.get("owner_verified") is True and cfg["mode"] == RANKING_ACTIVE
+                    and cfg["revision"] == revision):
+                return False
+        elif revision is not None:
+            return False
+
+        # Linearize at the single SQLite read snapshot, bracketed by matching
+        # configuration reads. Do not mix an old advisory with a newer ACK.
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as con:
+            con.execute("BEGIN")
+            latest = con.execute(
+                "SELECT payload_json FROM audit_events WHERE event_type='STEWARD_ADVISORY_DECISION' "
+                "AND source='steward_agent' AND symbol='PORTFOLIO' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if not latest or _parse_json_object(latest[0]) != snapshot:
+                return False
+            owner = con.execute(
+                "SELECT event_type, payload_json FROM audit_events WHERE event_type IN (?,?) "
+                "AND source=? AND entity_id='steward' ORDER BY id DESC LIMIT 1",
+                (OWNER_EVENT, OWNER_ROLLBACK_EVENT, OWNER_SOURCE),
+            ).fetchone()
+            if cfg.get("present"):
+                if not owner or owner[0] != OWNER_EVENT or _parse_json_object(owner[1]).get("revision") != revision:
+                    return False
+                ack = con.execute(
+                    "SELECT payload_json FROM audit_events WHERE event_type=? AND source=? ORDER BY id DESC LIMIT 1",
+                    (ACK_EVENT, SCANNER_SOURCE),
+                ).fetchone()
+                if not ack or not ack_matches(_parse_json_object(ack[0]), cfg):
+                    return False
+            elif owner:
+                return False
+        return active_ceiling_allowed() and cfg == read_steward_config(
+            config_path, db_path=db_path, latest_only=True,
+        )
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
 
 
 def read_steward_history(

@@ -86,7 +86,7 @@ def test_ensure_mt5_algo_trading_enables_and_verifies():
 
     class _Conn:
         def terminal_info(self):
-            return {"trade_allowed": state["allowed"]}
+            return {"trade_allowed": state["allowed"], "tradeapi_disabled": False, "connected": True}
 
     def fake_enable():
         state["allowed"] = True
