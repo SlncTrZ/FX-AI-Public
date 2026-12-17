@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import itertools
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -130,16 +131,31 @@ def cells_of(document: dict) -> tuple[int, int, int]:
     return gaps, chop, blocked
 
 
+def _has_content(value: object) -> bool:
+    """Mirror the LAB replay envelope's JSON content rules independently."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return bool(value) and all(_has_content(k) and _has_content(v) for k, v in value.items())
+    if isinstance(value, list):
+        return bool(value) and all(_has_content(v) for v in value)
+    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
+
+
 def verify(matrix: dict, identity: dict, expected: dict, evidence_dir: Path) -> dict:
     require(matrix.get("schema") == "mei.lab.replay-coverage.v1", "STR17_LAB_SCHEMA_MISMATCH")
     require(all(matrix["revision"].get(k) == v for k, v in identity.items()), "STR17_REVISION_MISMATCH")
     ordinary = set(expected) - FORWARD_ONLY
     require(bool(ordinary) and sorted(matrix["requested_ids"]) == sorted(ordinary), "STR17_SELECTION_MISMATCH")
     gate = matrix["gate"]
+    modes = gate["requested_modes"]
     require(all(gate.get(k) is True for k in ("passed", "checkout_clean", "matrix_complete", "envelope_valid"))
-            and MODE in gate["requested_modes"], "STR17_LAB_GATE_NOT_READY")
-    require(set(matrix["envelope"]) >= {"data", "cost", "risk"}
-            and all(matrix["envelope"][k] for k in ("data", "cost", "risk")), "STR17_ENVELOPE_MISSING")
+            and isinstance(modes, list) and MODE in modes
+            and all(isinstance(m, str) and m and m == m.strip() for m in modes)
+            and len(set(modes)) == len(modes), "STR17_LAB_GATE_NOT_READY")
+    require(isinstance(matrix["envelope"], dict)
+            and all(_has_content(matrix["envelope"].get(k)) for k in ("data", "cost", "risk")),
+            "STR17_ENVELOPE_MISSING")
     ids, evidence = set(), set()
     totals = [0, 0, 0]
     for row in matrix["rows"]:

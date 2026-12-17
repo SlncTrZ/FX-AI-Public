@@ -7,7 +7,7 @@ are explicitly unqualified, not converted into a zero or counted as losses.
 """
 import re
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, localcontext
 
 
 def _id(value):
@@ -93,9 +93,12 @@ def verify_execution_chain(receipt, *, expected_sha, expected_account, not_befor
         if risk["reason"] != ("ACTUAL_FILL_RISK_EXCEEDS_APPROVAL" if actual > approved else "WITHIN_APPROVAL"):
             return "RISK_CLASSIFICATION_MISMATCH"
         charges = ("commission_signed", "swap_signed", "fee_signed")
-        expected_net = _number(exit_["gross_profit"]) + sum(
-            _number(row[field]) for row in (entry, exit_) for field in charges
-        )
+        # Seven signed terms, each at most 18 integer and 12 fractional digits.
+        # Reserve one carry digit even when the caller uses a lower precision.
+        with localcontext(Context(prec=31)):
+            expected_net = _number(exit_["gross_profit"]) + sum(
+                _number(row[field]) for row in (entry, exit_) for field in charges
+            )
         if _number(reconciliation["net_after_costs"]) != expected_net:
             return "COST_RECONCILIATION_MISMATCH"
         return "COHERENT_EXCESS_FILL_RISK" if actual > approved else "COHERENT_OFFLINE_ONLY"

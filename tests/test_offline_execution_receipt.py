@@ -41,6 +41,16 @@ def test_complete_and_excess_risk_are_distinct():
     assert check(data) == "COHERENT_EXCESS_FILL_RISK"
 
 
+def test_reconciliation_keeps_small_charges_when_large_signed_amounts_cancel():
+    data = case()
+    data["entry"].update(commission_signed="-100000000000000000", fee_signed="-0.000000000001")
+    data["exit"].update(gross_profit="100000000000000000", commission_signed="0", fee_signed="0")
+    data["reconcile"]["net_after_costs"] = "0"
+    assert check(data) == "COST_RECONCILIATION_MISMATCH"
+    data["reconcile"]["net_after_costs"] = "-0.000000000001"
+    assert check(data) == "COHERENT_OFFLINE_ONLY"
+
+
 @pytest.mark.parametrize(("leg", "key", "value", "code"), [
     ("request", "stop_loss", "2680", "STRATEGY_LEVEL_MISMATCH"),
     ("request", "side", "SELL", "SIDE_MISMATCH"),

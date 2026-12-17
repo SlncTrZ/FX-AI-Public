@@ -61,6 +61,22 @@ def test_lab_handoff_is_complete_but_not_performance(tmp_path):
     }
 
 
+@pytest.mark.parametrize("section", [True, "  ", {"nested": [None]}, {"cost": float("nan")}])
+def test_gate_flags_cannot_override_invalid_lab_envelope(tmp_path, section):
+    identity, expected, matrix, _, _ = example(tmp_path)
+    matrix["envelope"]["cost"] = section
+    with pytest.raises(ValueError, match="STR17_ENVELOPE"):
+        check.verify(matrix, identity, expected, tmp_path)
+
+
+@pytest.mark.parametrize("modes", [check.MODE, [check.MODE, check.MODE], [check.MODE, " "]])
+def test_modes_require_a_distinct_list_not_substring_membership(tmp_path, modes):
+    identity, expected, matrix, _, _ = example(tmp_path)
+    matrix["gate"]["requested_modes"] = modes
+    with pytest.raises(ValueError, match="STR17_LAB_GATE_NOT_READY"):
+        check.verify(matrix, identity, expected, tmp_path)
+
+
 @pytest.mark.parametrize("variant", ["revision", "pin", "duplicate", "missing", "forward_only", "placeholder", "sha"])
 def test_reject_matrix_mismatch(variant, tmp_path):
     identity, expected, input_matrix, _, _ = example(tmp_path)
