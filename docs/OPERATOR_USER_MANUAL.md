@@ -119,6 +119,8 @@ Exporter chỉ đọc ghi ra `<data_dir>/runtime/candles_latest.json` cho từng
 
 - `MACRO_EVENT_BLACKOUT` chặn entry mới ở cả scan và `fresh_revalidate`. SHADOW và `missed_setups_v1` vẫn chạy; close, reconcile và watchdog không bị chặn.
 - `forex-ai-steward-agent.timer` mặc định chạy ở chế độ `SHADOW_ONLY`, mỗi 4 giờ (`00,04,08,12,16,20:15 UTC`). Timer không nằm trong allowlist của Service Health; kiểm tra lịch bằng `systemctl --user list-timers --all forex-ai-steward-agent.timer`.
+- Mở **CONFIG → FIRST RUN & SETTINGS → Steward** bằng tài khoản Owner. `DEFAULT` / `NO_CONFIG` nghĩa là chưa lưu cấu hình riêng, không có revision cần scanner xác nhận. ACK của Steward độc lập với ACK cấu hình chiến lược. Xem `Effective` để biết chế độ thực tế; số mẫu real/shadow không tự bật `ACTIVE`.
+- Dùng **View Steward history** để xem lịch sử chỉ đọc. Đổi chế độ cần xem trước và xác nhận cùng revision; nếu revision đã đổi, hãy xem trước lại. `ACTIVE` chỉ xếp hạng hoặc hạ ưu tiên về Shadow khi đủ [điều kiện vận hành](RUNTIME_POLICY_CONTRACT.md#steward-agent-v1), không cấp quyền vào lệnh hay sửa mức rủi ro.
 
 - Khi gặp `STALE_TICK`, `GAPPED_BARS`, sai lệch mapping, vị thế thiếu bảo vệ (`EXTERNAL_POSITION_UNPROTECTED`), hoặc intent ở trạng thái `SEND_STARTED`/`UNKNOWN`: **giữ nguyên hàng rào chặn mở mới**, bảo toàn bằng chứng trong journal và đối soát trực tiếp với broker trước mọi thao tác.
 - Tuyệt đối không xóa dòng trong journal, không khôi phục DB cũ lên dữ liệu đang chạy, và không tự ý gỡ khóa `KILL` khi chưa xác định nguyên nhân gốc.

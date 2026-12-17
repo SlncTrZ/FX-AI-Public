@@ -184,8 +184,22 @@ type StewardHistoryItem={at_utc:string;symbol?:string|null;strategy_id:string;re
 type StewardHistory={read_only:boolean;page:number;page_size:number;total:number;pages:number;items:StewardHistoryItem[];truncated:boolean};
 type StewardProjection={source:string;observed_at?:string;config_state:string;revision:string;requested_mode:string;applied_mode:string;scanner_ack:StewardAck;effective_mode:string;effective_label?:string;effective_reason?:string|null;advisory:{state:string;generated_at_utc:string|null;expires_at_utc:string|null;snapshot_mode:string|null;snapshot_reason?:string|null;config_revision?:string|null;expired:boolean;fenced:boolean};scope:{ranking_and_shadow_demotion_only:boolean;intervenes_positions:boolean;intervenes_risk:boolean};evidence:{state:string;label?:string;reason:string;ranking_activation_from_fixture_allowed:boolean;source_breakdown?:{real_outcomes:number;shadow_outcomes:number;advisory_buckets:number;sources_separated?:boolean}};history:StewardHistory};
 type StewardPreview={preview:true;can_apply:boolean;blockers?:string[];current_revision:string;requested_mode:string;mode:string;internal_mode:string;preview_fingerprint:string;warnings:string[];fail_safe_default:string};
-function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
+export type StewardPanelProps={owner:boolean;pollMs:number};
+const STEWARD_CONFIG_STATES:Record<string,string>={
+ DEFAULT:"DEFAULT · no saved config",
+ VALID:"SAVED CONFIG",
+ INVALID:"INVALID CONFIG",
+};
+const STEWARD_ACK_STATES:Record<string,string>={
+ NO_CONFIG:"Not applicable · no saved configuration",
+ PENDING:"PENDING · awaiting scanner acknowledgement",
+ ACKNOWLEDGED:"ACKNOWLEDGED",
+ INVALID_CONFIG:"INVALID_CONFIG · not acknowledged",
+};
+export function StewardPanel({owner,pollMs}:StewardPanelProps){
  const [projection,setProjection]=useState<StewardProjection|null>(null);
+ const [unavailable,setUnavailable]=useState(false);
+ const edited=useRef(false);
  const [page,setPage]=useState(1);
  const [historyOpen,setHistoryOpen]=useState(false);
  const historyVisible=Boolean(owner&&projection&&historyOpen);
@@ -214,16 +228,19 @@ function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
   return data as StewardProjection;
  },[page]);
  useEffect(()=>{
-  if(!owner)return;
+  if(!owner||busy)return;
   let disposed=false;
   const load=async()=>{
-   try{const data=await refresh(page);if(!disposed)setProjection(data)}
-   catch{if(!disposed)setProjection(null)}
+   try{const data=await refresh(page);if(!disposed){
+    if(!edited.current)setMode(data.requested_mode==="ACTIVE"?"ACTIVE":"SHADOW");
+    setProjection(data);setUnavailable(false);
+   }}
+   catch{if(!disposed){setUnavailable(true);setPreview(null)}}
   };
   void load();
   const timer=setInterval(()=>void load(),Math.max(5000,pollMs));
   return()=>{disposed=true;clearInterval(timer)};
- },[owner,page,pollMs,refresh]);
+ },[owner,page,pollMs,refresh,busy]);
  const request=async(body:Record<string,unknown>)=>{
   const response=await fetch("/api/owner/instance-config",{method:"POST",credentials:"same-origin",
    headers:{"Content-Type":"application/json","X-Forex-AI-Action":"operator-v1",...releaseHeaders},
@@ -240,49 +257,61 @@ function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
    const plan=await request({operation:"steward_config",preview:true,mode,revision:projection.revision});
    if(plan?.preview!==true||typeof plan?.preview_fingerprint!=="string")throw Error("INVALID_STEWARD_PREVIEW");
    setPreview(plan as StewardPreview);
-  }catch(cause){setError({cause,fallback:"Kh?ng t?o ???c b?n xem tr??c c?u h?nh Steward."})}
+  }catch(cause){setError({cause,fallback:"Could not create the Steward configuration preview."})}
   finally{setBusy(false)}
  };
  const apply=async()=>{
-  if(!owner||!projection||!preview||busy||!preview.can_apply||preview.current_revision!==projection.revision)return;
+  if(!owner||!projection||!preview||busy||unavailable||!preview.can_apply||preview.mode!==mode||preview.current_revision!==projection.revision)return;
   setBusy(true);setMessage("");setError(null);
   try{
    const result=await request({operation:"steward_config",preview:false,mode,revision:projection.revision,preview_fingerprint:preview.preview_fingerprint});
    if(result?.source!=="forex_ai_steward_control")throw Error("INVALID_STEWARD_STATE");
-   setProjection(result as StewardProjection);setPreview(null);setPage(1);
-   setMessage("?? l?u c?u h?nh Steward; scanner ACK v? hi?u l?c ???c hi?n th? ri?ng.");
-  }catch(cause){setError({cause,fallback:"Ch?a x?c minh ???c thay ??i c?u h?nh Steward."});setPreview(null)}
+   edited.current=false;setProjection(result as StewardProjection);setPreview(null);setPage(1);
+   setMessage("Steward configuration saved; scanner ACK and effective mode are shown separately.");
+  }catch(cause){setError({cause,fallback:"Could not verify the Steward configuration change."});setPreview(null)}
   finally{setBusy(false)}
  };
- if(!owner||!projection)return null;
+ if(!owner)return null;
+ if(!projection)return <p role="status">{unavailable?"Steward status unavailable. Retrying…":"Loading Steward settings…"}</p>;
  const ack=projection.scanner_ack;
  const history=projection.history;
  const breakdown=projection.evidence.source_breakdown;
- const locked=busy||!projection;
+ const locked=busy||unavailable;
  return <section className="lc-steward-panel" aria-label="Steward control and history">
-  <div className="lc-strategy-group-title">STEWARD ? {projection.config_state} ? REV {projection.revision.slice(0,12)}</div>
-  <div className="lc-strategy-detail">
-   <p>REQUESTED: {projection.requested_mode} ? APPLIED: {projection.applied_mode} ? SCANNER ACK: {ack.state} ? EFFECTIVE: {projection.effective_mode}</p>
-   <p>ACK revision: {ack.matches_revision?"kh?p":"ch?a kh?p"}{ack.revision?` ? ${ack.revision.slice(0,12)}`:""}{ack.at_utc?` ? ${ack.at_utc}`:""} ? Advisory: {projection.advisory.state}{projection.advisory.expires_at_utc?` ? h?t h?n ${projection.advisory.expires_at_utc}`:""}</p>
-   {projection.effective_reason&&<p>L? do hi?u l?c: {projection.effective_reason}</p>}
-   <p>Ph?m vi: ch? x?p h?ng/gi?m SHADOW ? kh?ng can thi?p v? th? hay r?i ro.</p>
-   <p>{projection.evidence.label||projection.evidence.state} ? {projection.evidence.reason}{breakdown?` ? real ${breakdown.real_outcomes} / shadow ${breakdown.shadow_outcomes}`:""}</p>
+  <div className="lc-setup-section-title">STEWARD · {STEWARD_CONFIG_STATES[projection.config_state]??projection.config_state}</div>
+  {unavailable&&<p role="alert">Last known state only. Changes are disabled until the next successful refresh.</p>}
+  <div className="lc-steward-content">
+   <dl className="lc-steward-status">
+    <div><dt>Requested</dt><dd>{projection.requested_mode}</dd></div>
+    <div><dt>Applied</dt><dd>{projection.applied_mode}</dd></div>
+    <div><dt>Effective</dt><dd>{projection.effective_mode}</dd></div>
+    <div><dt>Scanner ACK</dt><dd>{STEWARD_ACK_STATES[ack.state]??ack.state}</dd></div>
+   </dl>
+   {ack.state!=="NO_CONFIG"&&<p>ACK revision: {ack.matches_revision?"matches current revision":ack.revision?"does not match current revision":"awaiting scanner"}{ack.revision?` · ${ack.revision.slice(0,12)}`:""}{ack.at_utc?` · ${ack.at_utc}`:""}</p>}
+   {projection.effective_reason==="STEWARD_FAIL_SAFE_SHADOW"&&<p>Shadow is the default. No saved revision needs scanner acknowledgement.</p>}
+   <p>Steward can rank candidates or demote them to Shadow. It cannot change positions or risk limits.</p>
+   {breakdown&&<p>Scoped outcomes: <b>{breakdown.real_outcomes} real</b> · <b>{breakdown.shadow_outcomes} shadow</b>. Evidence alone does not activate Steward.</p>}
+   <details><summary>Revision, advisory and evidence</summary>
+    <p>Revision: {projection.revision.slice(0,12)} · {projection.effective_reason}</p>
+    <p>Advisory: {projection.advisory.state}{projection.advisory.expires_at_utc?` · ${projection.advisory.expired?"expired":"expires"} ${projection.advisory.expires_at_utc}`:""}</p>
+    <p>{projection.evidence.state} · {projection.evidence.reason}</p>
+   </details>
    <div className="lc-steward-actions">
-    <label>Ch? ?? Steward{" "}
-     <select aria-label="Steward mode" value={mode} onChange={event=>setMode(event.target.value==="ACTIVE"?"ACTIVE":"SHADOW")}>
+    <label>Steward mode{" "}
+     <select aria-label="Steward mode" value={mode} disabled={locked} onChange={event=>{edited.current=true;setPreview(null);setMessage("");setError(null);setMode(event.target.value==="ACTIVE"?"ACTIVE":"SHADOW")}}>
       <option value="SHADOW">SHADOW (fail-safe)</option>
       <option value="ACTIVE">ACTIVE (rank/demote only)</option>
      </select>
     </label>
     <p>ACTIVE requires FOREX_AI_STEWARD_MODE=RANKING_ACTIVE ceiling, authenticated Owner preview/CAS/apply, exact revision scanner ACK, and valid scoped real outcome evidence.</p>
-    <button type="button" disabled={locked} onClick={()=>void startPreview()}>Xem tr??c c?u h?nh Steward</button>
+    <button type="button" disabled={locked} onClick={()=>void startPreview()}>Preview Steward configuration</button>
    </div>
-   {preview&&<div className="lc-strategy-detail" role="region" aria-label="X?c nh?n c?u h?nh Steward">
-    <p>{preview.current_revision===projection.revision?"Xem tr??c":"C?u h?nh ?? ??i, c?n xem tr??c l?i"}: {preview.mode} ? {preview.internal_mode} ? rev tr??c {preview.current_revision.slice(0,12)}</p>
+   {preview&&<div className="lc-strategy-detail" role="region" aria-label="Confirm Steward configuration">
+    <p>{preview.current_revision===projection.revision?"Preview":"Configuration changed; preview again"}: {preview.mode} · {preview.internal_mode} · preview rev {preview.current_revision.slice(0,12)}</p>
     {preview.warnings.map((warning,index)=><p key={index}>{warning}</p>)}
     {(preview.blockers||[]).map((blocker,index)=><p key={blocker+index} role="alert">{blocker}</p>)}
-    <button type="button" disabled={locked||!preview.can_apply||preview.current_revision!==projection.revision} onClick={()=>void apply()}>X?c nh?n ?p d?ng Steward</button>
-    <button type="button" disabled={busy} onClick={()=>setPreview(null)}>H?y</button>
+    <button type="button" disabled={locked||!preview.can_apply||preview.current_revision!==projection.revision} onClick={()=>void apply()}>Confirm and apply Steward</button>
+    <button type="button" disabled={busy} onClick={()=>setPreview(null)}>Cancel</button>
    </div>}
    {message&&<p role="status">{message}</p>}
    {error&&<OwnerErrorNotice error={error.cause} fallback={error.fallback}/>}
@@ -296,22 +325,22 @@ function StewardPanel({owner,pollMs}:{owner:boolean;pollMs:number}){
      <button type="button" onClick={()=>setHistoryOpen(false)}>Close history</button>
     </header>
     <p>Read-only · {history.total} entries</p>
-    {history.items.length===0?<p>Ch?a c? khuy?n ngh? Steward.</p>:
+    {history.items.length===0?<p>No Steward recommendations yet.</p>:
      <table>
       <thead><tr><th>UTC</th><th>Strategy</th><th>Regime / Session</th><th>Evidence</th><th>Recommendation / Reason</th><th>Admission change</th></tr></thead>
       <tbody>{history.items.map((item,index)=><tr key={item.at_utc+"-"+item.strategy_id+"-"+index}>
        <td>{item.at_utc}</td>
-       <td>{item.symbol?item.symbol+" ? ":""}{item.strategy_id}</td>
+       <td>{item.symbol?item.symbol+" · ":""}{item.strategy_id}</td>
        <td>{item.regime} / {item.session}</td>
-       <td>{item.evidence_count} ? real {item.evidence_origin.real} / shadow {item.evidence_origin.shadow}</td>
-       <td>{item.recommendation} ? {item.reason}</td>
+       <td>{item.evidence_count} · real {item.evidence_origin.real} / shadow {item.evidence_origin.shadow}</td>
+       <td>{item.recommendation} · {item.reason}</td>
        <td>{item.admission_change}</td>
       </tr>)}</tbody>
      </table>}
     <div className="lc-steward-actions">
-     <button type="button" disabled={busy||history.page<=1} onClick={()=>setPage(Math.max(1,history.page-1))}>Trang tr??c</button>
-     <span>Trang {history.page}/{Math.max(1,history.pages)}</span>
-     <button type="button" disabled={busy||history.page>=history.pages} onClick={()=>setPage(history.page+1)}>Trang sau</button>
+     <button type="button" disabled={busy||history.page<=1} onClick={()=>setPage(Math.max(1,history.page-1))}>Previous page</button>
+     <span>Page {history.page}/{Math.max(1,history.pages)}</span>
+     <button type="button" disabled={busy||history.page>=history.pages} onClick={()=>setPage(history.page+1)}>Next page</button>
     </div>
    </dialog>
   </div>
@@ -501,7 +530,6 @@ export function StrategyControls({owner,pollMs,config,readiness}:{owner:boolean;
      </div>
     </section>}
    {SHOW_PORTFOLIO_BANNER&&<PortfolioComplianceBanner pollMs={pollMs}/>}
-   <StewardPanel owner={owner} pollMs={pollMs}/>
    {rankError&&<OwnerErrorNotice error={rankError.cause} fallback="Không tải được bảng xếp hạng chiến lược."/>}
    {stateError&&<OwnerErrorNotice error={stateError.cause} fallback="Không đọc được trạng thái chiến lược; các nút điều khiển đang tạm khóa."/>}
    {error&&<OwnerErrorNotice error={error.cause} fallback={error.fallback}/>}

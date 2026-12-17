@@ -264,6 +264,18 @@
 .lc-setup-root button:not(.lc-setup-help):not(.lc-setup-confirm-submit):hover:not(:disabled){background:#143649;border-color:#53d7e2}
 .lc-setup-root button:disabled{opacity:.42;cursor:not-allowed}
 .lc-setup-worktabs{gap:8px}
+#setup-steward,.lc-steward-panel{min-width:0;overflow-wrap:anywhere}
+.lc-steward-content{font-size:12px;line-height:1.55;color:#afc6d1}
+.lc-steward-status{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px;margin:14px 0;padding:12px 0;border-block:1px solid #294555}
+.lc-steward-status dt{color:#92aab9;text-transform:uppercase;letter-spacing:.08em;font-size:10px}
+.lc-steward-status dd{margin:4px 0 0;color:#e4f4fa;font-weight:650}
+.lc-steward-status div:nth-child(3) dd,.lc-steward-content summary{color:#62d7da}
+.lc-steward-content summary{cursor:pointer}
+.lc-steward-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.lc-steward-actions p{order:3;flex-basis:100%;margin:0;color:#9ab5c3}
+.lc-steward-actions select{background:#0a1b26;color:#e8fcfd;border:1px solid #35586b;border-radius:6px;padding:7px;max-width:100%}
+.lc-steward-history table{width:100%;text-align:left;border-collapse:collapse;overflow-wrap:anywhere}
+.lc-steward-history th,.lc-steward-history td{padding:8px;border-bottom:1px solid #294555}
 .lc-setup-worktabs button{min-height:36px;padding:7px 14px;border:1px solid #2b4a5b;border-radius:8px;background:#0a1b26;color:#9fc0ce;font-weight:700}
 .lc-setup-worktabs button[aria-selected=true]{border-color:#54d4dd;background:#133b46;color:#e8fcfd;box-shadow:0 0 0 1px rgba(84,212,221,.2)}
 .lc-setup-section-title{font-size:11px;color:#7be5ed;letter-spacing:.05em}

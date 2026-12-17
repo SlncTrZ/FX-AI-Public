@@ -4,6 +4,13 @@ import {readFileSync} from 'node:fs';
 
 const controls = readFileSync(new URL('../src/StrategyControls.tsx', import.meta.url), 'utf8');
 const types = readFileSync(new URL('../src/types.ts', import.meta.url), 'utf8');
+const setup = readFileSync(new URL('../src/SetupConsole.tsx', import.meta.url), 'utf8');
+
+test('First Run & Settings owns the only Steward control panel', () => {
+  assert.match(setup, /<StewardPanel owner=\{owner\}/);
+  assert.doesNotMatch(controls, /<StewardPanel owner=/);
+  assert.doesNotMatch(controls, /STEWARD \?|ch\?a kh\?p|tr\?\?c|L\? do|Ph\?m vi|\uFFFD/);
+});
 
 test('Steward operator surface supports SHADOW and gated ACTIVE preview/apply', () => {
   assert.match(controls, /useState<"SHADOW"\|"ACTIVE">\("SHADOW"\)/);

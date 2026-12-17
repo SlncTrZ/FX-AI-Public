@@ -8,8 +8,9 @@ import type {LevelBand,LevelBandDraft} from "./LevelBandsEditor";
 import {beginSwitchOperation,completeSwitchOperation,normalizeSwitchMapping,readPendingSwitch} from "./switch-operation";
 import type {PendingSwitch} from "./switch-operation";
 import {useDialogFocus} from "./dialog-focus";
+import {StewardPanel} from "./StrategyControls";
 
-type WorkTab="trading"|"infra";
+type WorkTab="trading"|"infra"|"steward";
 type SectionKey="risk"|"decision"|"notifications"|"level";
 type PublicValue=string|number|boolean|null|LevelBand[];
 type SectionData={
@@ -160,7 +161,7 @@ const LEVEL_VALIDATION=new Map([
 ]);
 const surface:React.CSSProperties={background:"#0b131c",border:"1px solid rgba(0,242,254,.15)",borderRadius:"6px",padding:"12px"};
 const muted:React.CSSProperties={color:"#94adbf",fontSize:"11px",lineHeight:1.55};
-export function SetupConsole({owner}:{owner:boolean}){
+export function SetupConsole({owner,pollMs=10000}:{owner:boolean;pollMs?:number}){
  const [workTab,setWorkTab]=useState<WorkTab>("trading");
  const [snapshot,setSnapshot]=useState<SetupSnapshot|null>(null);
  const [services,setServices]=useState<RuntimeServiceSnapshot|null>(null);
@@ -578,10 +579,21 @@ export function SetupConsole({owner}:{owner:boolean}){
   ["BROKER",snapshot?.readiness.broker],["TRADING",snapshot?.readiness.trading],
  ];
  return <div className="lc-setup-root" style={{color:"#d8e9f2"}} role="region" aria-label="First-run setup and settings">
-  <div className="lc-setup-tabs lc-setup-worktabs" role="tablist" aria-label="First Run and Settings navigation" onKeyDown={e=>{if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();setWorkTab(t=>t==="trading"?"infra":"trading");}}}>
+  <div className="lc-setup-tabs lc-setup-worktabs" role="tablist" aria-label="First Run and Settings navigation" onKeyDown={e=>{
+   const tabs=Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+   const index=tabs.indexOf(e.target as HTMLButtonElement);
+   if(index<0||!["ArrowRight","ArrowLeft","Home","End"].includes(e.key))return;
+   e.preventDefault();
+   const next=e.key==="Home"?0:e.key==="End"?tabs.length-1:(index+(e.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length;
+   tabs[next].focus();tabs[next].click();
+  }}>
    <button type="button" role="tab" aria-selected={workTab==="trading"} onClick={()=>setWorkTab("trading")}>Cài đặt giao dịch &amp; thông báo</button>
    <button type="button" role="tab" aria-selected={workTab==="infra"} onClick={()=>setWorkTab("infra")}>Hạ tầng &amp; vận hành</button>
+   <button type="button" id="setup-steward-tab" role="tab" aria-selected={workTab==="steward"} aria-controls="setup-steward" onClick={()=>setWorkTab("steward")}>Steward</button>
   </div>
+  {workTab==="steward"&&<div role="tabpanel" id="setup-steward" aria-labelledby="setup-steward-tab" style={surface}>
+   <StewardPanel owner={owner} pollMs={pollMs}/>
+  </div>}
   {workTab==="infra"&&<>
   <section style={surface} className="lc-setup-status">
    <strong className="lc-setup-section-title">SYSTEM STATUS</strong>

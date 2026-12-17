@@ -296,7 +296,7 @@ function ConfigDialog({onClose, onResetComplete, status, readiness, owner, confi
   {tab === "strategies" ? (
    <div className="lc-config-strategies"><StrategyControls owner={owner} pollMs={config.layout.strategyPollMs} config={config} readiness={readiness}/></div>
   ) : tab === "setup" ? (
-   <SetupConsole owner={owner}/>
+   <SetupConsole owner={owner} pollMs={config.layout.strategyPollMs}/>
   ) : tab === "equity" ? (
     <><EquityCurveAndTrades
       refreshRevision={equityRefresh}

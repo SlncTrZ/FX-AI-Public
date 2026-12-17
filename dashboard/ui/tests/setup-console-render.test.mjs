@@ -61,6 +61,13 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   await page.route('**/api/owner/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;
    calls.push({path,method:req.method(),body:req.postDataJSON?.()??null});
+   if(path==='/api/owner/steward-config')return route.fulfill({json:{
+    source:'forex_ai_steward_control',revision:'f7d57b3ba8b6',config_state:'DEFAULT',
+    requested_mode:'SHADOW',applied_mode:'SHADOW',effective_mode:'SHADOW_ONLY',effective_reason:'STEWARD_FAIL_SAFE_SHADOW',
+    scanner_ack:{state:'NO_CONFIG',matches_revision:false,revision:null},advisory:{state:'SHADOW_ONLY'},
+    evidence:{state:'VALID_SCOPED_REAL_EVIDENCE',source_breakdown:{real_outcomes:52,shadow_outcomes:34}},
+    history:{items:[],total:0,page:1,pages:1}
+   }});
     if(path==='/api/owner/setup')return failSetupReadback
      ?route.fulfill({status:503,json:{error:'READ_UNAVAILABLE'}}):route.fulfill({json:snapshot});
    if(path==='/api/owner/mt5-preview')return route.fulfill({json:{
@@ -85,6 +92,16 @@ test('first-run Owner UI sends CAS changes and supports explicit MT5 login witho
   });
   await page.goto(server.resolvedUrls.local[0]+'setup-v2-fixture');
   await page.getByRole('region',{name:'First-run setup and settings'}).waitFor();
+  const steward=page.getByRole('tab',{name:'Steward',exact:true});
+  await steward.click();
+  const stewardPanel=page.getByRole('tabpanel',{name:'Steward'});
+  await stewardPanel.getByText(/No saved revision needs scanner acknowledgement/).waitFor();
+  assert.match(await stewardPanel.textContent(),/52 real.*34 shadow/);
+  assert.doesNotMatch(await stewardPanel.textContent(),/does not match current revision|\?|\uFFFD/);
+  assert.equal(await stewardPanel.getByRole('combobox',{name:'Steward mode'}).inputValue(),'SHADOW');
+  assert.equal(calls.some(c=>c.path==='/api/owner/instance-config'),false);
+  await steward.focus();await page.keyboard.press('ArrowLeft');
+  assert.equal(await stewardPanel.count(),0);
   await page.getByRole('tab',{name:'Hạ tầng & vận hành'}).click();
   const serviceSection=page.locator('.lc-setup-services');
   await serviceSection.getByText('1/2 active').waitFor();

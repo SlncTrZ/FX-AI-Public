@@ -68,6 +68,9 @@ try{
   await route.fulfill({response,json:{...(await response.json()),history}});
  });
  await openConfig(page);
+ assert.equal(await page.getByRole('button',{name:'View Steward history'}).count(),0);
+ await page.getByRole('button',{name:'FIRST RUN & SETTINGS'}).click();
+ await page.getByRole('tab',{name:'Steward',exact:true}).click();
  const historyOpener=page.getByRole("button",{name:"View Steward history"});
  const historyPanel=page.getByRole("dialog",{name:"Steward history"});
  await historyOpener.focus();
@@ -78,7 +81,7 @@ try{
  assert.equal(await historyClose.evaluate(node=>node===document.activeElement),true);
  assert.equal(await historyPanel.getByRole("combobox").count(),0);
  await historyPanel.getByText(/history-fixture-1/).waitFor();
- await historyPanel.getByRole("button",{name:"Trang sau"}).click();
+ await historyPanel.getByRole("button",{name:"Next page"}).click();
  await historyPanel.getByText(/history-fixture-2/).waitFor();
  await page.keyboard.press("Escape");
  await historyPanel.waitFor({state:"hidden"});
@@ -91,6 +94,8 @@ try{
  assert.ok(historyRequests.length>=2);
  assert.deepEqual([...new Set(historyRequests)],["GET"]);
  evidence.checks.push("Steward dialog opens with keyboard, keeps history read-only and paged, closes with Escape or button, returns focus");
+ await page.getByRole('button',{name:'STRATEGIES',exact:true}).click();
+ await page.locator('.lc-strategy-card').first().waitFor();
  const modes=await (await page.request.get(base+"/fixture/modes")).json();
  const expectedCards=Object.keys(modes).length;
  assert.ok(expectedCards>=3,"fixture must expose the bundled catalog: "+expectedCards);
