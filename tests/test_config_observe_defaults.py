@@ -93,7 +93,9 @@ def test_bundled_execution_stays_disabled():
 # Re-seal gold package exit geometry; original presets and modes are retained.
 # Long Breakout and VWAP declare package-owned virtual position management.
 # 2026-12-18: remove the five proven losing/overfit strategies from both copies.
-STRATEGY_YAML_SHA256 = "972e334b03efe46c811afc3f08813ee28ca2abc938215bde04e1a1045cfb7fc7"
+# 2026-12-18: remove the three EURUSD strategies that failed 10-generation LAB
+# evolution (2023-2025, 0/10 passed PF >= 1.20) from both copies.
+STRATEGY_YAML_SHA256 = "b473dd5e0a9c5546ec711670811a6f68eb52936054b03d7f2b45a3a2a1fe99f7"
 
 
 def test_strategy_bindings_are_byte_identical():
