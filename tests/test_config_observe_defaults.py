@@ -92,7 +92,8 @@ def test_bundled_execution_stays_disabled():
 # 2026-12-16: add the reviewed Fortress and RangeSweep M15 presets in SHADOW.
 # Re-seal gold package exit geometry; original presets and modes are retained.
 # Long Breakout and VWAP declare package-owned virtual position management.
-STRATEGY_YAML_SHA256 = "c007fd2d192e74bfc3942a444f4cc67f87040849cf7a5dfb6b1134f4d272ecf8"
+# 2026-12-18: remove the five proven losing/overfit strategies from both copies.
+STRATEGY_YAML_SHA256 = "972e334b03efe46c811afc3f08813ee28ca2abc938215bde04e1a1045cfb7fc7"
 
 
 def test_strategy_bindings_are_byte_identical():
