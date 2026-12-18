@@ -46,6 +46,7 @@ _REQUIRED_INSTANCE_FIELDS: frozenset[str] = frozenset({
 })
 _ALL_INSTANCE_FIELDS: frozenset[str] = frozenset({
     "strategy_type", "version", "package_fingerprint", "run_mode", "symbols", "parameters", "operating_profile",
+    "allowed_regimes", "auto_trade_eligible",
 })
 _INSTANCE_FIELDS = _REQUIRED_INSTANCE_FIELDS
 _LIFECYCLE_STATES = ("PAUSED", "DRAINING", "RETIRED")
@@ -67,11 +68,15 @@ class StrategySpec:
 
     run_mode: RunMode
     config: StrategyConfig
+    allowed_regimes: tuple[str, ...] = ()
+    auto_trade_eligible: bool = False
 
     def __init__(
         self,
         run_mode: RunMode | str | None = None,
         config: StrategyConfig | None = None,
+        allowed_regimes: tuple[str, ...] | list[str] | None = (),
+        auto_trade_eligible: bool = False,
     ) -> None:
         if config is None:
             raise ValueError("config is required")
@@ -84,8 +89,20 @@ class StrategySpec:
                 mode = RunMode(run_mode)
             except ValueError as exc:
                 raise ValueError(f"invalid run_mode: {run_mode}") from exc
+        if allowed_regimes is None:
+            regimes: tuple[str, ...] = ()
+        elif isinstance(allowed_regimes, (list, tuple)) and all(
+            isinstance(item, str) and bool(item.strip()) for item in allowed_regimes
+        ):
+            regimes = tuple(allowed_regimes)
+        else:
+            raise ValueError("invalid allowed_regimes")
+        if type(auto_trade_eligible) is not bool:
+            raise ValueError("invalid auto_trade_eligible")
         object.__setattr__(self, "run_mode", mode)
         object.__setattr__(self, "config", config)
+        object.__setattr__(self, "allowed_regimes", regimes)
+        object.__setattr__(self, "auto_trade_eligible", auto_trade_eligible)
 
     @property
     def enabled(self) -> bool:
@@ -333,6 +350,26 @@ def _compile_pinned_packages(
         if not isinstance(raw_mode, str) or raw_mode not in {RunMode.SHADOW.value, RunMode.TRADE.value}:
             raise ValueError("PACKAGE_RUN_MODE_INVALID")
         run_mode = RunMode(raw_mode)
+        if "allowed_regimes" in item:
+            raw_allowed_regimes = item["allowed_regimes"]
+            if (
+                not isinstance(raw_allowed_regimes, (list, tuple))
+                or any(
+                    not isinstance(regime, str) or not regime.strip()
+                    for regime in raw_allowed_regimes
+                )
+            ):
+                raise ValueError("PACKAGE_ALLOWED_REGIMES_INVALID")
+            allowed_regimes = tuple(raw_allowed_regimes)
+        else:
+            allowed_regimes = ()
+        if "auto_trade_eligible" in item:
+            raw_auto_trade_eligible = item["auto_trade_eligible"]
+            if type(raw_auto_trade_eligible) is not bool:
+                raise ValueError("PACKAGE_AUTO_TRADE_ELIGIBLE_INVALID")
+            auto_trade_eligible = raw_auto_trade_eligible
+        else:
+            auto_trade_eligible = False
         package = REGISTRY.registered_package(sid)
         if package is None:
             raise ValueError("PACKAGE_NOT_REGISTERED")
@@ -358,7 +395,12 @@ def _compile_pinned_packages(
             REGISTRY.bound_package(config)
         except StrategyRegistryError as exc:
             raise ValueError(str(exc)) from exc
-        spec = StrategySpec(run_mode=run_mode, config=config)
+        spec = StrategySpec(
+            run_mode=run_mode,
+            config=config,
+            allowed_regimes=allowed_regimes,
+            auto_trade_eligible=auto_trade_eligible,
+        )
         state = states.get(instance_id)
         if (sid in retired) != (state == "RETIRED"):
             raise ValueError("PACKAGE_RETIRED_INSTANCE_CONFLICT")
@@ -371,6 +413,10 @@ def _compile_pinned_packages(
         if "operating_profile" in item and item["operating_profile"]:
             entry["operating_profile"] = dict(item["operating_profile"])
             operating_profiles[instance_id] = dict(item["operating_profile"])
+        if "allowed_regimes" in item:
+            entry["allowed_regimes"] = list(allowed_regimes)
+        if "auto_trade_eligible" in item:
+            entry["auto_trade_eligible"] = auto_trade_eligible
         if state is None:
             compiled[instance_id] = spec
             canonical["strategies"][instance_id] = entry

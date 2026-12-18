@@ -19,6 +19,11 @@ from typing import Any, Callable
 
 from forex_ai.risk.tiered_compound import resolve_level_baseline
 from forex_ai.advisory.models import Advisory
+from forex_ai.advisory.regime_auto_mode import (
+    RegimeHysteresisState,
+    advance_regime_hysteresis,
+    evaluate_auto_run_mode,
+)
 from forex_ai.advisory.regime_router import RegimeDecision
 from forex_ai.advisory.confluence_scoring import ConfluenceDecision
 from forex_ai.advisory.ai_gate import evaluate_ai_admission_gate, load_fresh_macro_bias
@@ -128,6 +133,8 @@ class StrategyBinding:
     operating_profile: dict[str, Any] | None = None
     applied_revision: str | None = None
     exit_planner: Callable[..., tuple[str, Decimal | None, str]] | None = None
+    allowed_regimes: tuple[str, ...] = ()
+    auto_trade_eligible: bool = False
 
     @property
     def can_trade(self) -> bool:
@@ -194,6 +201,9 @@ class IntegratedDecision:
     config_fingerprint: str | None = None
     arbitration: ArbitrationDecision | None = None
     reservation_id: str | None = None
+    effective_run_mode: str | None = None
+    auto_mode_reason: str | None = None
+    close_open_positions: bool = False
 
     @property
     def executable(self) -> bool:
@@ -259,6 +269,8 @@ def production_strategy_bindings(snapshot: StrategyConfigSnapshot) -> tuple[Stra
             run_mode=spec.run_mode,
             operating_profile=snapshot.operating_profile_for(instance_id),
             applied_revision=snapshot.fingerprint,
+            allowed_regimes=spec.allowed_regimes,
+            auto_trade_eligible=spec.auto_trade_eligible,
         ))
     return tuple(bindings)
 
@@ -532,6 +544,9 @@ class DecisionOrchestrator:
         priority_adjustment_for: Callable[[StrategyBinding, StrategyResult, ConfluenceDecision | None], Decimal] | None = None,
         shadow_directive_for: Callable[[StrategyBinding], str | None] | None = None,
         steward_generation_check: Callable[[], bool] | None = None,
+        auto_regime_mode_enabled: bool = False,
+        regime_hysteresis_states: dict[str, RegimeHysteresisState] | None = None,
+        macro_veto: bool = False,
     ) -> tuple[IntegratedDecision, ...]:
         now = now_utc.astimezone(timezone.utc)
         if not (market.symbol == contract.symbol == tick.symbol):
@@ -624,6 +639,29 @@ class DecisionOrchestrator:
         base_risk_context = risk_context
 
         from forex_ai.strategy.certificates import entry_certificate_status
+        hysteresis_states = regime_hysteresis_states
+        if auto_regime_mode_enabled and hysteresis_states is None:
+            hysteresis_states = {}
+        auto_mode_reason_by_idx: dict[int, str | None] = {}
+        auto_effective_mode_by_idx: dict[int, str | None] = {}
+        observed_regime = (
+            regime_decision.regime
+            if regime_decision is not None and isinstance(regime_decision.regime, str) and regime_decision.regime
+            else "DATA_UNAVAILABLE"
+        )
+        if (
+            auto_regime_mode_enabled
+            and hysteresis_states is not None
+            and any(
+                binding.allowed_regimes
+                and binding.run_mode in (RunMode.TRADE, RunMode.SHADOW)
+                for binding in eligible_bindings
+            )
+        ):
+            state = hysteresis_states.get(market.symbol)
+            if state is None:
+                state = RegimeHysteresisState(observed_regime, None, 0)
+            hysteresis_states[market.symbol] = advance_regime_hysteresis(state, observed_regime)
         for idx, binding in enumerate(eligible_bindings):
             certificate_reason = None
             if binding.can_trade:
@@ -631,6 +669,43 @@ class DecisionOrchestrator:
                     now_utc=now).reason
                 if certificate_reason:
                     binding = replace(binding, run_mode=RunMode.SHADOW)
+            auto_mode_reason: str | None = None
+            if (
+                auto_regime_mode_enabled
+                and binding.allowed_regimes
+                and binding.run_mode in (RunMode.TRADE, RunMode.SHADOW)
+                and hysteresis_states is not None
+            ):
+                state = hysteresis_states.get(market.symbol)
+                if state is None:
+                    state = RegimeHysteresisState(observed_regime, None, 0)
+                    hysteresis_states[market.symbol] = state
+                auto_decision = evaluate_auto_run_mode(
+                    strategy_id=binding.config.version.strategy_id,
+                    current_mode=binding.run_mode.value,
+                    active_regime=state.active_regime,
+                    detailed_regime=(
+                        regime_decision.detailed_regime if regime_decision is not None else None
+                    ),
+                    allowed_regimes=frozenset(binding.allowed_regimes),
+                    auto_trade_eligible=binding.auto_trade_eligible,
+                    macro_veto=macro_veto,
+                )
+                auto_mode_reason = auto_decision.reason_code
+                if auto_decision.target_mode == "trade":
+                    if binding.run_mode is not RunMode.TRADE:
+                        promote_reason = entry_certificate_status(
+                            binding.config, db_path=self.db_path, now_utc=now
+                        ).reason
+                        if promote_reason is None and binding.auto_trade_eligible:
+                            binding = replace(binding, run_mode=RunMode.TRADE)
+                        else:
+                            binding = replace(binding, run_mode=RunMode.SHADOW)
+                else:
+                    binding = replace(binding, run_mode=RunMode.SHADOW)
+            if auto_mode_reason is not None:
+                auto_mode_reason_by_idx[idx] = auto_mode_reason
+                auto_effective_mode_by_idx[idx] = binding.run_mode.value
             steward_reason = shadow_directive_for(binding) if shadow_directive_for and binding.can_trade else None
             instance_id = binding.config.resolved_instance_id
             cfg_fp = binding.config.fingerprint
@@ -863,6 +938,8 @@ class DecisionOrchestrator:
                 steward_reason = None
             if steward_reason is not None:
                 binding = replace(binding, run_mode=RunMode.SHADOW)
+                if idx in auto_effective_mode_by_idx:
+                    auto_effective_mode_by_idx[idx] = binding.run_mode.value
             persist_scan_record(
                 self.db_path,
                 scan_id=scan_id,
@@ -1664,6 +1741,14 @@ class DecisionOrchestrator:
                         reason=risk_result.reason_codes[0] if risk_result.reason_codes else "REJECTED_RESERVATION",
                     )
 
-        ordered_decisions = tuple(decisions_by_idx[i] for i in range(len(eligible_bindings)))
+        ordered_decisions = tuple(
+            replace(
+                decisions_by_idx[i],
+                effective_run_mode=auto_effective_mode_by_idx.get(i),
+                auto_mode_reason=auto_mode_reason_by_idx.get(i),
+                close_open_positions=False,
+            )
+            for i in range(len(eligible_bindings))
+        )
         self.last_paired_decisions = tuple(zip(ordered_decisions, eligible_bindings))
         return ordered_decisions

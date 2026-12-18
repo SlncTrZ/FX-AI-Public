@@ -40,12 +40,18 @@ from forex_ai.runtime.ops import assess_runtime_health
 from forex_ai.runtime.resilience import MT5ResyncCoordinator
 from forex_ai.runtime.risk_context import RiskContext, build_risk_context
 from forex_ai.runtime.cashflow_drawdown import CashflowReconciliationPending
+from forex_ai.advisory.regime_auto_mode import RegimeHysteresisState
 from forex_ai.strategy.config import RunMode, load_strategy_snapshot, required_raw_bars
 from forex_ai.strategy.history_planner import compute_history_requirements
 
 UTC = timezone.utc
 D = Decimal
 enforce_ai_gate = os.getenv("FOREX_AI_ENFORCE_AI_GATE", "1").strip() != "0"
+_REGIME_HYSTERESIS_STATES: dict[str, RegimeHysteresisState] = {}
+
+
+def _auto_regime_mode_enabled() -> bool:
+    return os.getenv("FOREX_AI_AUTO_REGIME_MODE", "0").strip() == "1"
 
 
 def _already_scanned(db_path, scan_key: str) -> bool:
@@ -77,7 +83,18 @@ def _safety_with_account_binding(outcome):
 _paired_eligible_decisions = paired_eligible_decisions
 
 
-def _scan_symbol(*, client: MT5Client, cfg, outcome, base_symbol: str, orchestrator: DecisionOrchestrator, constants: dict, sync_latency_ms: int = 0) -> list[dict]:
+def _scan_symbol(
+    *,
+    client: MT5Client,
+    cfg,
+    outcome,
+    base_symbol: str,
+    orchestrator: DecisionOrchestrator,
+    constants: dict,
+    sync_latency_ms: int = 0,
+    auto_regime_mode_enabled: bool = False,
+    regime_hysteresis_states: dict[str, RegimeHysteresisState] | None = None,
+) -> list[dict]:
     started = perf_counter()
     market = outcome.markets[base_symbol]
     actual = outcome.symbol_mapping[base_symbol]
@@ -175,6 +192,9 @@ def _scan_symbol(*, client: MT5Client, cfg, outcome, base_symbol: str, orchestra
         deterministic_gate_ok=calendar_reason is None and entry_window_open and risk_block is None,
         deterministic_gate_reason=calendar_reason or risk_block or "WEEKEND_ENTRY_CUTOFF",
         regime_decision=regime,
+        auto_regime_mode_enabled=auto_regime_mode_enabled,
+        regime_hysteresis_states=regime_hysteresis_states,
+        macro_veto=bool(blackout is not None or calendar_reason == "MACRO_EVENT_BLACKOUT"),
         priority_adjustment_for=priority_hook,
         shadow_directive_for=shadow_hook,
         steward_generation_check=(
@@ -412,6 +432,8 @@ def main() -> int:
                 base_symbol=base_symbol, orchestrator=orchestrator,
                 constants=client.constants(),
                 sync_latency_ms=sync_latency_ms,
+                auto_regime_mode_enabled=_auto_regime_mode_enabled(),
+                regime_hysteresis_states=_REGIME_HYSTERESIS_STATES,
             )
             output.append({"base_symbol": base_symbol, "status": "scanned", "sync_latency_ms": sync_latency_ms, "production_v1": v1})
         except CashflowReconciliationPending as exc:
