@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import re
 import sys
@@ -44,6 +45,7 @@ from forex_ai.strategy.history_planner import compute_history_requirements
 
 UTC = timezone.utc
 D = Decimal
+enforce_ai_gate = os.getenv("FOREX_AI_ENFORCE_AI_GATE", "1").strip() != "0"
 
 
 def _already_scanned(db_path, scan_key: str) -> bool:
@@ -234,10 +236,10 @@ def _scan_symbol(*, client: MT5Client, cfg, outcome, base_symbol: str, orchestra
             "opportunity_id": arb_dec.opportunity_id if arb_dec is not None else (candidate.opportunity_key if candidate is not None else None),
             "regime": regime.regime,
             "regime_reason": regime.reason_code,
-            "regime_diagnostic_only": True,
+            "regime_diagnostic_only": not enforce_ai_gate,
             "confluence_score": decision.confluence.score if decision.confluence else None,
             "confluence_reason": decision.confluence.reason_code if decision.confluence else None,
-            "confluence_diagnostic_only": True,
+            "confluence_diagnostic_only": not enforce_ai_gate,
             "regime_feature_fingerprint": regime.feature_fingerprint,
             "regime_model_fingerprint": regime.model_fingerprint,
             "risk_reason_codes": list(decision.risk_result.reason_codes) if decision.risk_result is not None else [],
@@ -271,7 +273,7 @@ def _scan_symbol(*, client: MT5Client, cfg, outcome, base_symbol: str, orchestra
             "risk_reason_codes": payload["risk_reason_codes"],
             "regime": regime.regime,
             "regime_reason": regime.reason_code,
-            "regime_diagnostic_only": True,
+            "regime_diagnostic_only": not enforce_ai_gate,
             "confluence_score": decision.confluence.score if decision.confluence else None,
         })
 
@@ -362,6 +364,7 @@ def main() -> int:
         ),
         inactive_shadow_configs=tuple(record.spec.config for record in strategy_snapshot.inactive_instances.values()),
         initial_sizing_headroom=Decimal("0.90"),
+        enforce_ai_admission_gate=enforce_ai_gate,
     )
     if strategy_snapshot.loaded_from_last_good:
         log_audit_event(

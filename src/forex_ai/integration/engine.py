@@ -21,6 +21,7 @@ from forex_ai.risk.tiered_compound import resolve_level_baseline
 from forex_ai.advisory.models import Advisory
 from forex_ai.advisory.regime_router import RegimeDecision
 from forex_ai.advisory.confluence_scoring import ConfluenceDecision
+from forex_ai.advisory.ai_gate import evaluate_ai_admission_gate, load_fresh_macro_bias
 from forex_ai.mt5.contracts import AccountSnapshot, SafetySnapshot, SymbolContract, TickSnapshot
 from forex_ai.risk.broker_engine import apply_fixed_volume, BrokerAwareRiskEngine, BrokerRiskResult, MarginCalculator, ProfitCalculator, RiskContext
 from forex_ai.risk.candidate_priority import (
@@ -340,11 +341,13 @@ class DecisionOrchestrator:
         risk_profile_for_symbol: Callable[..., RiskProfile] | None = None,
         inactive_shadow_configs: tuple[StrategyConfig, ...] | None = None,
         initial_sizing_headroom: Decimal = Decimal("1"),
+        enforce_ai_admission_gate: bool = False,
     ):
         self.db_path = db_path
         self.risk_profile = risk_profile
         self.risk_profile_for_symbol = risk_profile_for_symbol
         self.initial_sizing_headroom = initial_sizing_headroom
+        self.enforce_ai_admission_gate = enforce_ai_admission_gate
         # None binds the bundled package config; an explicit catalog is authoritative.
         self.strategies = (production_strategy_bindings(bundled_strategy_snapshot())
                            if strategies is None else strategies)
@@ -1127,12 +1130,41 @@ class DecisionOrchestrator:
                 if confluence.candidate_id != candidate.candidate_id:
                     raise ValueError("confluence candidate mismatch")
 
+            gate = None
+            if self.enforce_ai_admission_gate:
+                mb_dir, mb_conf = load_fresh_macro_bias(self.db_path, canonical_symbol, now)
+                gate = evaluate_ai_admission_gate(
+                    strategy_id=binding.config.version.strategy_id,
+                    side=candidate.side,
+                    symbol=canonical_symbol,
+                    regime=regime_decision,
+                    confluence=confluence,
+                    evidence_codes=tuple(strategy_result.evidence.reason_codes),
+                    macro_bias_direction=mb_dir,
+                    macro_bias_confidence=mb_conf,
+                )
+                if not gate.allowed:
+                    decisions_by_idx[idx] = IntegratedDecision(
+                        strategy_result=strategy_result,
+                        advisory=advisory,
+                        risk_result=None,
+                        blocked_reasons=gate.reason_codes,
+                        confluence=confluence,
+                        instance_id=instance_id,
+                        strategy_id=canonical_sid,
+                        config_fingerprint=cfg_fp,
+                    )
+                    continue
+
             multiplier = Decimal("1")
             effective_profile = profile
             # Resolve applied Owner finance before broker-aware sizing; Alpha
             # geometry and the immutable package preset are unchanged.
             risk_input = _binding_candidate_input(binding, candidate, account=account,
                 profile=effective_profile, now=now, contract=contract)
+            headroom = self.initial_sizing_headroom if binding.run_mode.value == "trade" else Decimal("1")
+            if gate is not None and gate.risk_multiplier < Decimal("1"):
+                headroom *= gate.risk_multiplier
             risk_result = BrokerAwareRiskEngine(effective_profile).evaluate(
                 risk_input,
                 account=account,
@@ -1144,7 +1176,7 @@ class DecisionOrchestrator:
                 calc_margin=calc_margin,
                 now_utc=now,
                 run_mode=binding.run_mode.value,
-                initial_sizing_headroom=self.initial_sizing_headroom if binding.run_mode.value == "trade" else Decimal("1"),
+                initial_sizing_headroom=headroom,
             )
             fixed_lot_raw = (
                 str(binding.config.parameters["fixed_lot"])

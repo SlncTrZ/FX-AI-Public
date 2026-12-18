@@ -194,9 +194,11 @@ class ShadowSimulator:
                  instance_id: str | None = None, config_fingerprint: str | None = None,
                  decision_timeframe: str | None = None, calc_profit: Any = None,
                  strategy_id: str | None = None,
-                 exit_planner: Callable[..., tuple[str, Decimal | None, str]] | None = None) -> None:
+                 exit_planner: Callable[..., tuple[str, Decimal | None, str]] | None = None,
+                 conservative_fee_per_lot: Decimal | None = None) -> None:
         self.db_path = db_path
         self.calc_profit = calc_profit
+        self.conservative_fee_per_lot = conservative_fee_per_lot
         scope = (account_fingerprint, instance_id, config_fingerprint, decision_timeframe)
         if any(scope) and not all(scope):
             raise ValueError("SHADOW_SCOPE_INCOMPLETE")
@@ -507,9 +509,14 @@ class ShadowSimulator:
             if status is not None and close_price is not None:
                 gross = self._gross_profit(side=side, symbol=symbol, volume=volume, entry=entry,
                                            exit_price=close_price, partial_legs=partial_legs)
+                net: float | None = None
+                if gross is not None and self.conservative_fee_per_lot is not None:
+                    fee_val = float(self.conservative_fee_per_lot * Decimal(str(volume)))
+                    cand_net = gross - fee_val
+                    net = cand_net if math.isfinite(cand_net) else None
                 resolved.append(VirtualTrade(cid, r["instance_id"], r["strategy_id"], symbol, side, entry, sl, tp,
                                              volume, status, r["opened_at_utc"], expires_at, now_iso,
-                                             close_price, gross, None, r["config_fingerprint"]))
+                                             close_price, gross, net, r["config_fingerprint"]))
 
         if not (fills or resolved or adjustments or advance_watermark):
             return []
@@ -532,12 +539,12 @@ class ShadowSimulator:
             for trade in resolved:
                 if self.scope_id:
                     con.execute("UPDATE shadow_simulated_trades_v1 SET status=?, closed_at_utc=?, close_price=?, "
-                                "pnl_gross=?, pnl_net=NULL WHERE candidate_id=? AND status='OPEN' AND scope_id=?",
-                                (trade.status, now_iso, trade.close_price, trade.pnl_gross, trade.candidate_id, self.scope_id))
+                                "pnl_gross=?, pnl_net=? WHERE candidate_id=? AND status='OPEN' AND scope_id=?",
+                                (trade.status, now_iso, trade.close_price, trade.pnl_gross, trade.pnl_net, trade.candidate_id, self.scope_id))
                 else:
                     con.execute("UPDATE shadow_trades_v3 SET status=?, closed_at_utc=?, close_price=?, "
-                                "pnl_gross=?, pnl_net=NULL WHERE candidate_id=? AND status='OPEN'",
-                                (trade.status, now_iso, trade.close_price, trade.pnl_gross, trade.candidate_id))
+                                "pnl_gross=?, pnl_net=? WHERE candidate_id=? AND status='OPEN'",
+                                (trade.status, now_iso, trade.close_price, trade.pnl_gross, trade.pnl_net, trade.candidate_id))
             if advance_watermark:
                 con.execute("INSERT INTO shadow_simulation_watermarks_v1 VALUES (?,?,?,NULL) "
                             "ON CONFLICT(scope_id,symbol) DO UPDATE SET last_bar=excluded.last_bar, unavailable_reason=NULL",
