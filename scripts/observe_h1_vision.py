@@ -13,7 +13,7 @@ from datetime import datetime,timezone
 
 from forex_ai.advisory.ollama_safety_gate import D3DecisionSafetyGate,GateUnavailable
 from forex_ai.config import load_runtime_config
-from forex_ai.journal.db import initialize
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.market.h1_vision import OllamaVision,VisionUnavailable,analyze_h1
 from forex_ai.mt5.account_symbols import resolve_account_symbol
 from forex_ai.mt5.client import MT5Client

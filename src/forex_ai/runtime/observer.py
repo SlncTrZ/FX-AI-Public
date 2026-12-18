@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from forex_ai.config import RuntimeConfig
-from forex_ai.journal.db import initialize, log_event
+from forex_ai.journal.db import log_event
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.journal.deal_audit import audit_mt5_deals
 from forex_ai.journal.equity_samples import record_equity_4h_sample
 from forex_ai.journal.trade_sync import sync_trades_from_deals

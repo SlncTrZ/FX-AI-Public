@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 
 from forex_ai.advisory.decision_provider import DecisionProvider, GateUnavailable
 from forex_ai.config import load_runtime_config
-from forex_ai.journal.db import initialize, log_audit_event
+from forex_ai.journal.db import log_audit_event
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.market.intelligence import observe_symbol, observe_unavailable
 from forex_ai.market.signal_matrix import build_matrix, observe_matrix
 from forex_ai.market.shadow_scoring import score_matrix, observe_score

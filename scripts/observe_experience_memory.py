@@ -11,7 +11,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from forex_ai.config import load_runtime_config
-from forex_ai.journal.db import initialize
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.research.experience_observer import scan_recent_experiences
 
 

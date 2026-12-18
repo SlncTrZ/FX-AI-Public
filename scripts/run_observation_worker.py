@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from forex_ai.advisory.decision_provider import observation_model_id, DecisionProvider, GateUnavailable, D3DecisionSafetyGate
 from forex_ai.config import load_runtime_config, load_observation_config
-from forex_ai.journal.db import initialize
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.runtime.ops import ensure_runtime_indexes
 from forex_ai.runtime.observation_worker import ObservationWorker
 from forex_ai.advisory.candidate_advisory import CandidateAdvisoryQueue

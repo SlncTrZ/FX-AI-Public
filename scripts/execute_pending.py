@@ -36,7 +36,8 @@ from forex_ai.execution.manual_mt5_adapter import ManualMT5Adapter
 from forex_ai.execution.manual_protection_manager import protect_positions
 from forex_ai.integration.adapters import candidate_input
 from forex_ai.integration.execution import GuardedExecutionService, ExecutionDisarmed
-from forex_ai.journal.db import initialize, log_audit_event
+from forex_ai.journal.db import log_audit_event
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.journal.integration_repository import latest_approved_risk_result, load_candidate
 from forex_ai.learning.steward_agent import cold_streak_directives, eligible_configs, load_active_steward_advisory
 from forex_ai.mt5.client import MT5Client

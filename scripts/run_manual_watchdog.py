@@ -22,7 +22,7 @@ def main(*, client_factory: Callable | None = None, stop: Callable[[], bool] | N
     from forex_ai.execution.manual_protection_manager import protect_positions
     from forex_ai.execution.manual_runner import run_watchdog
     from forex_ai.execution.manual_watchdog_sweep import load_owned_position_identity
-    from forex_ai.journal.db import initialize
+    from forex_ai.journal.worker_boot import initialize
     from forex_ai.kernel.health import BackoffPolicy
     from forex_ai.mt5.client import MT5Client
 

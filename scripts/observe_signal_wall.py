@@ -15,7 +15,8 @@ from typing import Callable
 from forex_ai.advisory.decision_provider import DecisionProvider, GateUnavailable
 from forex_ai.config import load_runtime_config
 from forex_ai.integration.adapters import raw_tick_time_msc
-from forex_ai.journal.db import initialize, log_audit_event
+from forex_ai.journal.db import log_audit_event
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.market.intelligence import MAX_TICK_AGE
 from forex_ai.market.d3_market_evidence import build_market_evidence, observe_market_evidence
 from forex_ai.market.signal_wall import build_wall, observe_wall, TIMEFRAMES, COLUMNS, metrics, closed_bars

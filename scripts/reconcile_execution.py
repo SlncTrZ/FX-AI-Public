@@ -16,7 +16,8 @@ from forex_ai.execution.close_service import GuardedCloseService
 from forex_ai.execution.reconcile import find_orphan_positions
 from forex_ai.integration.adapters import broker_position
 from forex_ai.integration.execution import GuardedExecutionService
-from forex_ai.journal.db import initialize, log_audit_event
+from forex_ai.journal.db import log_audit_event
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.journal.external_positions import trace_external_positions
 from forex_ai.journal.integration_repository import SQLiteIntentRepository, load_fill_risk_blockers
 from forex_ai.journal.repository import insert_position_snapshots

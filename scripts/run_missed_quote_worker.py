@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from forex_ai.config import load_runtime_config
-from forex_ai.journal.db import initialize, log_audit_event
+from forex_ai.journal.db import log_audit_event
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.journal.missed_tracker import (
     MissedSetupTracker,
     count_unattributed_active_missed,

@@ -27,7 +27,8 @@ from forex_ai.integration.engine import (
     paired_eligible_decisions,
     production_strategy_bindings,
 )
-from forex_ai.journal.db import initialize, log_audit_event, session
+from forex_ai.journal.db import log_audit_event, session
+from forex_ai.journal.worker_boot import initialize
 from forex_ai.learning.steward_agent import eligible_configs, load_active_steward_advisory, scan_hooks
 from forex_ai.learning.steward_config import read_steward_config, record_steward_config_applied, steward_generation_current
 from forex_ai.market.context_config import load_market_context_snapshot
