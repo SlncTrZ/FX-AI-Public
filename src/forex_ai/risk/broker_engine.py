@@ -393,9 +393,12 @@ class BrokerAwareRiskEngine:
         effective_capital_policy: Any | None = None,
         approved_volume: Decimal | None = None,
         approved_limit_entry: Decimal | None = None,
+        initial_sizing_headroom: Decimal = D("1"),
     ) -> BrokerRiskResult:
         if now_utc.tzinfo is None:
             raise ValueError("now_utc must be timezone-aware")
+        if not initial_sizing_headroom.is_finite() or initial_sizing_headroom <= D("0") or initial_sizing_headroom > D("1"):
+            raise ValueError("initial_sizing_headroom must be in (0, 1]")
         now_utc = now_utc.astimezone(timezone.utc)
 
         if effective_capital_policy is None:
@@ -788,6 +791,11 @@ class BrokerAwareRiskEngine:
             # instead of denying a valid setup. Fixed-lot and minimum-lot still
             # cannot exceed it.
             sizing_budget = hard_trade_budget
+        if (approved_volume is None and not is_fixed_lot
+                and sizing_budget is not None and initial_sizing_headroom < D("1")):
+            # Reserve price-drift headroom on initial scan sizing only; fresh
+            # pre-send revalidation still enforces the full risk_budget cap.
+            sizing_budget = sizing_budget * initial_sizing_headroom
         instance_open_risk_budget = None
         instance_order_limit = None
         if effective_capital_policy is not None:

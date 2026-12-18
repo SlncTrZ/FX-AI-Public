@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Callable
 
 from forex_ai.config import RuntimeConfig, load_execution_enabled, load_risk_profile
@@ -39,7 +40,8 @@ def build_integration_services(
                                        strategies=production_strategy_bindings(snapshot),
                                        inactive_shadow_configs=tuple(
                                            record.spec.config
-                                           for record in snapshot.inactive_instances.values())),
+                                           for record in snapshot.inactive_instances.values()),
+                                       initial_sizing_headroom=Decimal("0.90")),
         execution=GuardedExecutionService(
             db_path=cfg.db_path,
             execution_enabled=execution_enabled,

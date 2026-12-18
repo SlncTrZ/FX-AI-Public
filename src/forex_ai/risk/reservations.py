@@ -20,21 +20,25 @@ import json
 import random
 import sqlite3
 import time
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping
+from typing import Any
 
 from forex_ai.mt5.contracts import canonical_fingerprint
+from forex_ai.risk.exposure_capacity import (
+    CapacityEvidence,
+    shared_capacity_reasons,
+    union_capacity_rows,
+)
 from forex_ai.risk.portfolio_arbiter import normalize_strategy_id, normalize_symbol
-from forex_ai.risk.exposure_capacity import CapacityEvidence, union_capacity_rows, shared_capacity_reasons
 
 D = Decimal
-UTC = timezone.utc
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -265,7 +269,7 @@ class ReservationRequest:
     strategy_max_risk_amount: Decimal | None = None
     max_correlated_orders: int | None = None
     available_margin_free: Decimal | None = None
-    min_margin_reserve: Decimal = D("0")
+    min_margin_reserve: Decimal = field(default_factory=lambda: D("0"))
     allow_forced_min_lot: bool = False
     symbol_aliases: Mapping[str, str] = field(default_factory=dict)
     strategy_aliases: Mapping[str, str] = field(default_factory=dict)
@@ -275,6 +279,9 @@ class ReservationRequest:
     # Compatibility inputs only; account aggregates do not gate reservations.
     enforce_total_budget: bool = False
     enforce_correlated_budget: bool = False
+    # Block a second active reservation for the same strategy/symbol on one
+    # account; same non-empty basket_id remains exempt for grid/DCA adds.
+    block_duplicate_strategy_symbol: bool = False
 
 
 @dataclass(frozen=True)
@@ -942,6 +949,23 @@ class RiskReservationStore:
             ).fetchone()
             if existing_opp is not None:
                 return ReservationResult(False, ("DUPLICATE_ACTIVE_OPPORTUNITY",))
+
+            if req.block_duplicate_strategy_symbol and inst_id:
+                req_basket = req.basket_id if req.basket_id is not None else None
+                existing_strategy_symbol = con.execute(
+                    """SELECT 1 FROM risk_reservations_v1
+                       WHERE account_fingerprint=? AND strategy_id=? AND canonical_symbol=?
+                         AND state IN ('PENDING','INFLIGHT','OPEN')
+                         AND NOT (
+                             basket_id IS NOT NULL AND basket_id <> ''
+                             AND ? IS NOT NULL AND ? <> ''
+                             AND basket_id = ?
+                         )
+                       LIMIT 1""",
+                    (req.account_fingerprint, inst_id, canon_sym, req_basket, req_basket, req_basket),
+                ).fetchone()
+                if existing_strategy_symbol is not None:
+                    return ReservationResult(False, ("DUPLICATE_STRATEGY_SYMBOL_ACTIVE",))
 
             reasons: list[str] = []
 

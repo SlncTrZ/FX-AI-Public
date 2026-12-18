@@ -339,10 +339,12 @@ class DecisionOrchestrator:
         provider: DecisionProviderProtocol | None = None,
         risk_profile_for_symbol: Callable[..., RiskProfile] | None = None,
         inactive_shadow_configs: tuple[StrategyConfig, ...] | None = None,
+        initial_sizing_headroom: Decimal = Decimal("1"),
     ):
         self.db_path = db_path
         self.risk_profile = risk_profile
         self.risk_profile_for_symbol = risk_profile_for_symbol
+        self.initial_sizing_headroom = initial_sizing_headroom
         # None binds the bundled package config; an explicit catalog is authoritative.
         self.strategies = (production_strategy_bindings(bundled_strategy_snapshot())
                            if strategies is None else strategies)
@@ -1142,6 +1144,7 @@ class DecisionOrchestrator:
                 calc_margin=calc_margin,
                 now_utc=now,
                 run_mode=binding.run_mode.value,
+                initial_sizing_headroom=self.initial_sizing_headroom if binding.run_mode.value == "trade" else Decimal("1"),
             )
             fixed_lot_raw = (
                 str(binding.config.parameters["fixed_lot"])
@@ -1555,6 +1558,7 @@ class DecisionOrchestrator:
                             "rank_index": arb_dec.rank_index,
                             "instance_id": prop.instance_id,
                         },
+                        block_duplicate_strategy_symbol=True,
                     )
                     try:
                         if capacity_evidence is None:

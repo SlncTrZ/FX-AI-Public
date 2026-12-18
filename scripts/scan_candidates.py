@@ -361,6 +361,7 @@ def main() -> int:
             loaded_from_last_good=strategy_snapshot.loaded_from_last_good,
         ),
         inactive_shadow_configs=tuple(record.spec.config for record in strategy_snapshot.inactive_instances.values()),
+        initial_sizing_headroom=Decimal("0.90"),
     )
     if strategy_snapshot.loaded_from_last_good:
         log_audit_event(
