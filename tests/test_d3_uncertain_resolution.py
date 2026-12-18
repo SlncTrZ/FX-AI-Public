@@ -55,7 +55,7 @@ def test_d3_resolves_quant_uncertain_when_confidence_ge_60():
     dec_ok = _decision(features, "XAUUSDm", gate_ok)
 
     assert dec_ok.reason_code == "REGIME_D3_RESOLVED"
-    assert dec_ok.regime == "UNCERTAIN"
+    assert dec_ok.regime == "DOWNTREND"
     assert dec_ok.model_regime == "DOWNTREND"
     assert dec_ok.quant_regime == "UNCERTAIN"
     assert dec_ok.confidence == 0.65

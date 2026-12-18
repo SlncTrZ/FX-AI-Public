@@ -129,6 +129,24 @@ class RegimeDecision:
         return asdict(self)
 
 
+def _deterministic_quant_regime(detailed_regime: str | None, kama_direction: str | None,
+                                ema_gap_atr: float) -> str | None:
+    if detailed_regime == "UPTREND_EXPANSION":
+        return "UPTREND"
+    if detailed_regime == "DOWNTREND_EXPANSION":
+        return "DOWNTREND"
+    if detailed_regime == "TREND_PULLBACK":
+        return "UPTREND" if (kama_direction == "UP" or ema_gap_atr >= 0) else "DOWNTREND"
+    if detailed_regime in (
+        "SIDEWAY_WIDE", "SIDEWAY_TIGHT", "ACCUMULATION", "DISTRIBUTION",
+        "PRE_EVENT_COMPRESSION",
+    ):
+        return "SIDEWAY"
+    if detailed_regime == "TRANSITION":
+        return "TRANSITION"
+    return None
+
+
 def quant_features(market: MarketSnapshot) -> RegimeFeatures | None:
     """Use completed H1 bars only; MT5 timestamps designate bar OPEN time."""
     tf = market.timeframes.get("H1")
@@ -180,6 +198,10 @@ def quant_features(market: MarketSnapshot) -> RegimeFeatures | None:
     k_val = detailed.kama_val if detailed else None
     lr_slope = detailed.linreg_slope_atr if detailed else None
     kama_direction = detailed.kama_direction if detailed else None
+    if quant == "UNCERTAIN":
+        mapped = _deterministic_quant_regime(detailed_reg, kama_direction, gap)
+        if mapped is not None:
+            quant = mapped
 
     closed = (bars[-1].time_utc.astimezone(UTC) + timedelta(hours=1)).isoformat()
     evidence: dict[str, Any] = {
@@ -279,7 +301,7 @@ def route_candidate(regime: RegimeDecision, *, strategy_id: str, side: str,
     or grant permission to an unrelated strategy. The macro execution fence is
     an independent mandatory control; this function adds only vetoes.
     """
-    if regime.regime not in REGIMES:
+    if regime.regime not in REGIMES and regime.regime != "TRANSITION":
         return "REGIME_UNCERTAIN_VETO"
     if side not in ("BUY", "SELL"):
         return "REGIME_INVALID_SIDE"
@@ -288,6 +310,8 @@ def route_candidate(regime: RegimeDecision, *, strategy_id: str, side: str,
         return "REGIME_UNCERTAIN_VETO"
     if detail == "PRE_EVENT_COMPRESSION":
         return "REGIME_MACRO_EVENT_VETO"
+    if regime.regime == "TRANSITION":
+        return "REGIME_TRANSITION_VETO"
     if regime.regime == "UPTREND" and side != "BUY":
         return "REGIME_DIRECTION_VETO"
     if regime.regime == "DOWNTREND" and side != "SELL":
@@ -387,17 +411,19 @@ def _decision(features: RegimeFeatures | None, symbol: str, provider: DecisionPr
         model_regime, confidence, probability = _model_choice_detail(result)
         model_detailed = _optional_detailed_choice(result, model_regime)
         elapsed = int((time.monotonic() - start) * 1000)
-        floor = REGIME_UNCERTAIN_RESOLVE_FLOOR if features.quant_regime == "UNCERTAIN" else REGIME_CONFIDENCE_FLOOR
+        resolvable = features.quant_regime in ("UNCERTAIN", "TRANSITION")
+        floor = REGIME_UNCERTAIN_RESOLVE_FLOOR if resolvable else REGIME_CONFIDENCE_FLOOR
         if confidence < floor:
             reason = "REGIME_LOW_CONFIDENCE"
         elif probability < floor:
             reason = "REGIME_LOW_CHOICE_PROBABILITY"
-        elif features.quant_regime != "UNCERTAIN" and model_regime != features.quant_regime:
+        elif not resolvable and model_regime != features.quant_regime:
             reason = "REGIME_MODEL_QUANT_CONFLICT"
         else:
-            # D3 confirmation is diagnostic only; it never overrides Quant.
             confirm_code = "REGIME_CONFIRMED" if features.quant_regime == model_regime else "REGIME_D3_RESOLVED"
-            return RegimeDecision(**{**base, "model_regime": model_regime, "model_detailed_regime": model_detailed,
+            resolved_regime = model_regime if resolvable else features.quant_regime
+            return RegimeDecision(**{**base, "regime": resolved_regime, "model_regime": model_regime,
+                                     "model_detailed_regime": model_detailed,
                                      "confidence": confidence, "choice_probability": probability, "latency_ms": elapsed},
                                   reason_code=confirm_code)
         return RegimeDecision(**{**base, "model_regime": model_regime, "model_detailed_regime": model_detailed,
@@ -436,10 +462,16 @@ def resolve_regime(market: MarketSnapshot, *, db_path, provider: DecisionProvide
                      and data.get("model_fingerprint") == model_fp
                      and data.get("feature_fingerprint") == fp)
             if data.get("reason_code") in ("REGIME_CONFIRMED", "REGIME_D3_RESOLVED"):
-                expected_match = (data.get("regime") == data.get("quant_regime") and
-                                  (data.get("reason_code") == "REGIME_D3_RESOLVED" or
-                                   data.get("model_regime") == data.get("quant_regime")))
-                floor = REGIME_UNCERTAIN_RESOLVE_FLOOR if data.get("reason_code") == "REGIME_D3_RESOLVED" else REGIME_CONFIDENCE_FLOOR
+                if data.get("reason_code") == "REGIME_D3_RESOLVED":
+                    expected_match = (data.get("quant_regime") in ("UNCERTAIN", "TRANSITION")
+                                      and data.get("regime") == data.get("model_regime")
+                                      and data.get("model_regime") in REGIMES
+                                      and data.get("model_regime") != data.get("quant_regime"))
+                    floor = REGIME_UNCERTAIN_RESOLVE_FLOOR
+                else:
+                    expected_match = (data.get("regime") == data.get("quant_regime")
+                                      == data.get("model_regime"))
+                    floor = REGIME_CONFIDENCE_FLOOR
                 valid = (valid and expected_match and
                          type(data.get("confidence")) in (int, float) and
                          type(data.get("choice_probability")) in (int, float) and
